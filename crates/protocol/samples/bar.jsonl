@@ -1,0 +1,23 @@
+{"about":"The bar follows the modules, says what can be seen and calls a command.","side":"server"}
+{"they":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Core","version":"0.1.0","role":"core"}}
+{"do":{"set":"core/modules","data":{"capture":{"state":"starting","name":"Capture","version":"1.0.0"}}}}
+{"they":{"kind":"subscribe","topic":"core/modules"}}
+{"we":{"kind":"snapshot","topic":"core/modules","revision":1,"data":{"capture":{"state":"starting","name":"Capture","version":"1.0.0"}}}}
+{"do":{"set":"core/modules","data":{"capture":{"state":"on","name":"Capture","version":"1.0.0"}}}}
+{"we":{"kind":"change","topic":"core/modules","revision":2,"data":{"capture":{"state":"on"}}}}
+{"they":{"kind":"visible","items":[{"module":"capture","item":"recording"}]}}
+{"visible":["capture/recording"]}
+{"they":{"kind":"call","id":1,"to":"capture","command":"slow","input":{"delay":3}}}
+{"we":{"kind":"progress","id":1,"share":0.5,"text":"Half"}}
+{"we":{"kind":"result","id":1,"status":"ok","value":{"delay":3}}}
+{"they":{"kind":"subscribe","topic":"capture/nothing"}}
+{"we":{"kind":"closed","topic":"capture/nothing","code":"unknown_topic","message":"There is no such topic here."}}
+{"they":{"kind":"unsubscribe","topic":"core/modules"}}
+{"they":{"kind":"call","id":2,"to":"capture","command":"echo","input":null}}
+{"we":{"kind":"result","id":2,"status":"ok","value":null}}
+{"do":{"set":"core/modules","data":{}}}
+{"they":{"kind":"call","id":3,"to":"capture","command":"echo","input":"nothing was sent about the topic"}}
+{"we":{"kind":"result","id":3,"status":"ok","value":"nothing was sent about the topic"}}
+{"they_leave":true}
+{"ended":"left"}

@@ -1,0 +1,13 @@
+[package]
+name = "mantel-protocol"
+description = "What Core, the bar and the modules say to each other, and the pipe they say it over"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# Pipes, and Authorization for the access list of the pipe.
+windows = { workspace = true, features = ["Win32_Security_Authorization", "Win32_System_Pipes"] }

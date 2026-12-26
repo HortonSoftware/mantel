@@ -1,0 +1,580 @@
+//! What a module shows in the bar. It says what there is; the bar says how it looks. So there is no
+//! colour, size, font or position here, and one that is sent anyway is ignored like any unknown field.
+
+use crate::manifest::{Finding, Manifest};
+use crate::names::ITEMS;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// The data of the topic `<module>/items`: every item by its id. The id is what the bar names in `visible`.
+pub type Items = BTreeMap<String, Item>;
+
+/// All items of a module together, in bytes of JSON.
+pub const MAX_ITEMS_BYTES: usize = 256 * 1024;
+pub const MAX_PARTS: usize = 500;
+pub const MAX_POINTS: usize = 240;
+pub const MAX_TEXT: usize = 4000;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "item", rename_all = "snake_case")]
+pub enum Item {
+    /// Always in the bar while it exists.
+    Island(Island),
+    /// Something going on right now, in the pill.
+    Activity(Activity),
+    /// What opens from an island, an activity or a button, and is not shown otherwise.
+    Panel(Panel),
+    /// A page beside the others in the home panel.
+    Tab(Tab),
+    /// A line in the menu of the bar.
+    MenuLine(MenuLine),
+    /// From a newer version. The bar passes over it.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Island {
+    /// Its name for screen readers and the settings.
+    pub label: String,
+    pub parts: Vec<Part>,
+    /// The id of the panel that a click opens. Goes before `action`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    pub label: String,
+    /// The pill as it lies in the bar.
+    pub parts: Vec<Part>,
+    /// The pill when it is grown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Part>,
+    #[serde(default)]
+    pub urgency: Urgency,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
+}
+
+/// Which of several activities the pill shows first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Urgency {
+    Low,
+    /// Wants an answer now. The bar may come out for it.
+    High,
+    #[default]
+    #[serde(other)]
+    Normal,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Panel {
+    pub title: String,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tab {
+    pub title: String,
+    #[serde(flatten)]
+    pub mark: Mark,
+    pub parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MenuLine {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Mark>,
+    pub action: Action,
+}
+
+/// Search results are not in the topic: they are the answer to the command that the manifest marks with `search`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Results {
+    /// Best first.
+    pub results: Vec<Row>,
+}
+
+/// A command of the same module. For a switch or a choice the bar adds the new state to the input as `value`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Action {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub input: Value,
+}
+
+impl Action {
+    pub fn new(command: &str) -> Self {
+        Self { command: command.into(), input: Value::Null }
+    }
+    pub fn with(command: &str, input: Value) -> Self {
+        Self { command: command.into(), input }
+    }
+    /// The input with the new state of a switch or a choice in it.
+    pub fn input_with(&self, value: Value) -> Value {
+        let mut map = self.input.as_object().cloned().unwrap_or_default();
+        map.insert("value".into(), value);
+        Value::Object(map)
+    }
+}
+
+/// A picture in a line of text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mark {
+    /// A name such as "camera". The bar knows a set of them and shows a plain dot for one it does not.
+    Glyph(String),
+    /// The full path of a file.
+    Picture(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "part", rename_all = "snake_case")]
+pub enum Part {
+    Text {
+        text: String,
+        #[serde(default)]
+        role: TextRole,
+    },
+    /// Time that runs. The bar counts by itself, so nothing is sent while it does.
+    Time {
+        #[serde(flatten)]
+        running: Running,
+        #[serde(default)]
+        role: TextRole,
+    },
+    Icon {
+        #[serde(flatten)]
+        mark: Mark,
+        /// For screen readers. Without it the icon is decoration.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    Ring {
+        #[serde(default, skip_serializing_if = "Level::is_unknown")]
+        level: Level,
+        label: String,
+    },
+    Progress {
+        #[serde(default, skip_serializing_if = "Level::is_unknown")]
+        level: Level,
+        label: String,
+    },
+    /// Oldest first, evenly spaced.
+    Chart {
+        points: Vec<f64>,
+        /// The value at the upper edge; without it the highest point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top: Option<f64>,
+        label: String,
+    },
+    Dot {
+        #[serde(default)]
+        role: Tone,
+        label: String,
+    },
+    Row(Row),
+    Button {
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<Mark>,
+        #[serde(default)]
+        role: ButtonRole,
+        #[serde(flatten)]
+        press: Press,
+    },
+    Switch {
+        label: String,
+        on: bool,
+        action: Action,
+    },
+    Choice {
+        label: String,
+        options: Vec<ChoiceOption>,
+        /// The id of one of them.
+        chosen: String,
+        action: Action,
+    },
+    /// Something the person should know, in words.
+    Note {
+        text: String,
+        #[serde(default)]
+        role: Tone,
+    },
+    /// From a newer version. The bar passes over it.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A line of a list.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    /// Tells rows apart when the list changes. Has to be unique in its list.
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Mark>,
+    /// At its end: anything but rows and notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
+}
+
+/// What a button does.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Press {
+    Action(Action),
+    /// Opens the panel with this id.
+    Open(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChoiceOption {
+    pub id: String,
+    pub label: String,
+}
+
+/// In milliseconds since 1970, UTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Running {
+    Since(u64),
+    Until(u64),
+}
+
+/// How full a ring or a bar is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Level {
+    /// From 0 to 1.
+    Share(f64),
+    /// Fills by itself between two times, in milliseconds since 1970.
+    Span { from: u64, until: u64 },
+    /// Busy, and nobody knows for how long. Not sent at all.
+    #[default]
+    Unknown,
+}
+
+impl Level {
+    fn is_unknown(&self) -> bool {
+        matches!(self, Level::Unknown)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextRole {
+    Title,
+    Heading,
+    /// Less important than what it stands beside.
+    Caption,
+    /// Digits that change and should not make the rest jump.
+    Number,
+    #[default]
+    #[serde(other)]
+    Body,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    /// Going on right now, such as a recording.
+    Active,
+    Good,
+    Warning,
+    Bad,
+    #[default]
+    #[serde(other)]
+    Neutral,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ButtonRole {
+    /// The one that is most likely wanted.
+    Primary,
+    /// Takes something away.
+    Danger,
+    #[default]
+    #[serde(other)]
+    Normal,
+}
+
+/// Checks the items of a module against the limits and its manifest: every command exists and takes the input, every panel is there.
+pub fn check(items: &Items, manifest: &Manifest) -> Vec<Finding> {
+    let mut c = Checker { manifest, items, found: Vec::new() };
+    if !manifest.events.iter().any(|e| e.name == ITEMS) {
+        c.error("", format!("the manifest has no event \"{ITEMS}\""));
+    }
+    if serde_json::to_vec(items).map_or(0, |v| v.len()) > MAX_ITEMS_BYTES {
+        c.error("", format!("all items together are larger than {MAX_ITEMS_BYTES} bytes"));
+    }
+    for (id, item) in items {
+        if id.is_empty() {
+            c.error(id, "an item has no id");
+        }
+        match item {
+            Item::Island(i) => {
+                c.label(id, &i.label);
+                c.parts(id, &i.parts, false);
+                c.leads(id, &i.open, &i.action);
+            }
+            Item::Activity(a) => {
+                c.label(id, &a.label);
+                c.parts(id, &a.parts, false);
+                c.parts(&format!("{id}.more"), &a.more, true);
+                c.leads(id, &a.open, &a.action);
+            }
+            Item::Panel(p) => {
+                c.label(id, &p.title);
+                c.parts(id, &p.parts, true);
+            }
+            Item::Tab(t) => {
+                c.label(id, &t.title);
+                c.mark(id, &t.mark);
+                c.parts(id, &t.parts, true);
+            }
+            Item::MenuLine(m) => {
+                c.label(id, &m.title);
+                m.icon.iter().for_each(|i| c.mark(id, i));
+                c.action(id, &m.action, None);
+            }
+            Item::Unknown => c.found.push(Finding::warning(id, "not an item this version knows")),
+        }
+    }
+    c.found
+}
+
+/// The same for the answer to a search.
+pub fn check_results(results: &Results, manifest: &Manifest) -> Vec<Finding> {
+    let none = Items::new();
+    let mut c = Checker { manifest, items: &none, found: Vec::new() };
+    c.rows("results", results.results.iter());
+    c.found
+}
+
+struct Checker<'a> {
+    manifest: &'a Manifest,
+    items: &'a Items,
+    found: Vec<Finding>,
+}
+
+impl Checker<'_> {
+    fn error(&mut self, at: &str, text: impl Into<String>) {
+        self.found.push(Finding::error(at, text));
+    }
+
+    fn text(&mut self, at: &str, text: &str) {
+        if text.chars().count() > MAX_TEXT {
+            self.error(at, format!("a text has more than {MAX_TEXT} characters"));
+        }
+    }
+
+    fn label(&mut self, at: &str, label: &str) {
+        self.text(at, label);
+        if label.trim().is_empty() {
+            self.error(at, "has no name for screen readers");
+        }
+    }
+
+    fn mark(&mut self, at: &str, mark: &Mark) {
+        match mark {
+            Mark::Glyph(name) if name.is_empty() => self.error(at, "a glyph has no name"),
+            Mark::Picture(path) if !std::path::Path::new(path).is_absolute() => self.error(at, "a picture needs the full path"),
+            _ => {}
+        }
+    }
+
+    fn leads(&mut self, at: &str, open: &Option<String>, action: &Option<Action>) {
+        open.iter().for_each(|p| self.panel(at, p));
+        action.iter().for_each(|a| self.action(at, a, None));
+    }
+
+    fn panel(&mut self, at: &str, id: &str) {
+        if !matches!(self.items.get(id), Some(Item::Panel(_))) {
+            self.error(at, format!("opens \"{id}\", which is no panel"));
+        }
+    }
+
+    /// `value`: what the bar would add for a switch or a choice.
+    fn action(&mut self, at: &str, action: &Action, value: Option<Value>) {
+        let Some(command) = self.manifest.commands.iter().find(|c| c.name == action.command) else {
+            return self.error(at, format!("the manifest has no command \"{}\"", action.command));
+        };
+        let input = match value {
+            Some(v) => action.input_with(v),
+            None => action.input.clone(),
+        };
+        if let Err(why) = command.check_input(&input) {
+            self.error(at, format!("the input for \"{}\" does not fit: {why}", action.command));
+        }
+    }
+
+    fn rows<'r>(&mut self, at: &str, rows: impl Iterator<Item = &'r Row>) {
+        let mut ids = std::collections::HashSet::new();
+        for r in rows {
+            let at = format!("{at}.{}", r.id);
+            if r.id.is_empty() || !ids.insert(&r.id) {
+                self.error(&at, "a row needs an id that no other row of the list has");
+            }
+            self.label(&at, &r.title);
+            r.detail.iter().for_each(|t| self.text(&at, t));
+            r.icon.iter().for_each(|i| self.mark(&at, i));
+            self.parts(&at, &r.parts, false);
+            r.action.iter().for_each(|a| self.action(&at, a, None));
+        }
+    }
+
+    /// `tall`: there is room for rows and notes.
+    fn parts(&mut self, at: &str, parts: &[Part], tall: bool) {
+        if parts.len() > MAX_PARTS {
+            self.error(at, format!("more than {MAX_PARTS} parts"));
+        }
+        self.rows(at, parts.iter().filter_map(|p| if let Part::Row(r) = p { Some(r) } else { None }));
+        for (i, part) in parts.iter().enumerate() {
+            let at = &format!("{at}[{i}]");
+            match part {
+                Part::Text { text, .. } => self.text(at, text),
+                Part::Time { .. } => {}
+                Part::Icon { mark, .. } => self.mark(at, mark),
+                Part::Ring { level, label } | Part::Progress { level, label } => {
+                    self.label(at, label);
+                    match level {
+                        Level::Share(s) if !(0.0..=1.0).contains(s) => self.error(at, "a level goes from 0 to 1"),
+                        Level::Span { from, until } if from >= until => self.error(at, "a level ends before it begins"),
+                        _ => {}
+                    }
+                }
+                Part::Chart { points, label, .. } => {
+                    self.label(at, label);
+                    if points.len() > MAX_POINTS {
+                        self.error(at, format!("a chart has at most {MAX_POINTS} points"));
+                    }
+                }
+                Part::Dot { label, .. } => self.label(at, label),
+                Part::Row(_) | Part::Note { .. } if !tall => self.error(at, "rows and notes only fit in panels, tabs and grown activities"),
+                Part::Row(_) => {}
+                Part::Note { text, .. } => self.text(at, text),
+                Part::Button { label, icon, press, .. } => {
+                    self.label(at, label);
+                    icon.iter().for_each(|i| self.mark(at, i));
+                    match press {
+                        Press::Action(a) => self.action(at, a, None),
+                        Press::Open(p) => self.panel(at, p),
+                    }
+                }
+                Part::Switch { label, action, on } => {
+                    self.label(at, label);
+                    self.action(at, action, Some(Value::Bool(!on)));
+                }
+                Part::Choice { label, options, chosen, action } => {
+                    self.label(at, label);
+                    if !options.iter().any(|o| o.id == *chosen) {
+                        self.error(at, "what is chosen is none of the options");
+                    }
+                    for o in options {
+                        self.action(at, action, Some(Value::String(o.id.clone())));
+                    }
+                }
+                Part::Unknown => self.found.push(Finding::warning(at, "not a part this version knows")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn manifest() -> Manifest {
+        serde_json::from_value(json!({
+            "id": "demo", "name": "Demo", "version": "1.0.0", "protocol": { "major": 1, "minor": 0 }, "program": "demo.exe", "data_version": 1,
+            "commands": [
+                { "name": "stop", "about": "Stops." },
+                { "name": "mic", "about": "Microphone.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "boolean" } } } },
+                { "name": "source", "about": "What is recorded.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "enum": ["screen", "window"] } } } }
+            ],
+            "events": [{ "name": "items", "about": "What it shows." }]
+        }))
+        .unwrap()
+    }
+
+    /// One of each, as it stands on the line.
+    fn one_of_each() -> Value {
+        json!({
+            "island": { "item": "island", "label": "Demo", "open": "panel", "parts": [
+                { "part": "icon", "glyph": "camera" }, { "part": "text", "text": "Demo", "role": "caption" }
+            ] },
+            "pill": { "item": "activity", "label": "Recording", "urgency": "high", "action": { "command": "stop" }, "parts": [
+                { "part": "dot", "role": "active", "label": "Recording" }, { "part": "time", "since": 1790000000000u64, "role": "number" }
+            ], "more": [{ "part": "note", "text": "The disk is nearly full.", "role": "warning" }] },
+            "panel": { "item": "panel", "title": "Demo", "parts": [
+                { "part": "ring", "level": 0.4, "label": "Used" },
+                { "part": "progress", "level": { "from": 1, "until": 2 }, "label": "Sending" },
+                { "part": "progress", "label": "Looking" },
+                { "part": "chart", "points": [1.0, 2.5], "label": "Speed" },
+                { "part": "row", "id": "a", "title": "One", "icon": { "picture": "C:\\a.png" }, "parts": [{ "part": "button", "label": "Stop", "role": "danger", "action": { "command": "stop" } }] },
+                { "part": "button", "label": "More", "role": "normal", "open": "panel" },
+                { "part": "switch", "label": "Microphone", "on": true, "action": { "command": "mic" } },
+                { "part": "choice", "label": "Source", "chosen": "screen", "options": [{ "id": "screen", "label": "Screen" }, { "id": "window", "label": "Window" }], "action": { "command": "source" } }
+            ] },
+            "tab": { "item": "tab", "title": "Demo", "glyph": "camera", "parts": [] },
+            "menu": { "item": "menu_line", "title": "Stop", "action": { "command": "stop" } }
+        })
+    }
+
+    #[test]
+    fn items_keep_their_shape_on_the_line() {
+        let items: Items = serde_json::from_value(one_of_each()).unwrap();
+        assert_eq!(serde_json::to_value(&items).unwrap(), one_of_each());
+        assert_eq!(check(&items, &manifest()), []);
+    }
+
+    #[test]
+    fn items_of_a_newer_version_do_not_break_the_rest() {
+        let items: Items = serde_json::from_value(json!({
+            "a": { "item": "hologram", "depth": 3 },
+            "b": { "item": "island", "label": "B", "colour": "red", "parts": [{ "part": "smell", "of": "rain" }, { "part": "text", "text": "x", "role": "whisper" }] }
+        }))
+        .unwrap();
+        assert_eq!(items["a"], Item::Unknown);
+        let Item::Island(b) = &items["b"] else { panic!() };
+        assert_eq!(b.parts, [Part::Unknown, Part::Text { text: "x".into(), role: TextRole::Body }]);
+    }
+
+    #[test]
+    fn items_are_checked_against_the_manifest() {
+        let mut bad = one_of_each();
+        bad["island"]["open"] = json!("nowhere");
+        bad["pill"]["action"]["command"] = json!("fly");
+        bad["panel"]["parts"][0]["level"] = json!(4);
+        bad["panel"]["parts"][4]["icon"]["picture"] = json!("a.png");
+        bad["panel"]["parts"][7]["chosen"] = json!("moon");
+        bad["tab"]["title"] = json!(" ");
+        bad["island"]["parts"][1] = json!({ "part": "note", "text": "too tall" });
+        let found = check(&serde_json::from_value(bad).unwrap(), &manifest());
+        for part in ["no panel", "\"fly\"", "0 to 1", "full path", "none of the options", "screen readers", "only fit"] {
+            assert!(found.iter().any(|f| f.text.contains(part)), "{part}: {found:?}");
+        }
+        assert_eq!(found.len(), 7, "{found:?}");
+    }
+
+    #[test]
+    fn a_switch_puts_its_new_state_into_the_input() {
+        assert_eq!(Action::with("mic", json!({ "device": 2 })).input_with(json!(true)), json!({ "device": 2, "value": true }));
+        assert_eq!(Action::new("mic").input_with(json!(false)), json!({ "value": false }));
+    }
+}

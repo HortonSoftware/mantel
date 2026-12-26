@@ -5,6 +5,8 @@ One bar at the edge of the screen, and modules behind it: capture, library, reco
 - [Plan](docs/PLAN.md): what is built, in which order, and what waits.
 - [How the bar works](docs/BAR.md)
 - [What comes from Smooth, and when we last looked there](docs/SMOOTH.md)
+- [Core, its folder, and the checker for modules](docs/CORE.md)
+- [Protocol](docs/PROTOCOL.md)
 - [Licences](docs/LICENCES.md)
 
 The bar began as [Smooth](https://github.com/fursonek/smooth) 0.6.0 by its contributors, and its history is kept here.

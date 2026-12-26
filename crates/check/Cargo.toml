@@ -1,0 +1,36 @@
+[package]
+name = "mantel-check"
+description = "Runs a module against recorded conversations and a scripted Core, and names what is wrong with it"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+default-run = "mantel-check"
+
+[lib]
+name = "mantel_check"
+
+[[bin]]
+name = "mantel-check"
+path = "src/main.rs"
+
+# A module as it should be, to read and to start from.
+[[bin]]
+name = "mantel-sample-counter"
+path = "samples/counter/main.rs"
+
+# One that does wrong whatever it is told to, to see that it is noticed.
+[[bin]]
+name = "mantel-sample-stumbler"
+path = "samples/stumbler/main.rs"
+
+[dependencies]
+mantel-protocol.workspace = true
+# The same way of starting a module as Core has.
+mantel-hub.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+# Counts the cycles of a process, to see that it sleeps.
+windows = { workspace = true, features = ["Win32_System_WindowsProgramming"] }

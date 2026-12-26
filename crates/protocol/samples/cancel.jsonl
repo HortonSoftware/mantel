@@ -1,0 +1,17 @@
+{"about":"A call is cancelled. One that is done already is not, and its result stands.","side":"server"}
+{"they":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Core","version":"0.1.0","role":"core"}}
+{"they":{"kind":"call","id":1,"to":"capture","command":"wait"}}
+{"they":{"kind":"call","id":2,"to":"capture","command":"echo","input":"meanwhile"}}
+{"we":{"kind":"result","id":2,"status":"ok","value":"meanwhile"}}
+{"they":{"kind":"cancel","id":2}}
+{"they":{"kind":"cancel","id":1}}
+{"we":{"kind":"result","id":1,"status":"cancelled"}}
+{"do":{"call":{"to":"capture","command":"export"}}}
+{"we":{"kind":"call","id":1,"to":"capture","command":"export","input":null}}
+{"do":{"cancel":1}}
+{"we":{"kind":"cancel","id":1}}
+{"they":{"kind":"result","id":1,"status":"ok","value":"too late"}}
+{"outcome":{"id":1,"status":"ok","value":"too late"}}
+{"they_leave":true}
+{"ended":"left"}

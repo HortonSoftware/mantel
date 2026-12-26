@@ -1,0 +1,12 @@
+{
+  "id": "stumbler",
+  "name": "Stumbler",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 0 },
+  "program": "mantel-sample-stumbler.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "work", "about": "Takes a little while.", "input": { "type": "object", "properties": { "ms": { "type": "integer", "minimum": 0, "maximum": 60000, "default": 300 } } } }
+  ],
+  "events": [{ "name": "items", "about": "What it shows in the bar." }]
+}

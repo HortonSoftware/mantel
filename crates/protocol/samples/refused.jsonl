@@ -1,0 +1,4 @@
+{"about":"The same from the other side: the reason of a refusal arrives.","side":"client"}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}}
+{"they":{"kind":"refused","code":"version","message":"Core speaks protocol 2.1 and Bar speaks 1.0. Update Bar."}}
+{"refused":"version"}

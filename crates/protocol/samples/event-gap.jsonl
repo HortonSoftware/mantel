@@ -1,0 +1,20 @@
+{"about":"Revision 4 is missing. The listener asks again, ignores what comes until then, and goes on from the snapshot.","side":"client"}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}}
+{"they":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Core","version":"0.1.0","role":"core"}}
+{"do":{"subscribe":"capture/items"}}
+{"we":{"kind":"subscribe","topic":"capture/items"}}
+{"they":{"kind":"snapshot","topic":"capture/items","revision":2,"data":{"a":{"n":1},"b":{"n":1}}}}
+{"changed":{"topic":"capture/items","revision":2,"data":{"a":{"n":1},"b":{"n":1}}}}
+{"they":{"kind":"change","topic":"capture/items","revision":3,"data":{"a":{"n":2},"b":null}}}
+{"changed":{"topic":"capture/items","revision":3,"data":{"a":{"n":2}}}}
+{"they":{"kind":"change","topic":"capture/items","revision":5,"data":{"a":{"n":4}}}}
+{"we":{"kind":"subscribe","topic":"capture/items"}}
+{"they":{"kind":"change","topic":"capture/items","revision":6,"data":{"a":{"n":5}}}}
+{"they":{"kind":"snapshot","topic":"capture/items","revision":6,"data":{"a":{"n":5},"c":{}}}}
+{"changed":{"topic":"capture/items","revision":6,"data":{"a":{"n":5},"c":{}}}}
+{"they":{"kind":"snapshot","topic":"capture/items","revision":1,"data":{}}}
+{"changed":{"topic":"capture/items","revision":1,"data":{}}}
+{"they":{"kind":"closed","topic":"capture/items","code":"gone","message":"Capture was removed."}}
+{"closed":"capture/items"}
+{"they_leave":true}
+{"ended":"left"}
