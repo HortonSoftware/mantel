@@ -1,5 +1,6 @@
 //! What Windows says about looks, and what a thread needs before it can draw.
 use crate::tokens::{Contrast, Tokens};
+use mantel_protocol::look::{Accent, Look, Theme};
 use smooth_motion::Motion;
 use smooth_shapes::color::{rgb, vivid, Color};
 use std::cell::RefCell;
@@ -45,6 +46,12 @@ pub struct Looks {
 }
 
 impl Looks {
+    /// The same as the bar, as far as it says. The size of text and a contrast theme are up to Windows alone.
+    pub fn like(self, bar: &Look) -> Looks {
+        let Accent([r, g, b]) = bar.accent;
+        let accent = rgb(u32::from_be_bytes([0, r, g, b]));
+        Looks { dark: bar.theme == Theme::Dark, accent, movement: !bar.reduced_motion, glass: bar.transparency, ..self }
+    }
     pub fn tokens(&self) -> Tokens {
         let motion = Motion { reduced: !self.movement, ..Motion::default() };
         let t = Tokens { motion, ..Tokens::new(self.dark, self.accent) }.with_text_scale(self.text_scale);
@@ -105,5 +112,19 @@ fn contrast() -> Option<Contrast> {
             rgb((v & 0xff) << 16 | (v & 0xff00) | (v >> 16) & 0xff)
         };
         Some(Contrast { text: c(COLOR_WINDOWTEXT), window: c(COLOR_WINDOW), highlight: c(COLOR_HIGHLIGHT), on_highlight: c(COLOR_HIGHLIGHTTEXT), disabled: c(COLOR_GRAYTEXT) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looks_follow_the_bar_but_keep_what_only_windows_says() {
+        let c = rgb(0);
+        let contrast = Some(Contrast { text: c, window: c, highlight: c, on_highlight: c, disabled: c });
+        let windows = Looks { dark: false, accent: rgb(0x0078d4), contrast, text_scale: 1.5, movement: true, glass: true };
+        let bar = Look { theme: Theme::Dark, accent: Accent([0xff, 0xb4, 0x54]), reduced_motion: true, transparency: false };
+        assert_eq!(windows.like(&bar), Looks { dark: true, accent: rgb(0xffb454), contrast, text_scale: 1.5, movement: false, glass: false });
     }
 }

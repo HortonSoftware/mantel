@@ -39,7 +39,7 @@ fn main() -> Result<()> {
         let size = (1000.0 * (1.0 + (k - 1.0) * 0.62), 760.0 * (1.0 + (k - 1.0) * 0.72));
         save(&gfx, &t, &mut State::default(), size, 1.0, &to.join(format!("controls-dark-text-{:.0}.png", k * 100.0)), &mut |ui| controls(ui))?;
     }
-    save(&gfx, &dark, &mut State::default(), (760.0, 560.0), 1.5, &to.join("glyphs-dark-150.png"), &mut |ui| glyphs(ui))?;
+    save(&gfx, &dark, &mut State::default(), (900.0, 560.0), 1.5, &to.join("glyphs-dark-150.png"), &mut |ui| glyphs(ui))?;
     println!("cut short: {:?}", gfx.shared.cut());
     Ok(())
 }
@@ -209,10 +209,10 @@ fn ui_size(t: &Tokens) -> (f32, f32) {
 }
 
 fn glyphs(ui: &mut Ui<Do>) {
-    let a = rect(0.0, 0.0, 760.0, 560.0).inset(20.0, 20.0);
-    let cell = (a.w / 8.0, a.h / (NAMES.len() as f32 / 8.0).ceil());
+    let a = rect(0.0, 0.0, 900.0, 560.0).inset(20.0, 20.0);
+    let cell = (a.w / 10.0, a.h / (NAMES.len() as f32 / 10.0).ceil());
     for (i, (name, _)) in NAMES.iter().enumerate() {
-        let mut r = rect(a.x + (i % 8) as f32 * cell.0, a.y + (i / 8) as f32 * cell.1, cell.0, cell.1);
+        let mut r = rect(a.x + (i % 10) as f32 * cell.0, a.y + (i / 10) as f32 * cell.1, cell.0, cell.1);
         let g = r.cut_top(28.0);
         ui.glyph(g, Glyph::named(name), Ink::Text, "");
         ui.text_as(r.cut_top(18.0), name, Type::Caption, Ink::Dim, mantel_kit::compose::Align::Center);

@@ -60,6 +60,7 @@ dependencies = [
 name = "mantel-kit"
 version = "0.1.0"
 dependencies = [
+ "mantel-protocol",
  "smooth-compose",
  "smooth-motion",
  "smooth-shapes",
