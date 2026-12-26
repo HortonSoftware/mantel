@@ -1,0 +1,109 @@
+//! What Windows says about looks, and what a thread needs before it can draw.
+use crate::tokens::{Contrast, Tokens};
+use smooth_motion::Motion;
+use smooth_shapes::color::{rgb, vivid, Color};
+use std::cell::RefCell;
+use windows::core::*;
+use windows::Foundation::TypedEventHandler;
+use windows::System::DispatcherQueueController;
+use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, SYS_COLOR_INDEX};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
+use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+use windows::UI::ViewManagement::{UIColorType, UISettings};
+
+thread_local! {
+    static QUEUE: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
+}
+
+/// Call before `Gfx::new`. The compositor wants a dispatcher queue, and that has to live as long as its thread.
+pub fn prepare_thread() -> Result<()> {
+    QUEUE.with_borrow_mut(|q| {
+        if q.is_none() {
+            unsafe {
+                // It may have been done already, one way or the other; both will do.
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let o = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE };
+                *q = Some(CreateDispatcherQueueController(o)?);
+            }
+        }
+        Ok(())
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Looks {
+    pub dark: bool,
+    pub accent: Color,
+    pub contrast: Option<Contrast>,
+    pub text_scale: f32,
+    /// "Animation effects" is on.
+    pub movement: bool,
+    /// "Transparency effects" is on.
+    pub glass: bool,
+}
+
+impl Looks {
+    pub fn tokens(&self) -> Tokens {
+        let motion = Motion { reduced: !self.movement, ..Motion::default() };
+        let t = Tokens { motion, ..Tokens::new(self.dark, self.accent) }.with_text_scale(self.text_scale);
+        self.contrast.map_or(t, |c| t.with_contrast(c))
+    }
+}
+
+/// The settings of Windows, and word when they change.
+pub struct System {
+    settings: UISettings,
+}
+impl System {
+    pub fn new() -> Result<System> {
+        Ok(System { settings: UISettings::new()? })
+    }
+    /// What cannot be found out is taken to be as in a new Windows.
+    pub fn looks(&self) -> Looks {
+        let s = &self.settings;
+        let color = |c: UIColorType| s.GetColorValue(c).map(|c| Color { r: c.R as f32 / 255.0, g: c.G as f32 / 255.0, b: c.B as f32 / 255.0, a: 1.0 });
+        Looks {
+            dark: color(UIColorType::Background).is_ok_and(|c| c.luminance() < 0.5),
+            accent: vivid(color(UIColorType::Accent).unwrap_or(rgb(0x0078d4))),
+            contrast: contrast(),
+            text_scale: s.TextScaleFactor().unwrap_or(1.0) as f32,
+            movement: s.AnimationsEnabled().unwrap_or(true),
+            glass: s.AdvancedEffectsEnabled().unwrap_or(true),
+        }
+    }
+    /// `told` is called on a thread of Windows. A contrast theme also changes the colours.
+    pub fn on_change(&self, told: impl Fn() + Send + Clone + 'static) -> Result<()> {
+        let (a, b, c) = (told.clone(), told.clone(), told);
+        self.settings.TextScaleFactorChanged(&TypedEventHandler::new(move |_, _| {
+            a();
+            Ok(())
+        }))?;
+        self.settings.ColorValuesChanged(&TypedEventHandler::new(move |_, _| {
+            b();
+            Ok(())
+        }))?;
+        self.settings.AdvancedEffectsEnabledChanged(&TypedEventHandler::new(move |_, _| {
+            c();
+            Ok(())
+        }))?;
+        Ok(())
+    }
+}
+
+fn contrast() -> Option<Contrast> {
+    unsafe {
+        let mut h = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+        SystemParametersInfoW(SPI_GETHIGHCONTRAST, h.cbSize, Some(&mut h as *mut _ as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).ok()?;
+        if !h.dwFlags.contains(HCF_HIGHCONTRASTON) {
+            return None;
+        }
+        // 0x00bbggrr
+        let c = |i: SYS_COLOR_INDEX| {
+            let v = GetSysColor(i);
+            rgb((v & 0xff) << 16 | (v & 0xff00) | (v >> 16) & 0xff)
+        };
+        Some(Contrast { text: c(COLOR_WINDOWTEXT), window: c(COLOR_WINDOW), highlight: c(COLOR_HIGHLIGHT), on_highlight: c(COLOR_HIGHLIGHTTEXT), disabled: c(COLOR_GRAYTEXT) })
+    }
+}

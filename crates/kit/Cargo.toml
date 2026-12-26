@@ -1,0 +1,16 @@
+[package]
+name = "mantel-kit"
+description = "The look and the controls of every native window outside the bar"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+smooth-motion.workspace = true
+smooth-shapes.workspace = true
+smooth-compose.workspace = true
+# UI_ViewManagement: text size, colours and effects as set in Windows, each with an event of its own.
+windows = { workspace = true, features = ["UI_ViewManagement"] }
+windows-core.workspace = true
+windows-numerics.workspace = true
