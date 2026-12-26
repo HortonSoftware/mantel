@@ -1,0 +1,5 @@
+{"about":"A module without the token of its start, such as an old copy, does not register.","side":"server"}
+{"they":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Capture","version":"1.0.0","role":"module","module":"capture","token":"used before"}}
+{"we":{"kind":"refused","code":"token","message":"Only Core starts modules."}}
+{"we_leave":true}
+{"refused":"token"}

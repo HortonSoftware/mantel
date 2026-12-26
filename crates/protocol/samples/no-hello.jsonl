@@ -1,0 +1,5 @@
+{"about":"Something else than a hello comes first.","side":"server"}
+{"they":{"kind":"call","id":1,"to":"capture","command":"echo"}}
+{"we":{"kind":"refused","code":"bad_hello","message":"The first line has to be a hello."}}
+{"we_leave":true}
+{"refused":"bad_hello"}

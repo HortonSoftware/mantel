@@ -1,0 +1,22 @@
+{"about":"Every way a call can end, answered in another order than asked.","side":"client"}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}}
+{"they":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Core","version":"0.1.0","role":"core"}}
+{"do":{"call":{"to":"capture","command":"a"}}}
+{"we":{"kind":"call","id":1,"to":"capture","command":"a","input":null}}
+{"do":{"call":{"to":"capture","command":"b"}}}
+{"we":{"kind":"call","id":2,"to":"capture","command":"b","input":null}}
+{"do":{"call":{"to":"capture","command":"c"}}}
+{"we":{"kind":"call","id":3,"to":"capture","command":"c","input":null}}
+{"do":{"call":{"to":"capture","command":"d"}}}
+{"we":{"kind":"call","id":4,"to":"capture","command":"d","input":null}}
+{"they":{"kind":"result","id":4,"status":"uncertain","message":"Capture ended before it answered."}}
+{"outcome":{"id":4,"status":"uncertain","message":"Capture ended before it answered."}}
+{"they":{"kind":"result","id":1,"status":"denied","message":"The person has to agree first."}}
+{"outcome":{"id":1,"status":"denied","message":"The person has to agree first."}}
+{"they":{"kind":"result","id":3,"status":"unavailable","message":"Capture is off."}}
+{"outcome":{"id":3,"status":"unavailable","message":"Capture is off."}}
+{"they":{"kind":"result","id":2,"status":"failed","code":"disk_full","message":"The disk is full."}}
+{"outcome":{"id":2,"status":"failed","code":"disk_full","message":"The disk is full."}}
+{"they":{"kind":"result","id":2,"status":"ok","value":"a second answer counts for nothing"}}
+{"they_leave":true}
+{"ended":"left"}
