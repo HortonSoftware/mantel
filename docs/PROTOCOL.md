@@ -1,6 +1,6 @@
 # Protocol
 
-How Core, the bar and the modules talk. Version **1.0**. `crates/protocol` is the implementation; its tests read the examples here.
+How Core, the bar and the modules talk. Version **1.1**. `crates/protocol` is the implementation; its tests read the examples here.
 
 ## The line
 
@@ -20,7 +20,7 @@ The side that connects speaks first. The other answers with its own hello, or re
 ```json
 {"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}
 {"kind":"hello","protocol":{"major":1,"minor":0},"name":"Capture","version":"1.0.0","role":"module","module":"capture","token":"5f0c…"}
-{"kind":"refused","code":"version","message":"Core speaks protocol 1.0 and Bar speaks 2.0. Update Core."}
+{"kind":"refused","code":"version","message":"Core speaks protocol 1.1 and Bar speaks 2.0. Update Core."}
 ```
 
 - `role`: `core`, `bar`, `tool` or `module`. Only a module has `module` and `token`.
@@ -97,7 +97,7 @@ From Core to a module: tidy up and end the process. After `within_ms` Core ends 
 A line that cannot be used is answered, never quoted, and an error is never answered.
 
 ```json
-{"kind":"error","id":5,"code":"unknown_kind","message":"Protocol 1.0 has no such kind of message."}
+{"kind":"error","id":5,"code":"unknown_kind","message":"Protocol 1.1 has no such kind of message."}
 ```
 
 - `unknown_kind`, `bad_message`: the conversation goes on. If the line had an `id` of its sender, so has the error, and a call with it has failed.
@@ -112,12 +112,13 @@ Each is a folder with a `module.json`, which is read without running anything.
   "id": "capture",
   "name": "Capture",
   "version": "1.0.0",
-  "protocol": { "major": 1, "minor": 0 },
+  "protocol": { "major": 1, "minor": 1 },
   "program": "capture.exe",
   "data_version": 1,
   "commands": [
     { "name": "shoot", "about": "Takes a picture of the screen.", "input": { "type": "object", "properties": { "delay": { "type": "integer", "minimum": 0, "maximum": 10 } } } },
     { "name": "delete", "about": "Deletes a picture.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } }, "additionalProperties": false }, "destructive": true },
+    { "name": "hide", "about": "Takes a notice away.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
     { "name": "find", "about": "Finds pictures by their text.", "sensitive": true, "search": true }
   ],
   "events": [{ "name": "items", "about": "What it shows in the bar." }],
@@ -158,6 +159,7 @@ Whatever a module starts is in the job and ends with it. A program opened for th
 | --- | --- |
 | `core/modules` | `{"capture":{"state":"on","name":"Capture","version":"1.0.0"}}`, with `why` if it failed |
 | `core/settings.<module>` | Every setting with its value, defaults included |
+| `core/look` | How the bar looks, below. `{}` while there is no bar to say it |
 
 | Command | Input |
 | --- | --- |
@@ -165,7 +167,19 @@ Whatever a module starts is in the job and ends with it. A program opened for th
 | `module.manifest` | `{"module":"capture"}`; answers with the manifest |
 | `settings.set` | `{"module":"capture","key":"format","value":"jpg"}`; `null` goes back to the default |
 | `modules.scan` | Looks for modules that came or went, and answers with `core/modules` |
+| `look.set` | The data of `core/look`. Only from the bar, when it connects and whenever something is different |
 | `quit` | Ends all modules, answers, and then Core ends |
+
+### Look
+
+A module with windows listens to `core/look`, so that they match the bar:
+
+```json look
+{ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true }
+```
+
+- `theme`: `light` or `dark`. It is what the bar really shows, also if it follows Windows, and `accent` is the colour as it paints it.
+- With `{}`, or something it cannot read, a module goes by the settings of Windows. Text size and contrast themes always come from there.
 
 ## Items
 
@@ -187,7 +201,13 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
     ]
   },
   "tab": { "item": "tab", "title": "Capture", "glyph": "camera", "parts": [{ "part": "text", "text": "Nothing yet", "role": "caption" }] },
-  "menu": { "item": "menu_line", "title": "Take a picture", "action": { "command": "shoot" } }
+  "menu": { "item": "menu_line", "title": "Take a picture", "action": { "command": "shoot" } },
+  "shot-12": {
+    "item": "notice", "source": "Capture", "title": "Picture saved", "text": "Harbour at dusk", "icon": { "picture": "C:\\Pictures\\shot.png" },
+    "time": 1790000000000, "group": "shots", "show": "card",
+    "buttons": [{ "label": "Delete", "icon": { "glyph": "trash" }, "role": "danger", "action": { "command": "delete", "input": { "id": 12 } } }],
+    "action": { "command": "find", "input": { "query": "harbour" } }, "dismiss": { "command": "hide", "input": { "id": 12 } }
+  }
 }
 ```
 
@@ -198,6 +218,7 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 | `panel` | `title`, `parts` |
 | `tab` | `title`, `glyph` or `picture`, `parts` |
 | `menu_line` | `title`, `icon`, `action` |
+| `notice` | `source`, `title`, `text`, `icon`, `time`, `group`, `show`: `card`, `history`, `buttons` (up to 3: `label`, `icon`, `role`, `action`), `action`, `dismiss` |
 
 | `part` | Fields |
 | --- | --- |
@@ -215,7 +236,19 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 
 - `open` is the id of a panel of the same module. `icon` in a row, a button or a menu line is `{"glyph":…}` or `{"picture":…}`.
 - `action` is `{"command":…,"input":…}` of the same module. For a switch and a choice the bar adds the new state as `value`.
+- The names of glyphs are in `crates/protocol/src/glyph.rs`. One that the bar does not know is a dot.
 - Rows and notes only stand in panels, tabs and `more`.
+
+### Notices
+
+Something that has happened, in the history of notifications. What goes on right now is an `activity`.
+
+- The id of the item stays the same for as long as it is about the same thing, also after a restart.
+- `source`, `title`, `time` and `dismiss` have to be there. `group` puts notices of a module together and is not shown.
+- `show`: `card` comes out by itself, `history` does not and is the default. `card` is only for what has just happened: everything that a first or late look brings along is `history`.
+- A card comes out once for an id and its `time`, and the bar remembers that when it starts anew. A new `time` lets it come out again. The bar may keep cards back.
+- Dismissing calls `dismiss`, and changes nothing by itself: the notice goes when the module takes it out of its items. If the call fails, it stays. A click and the buttons do not dismiss, unless the module does so. The command of `dismiss` cannot be `destructive`.
+- The module keeps the list, up to 100. Of more, the bar has the newest.
 
 ## Samples
 

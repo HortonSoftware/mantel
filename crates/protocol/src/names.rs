@@ -11,6 +11,8 @@ pub const TAKEN: [&str; 4] = [CORE, "bar", "tool", "mantel"];
 
 /// Topic: a [`Modules`]. All that are installed, also those that are off.
 pub const MODULES: &str = "core/modules";
+/// Topic: a [`crate::Look`], or an empty object while no bar has said it.
+pub const LOOK: &str = "core/look";
 /// The event with everything a module shows in the bar: an [`crate::item::Items`]. It has to be in the manifest like any other.
 pub const ITEMS: &str = "items";
 
@@ -24,6 +26,8 @@ pub const MODULE_MANIFEST: &str = "module.manifest";
 pub const SETTINGS_SET: &str = "settings.set";
 /// Command without input. Looks for modules that came or went; those that run are left alone. Answers with [`Modules`].
 pub const MODULES_SCAN: &str = "modules.scan";
+/// Command: a [`crate::Look`]. Only from the bar: when it connects and whenever something of it is different.
+pub const LOOK_SET: &str = "look.set";
 /// Command without input. Ends all modules, answers, and then Core ends.
 pub const QUIT: &str = "quit";
 

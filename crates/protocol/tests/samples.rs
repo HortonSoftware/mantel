@@ -229,4 +229,6 @@ samples! {
     sample_event_gap "event-gap"
     sample_cancel "cancel"
     sample_slow_listener "slow-listener"
+    sample_look "look"
+    sample_notice "notice"
 }

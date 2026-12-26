@@ -13,7 +13,7 @@ use std::time::Duration;
 
 pub use mantel_protocol::item;
 
-/// Items of one module, and modules at once.
+/// Items of one module without its notices, and modules at once.
 const MAX_ITEMS: usize = 64;
 const MAX_MODULES: usize = 32;
 /// Characters of anything that is one line.
@@ -53,7 +53,10 @@ pub fn read(data: &Value) -> Items {
         let mut i = Item::deserialize(shallow(v)?).ok()?;
         tidy(&mut i).then(|| (id.clone(), i))
     });
-    good.take(MAX_ITEMS).collect()
+    // Counted apart, or a long history would push out the island.
+    let (mut notices, others): (Vec<_>, Vec<_>) = good.partition(|(_, i)| matches!(i, Item::Notice(_)));
+    notices.sort_by_key(|(_, i)| std::cmp::Reverse(if let Item::Notice(n) = i { n.time } else { 0 }));
+    others.into_iter().take(MAX_ITEMS).chain(notices.into_iter().take(MAX_NOTICES)).collect()
 }
 
 /// The answer to a search. Rows that lead nowhere are of no use there.
@@ -101,6 +104,16 @@ fn tidy(i: &mut Item) -> bool {
         Item::MenuLine(m) => {
             m.icon.take_if(|i| !mark(i));
             line(&mut m.title)
+        }
+        Item::Notice(n) => {
+            n.icon.take_if(|i| !mark(i));
+            n.text.take_if(|t| !words_only(t, MAX_TEXT, true));
+            n.buttons.retain_mut(|b| {
+                b.icon.take_if(|i| !mark(i));
+                line(&mut b.label)
+            });
+            n.buttons.truncate(MAX_NOTICE_BUTTONS);
+            line(&mut n.source) && line(&mut n.title)
         }
         Item::Unknown => false,
     }
@@ -189,6 +202,7 @@ pub struct Changed {
     pub panels: bool,
     pub tabs: bool,
     pub menu: bool,
+    pub notices: bool,
 }
 impl Changed {
     pub fn any(self) -> bool {
@@ -201,6 +215,7 @@ impl Changed {
             Item::Panel(_) => self.panels = true,
             Item::Tab(_) => self.tabs = true,
             Item::MenuLine(_) => self.menu = true,
+            Item::Notice(_) => self.notices = true,
             Item::Unknown => {}
         }
     }
@@ -276,7 +291,14 @@ impl Modules {
                 let mut c = Changed::default();
                 for m in std::mem::take(&mut self.0).values() {
                     let one = Changed::between(&m.items, &none);
-                    c = Changed { islands: c.islands | one.islands, pill: c.pill | one.pill, panels: c.panels | one.panels, tabs: c.tabs | one.tabs, menu: c.menu | one.menu };
+                    c = Changed {
+                        islands: c.islands | one.islands,
+                        pill: c.pill | one.pill,
+                        panels: c.panels | one.panels,
+                        tabs: c.tabs | one.tabs,
+                        menu: c.menu | one.menu,
+                        notices: c.notices | one.notices,
+                    };
                 }
                 c
             }
@@ -340,6 +362,10 @@ impl Modules {
                     pictures(&t.parts, &mut out);
                 }
                 Item::MenuLine(m) => out.extend(m.icon.as_ref().and_then(path)),
+                Item::Notice(n) => {
+                    out.extend(n.icon.as_ref().and_then(path));
+                    out.extend(n.buttons.iter().filter_map(|b| b.icon.as_ref().and_then(path)));
+                }
                 Item::Unknown => {}
             }
         }
@@ -362,7 +388,7 @@ impl Modules {
             Item::Activity(a) => runs(&a.parts, now).into_iter().chain(runs(&a.more, now).filter(|_| grown)).min(),
             Item::Panel(p) => runs(&p.parts, now),
             Item::Tab(t) => runs(&t.parts, now),
-            Item::MenuLine(_) | Item::Unknown => None,
+            Item::MenuLine(_) | Item::Notice(_) | Item::Unknown => None,
         }
     }
 }
@@ -540,6 +566,26 @@ mod tests {
         for nothing in [json!(null), json!([]), json!("x"), json!({})] {
             assert!(read(&nothing).is_empty());
         }
+    }
+
+    #[test]
+    fn a_long_history_keeps_its_newest_and_pushes_nothing_out() {
+        let notice = |time: u64| json!({ "item": "notice", "source": "Mail", "title": "Harbour\nplan", "time": time, "dismiss": { "command": "hide" } });
+        let mut all: serde_json::Map<String, Value> = (0..150).map(|i| (format!("a{i:03}"), notice(i))).collect();
+        all.insert("island".into(), island("x"));
+        let mut odd = notice(1000);
+        odd["text"] = json!(" ");
+        odd["icon"] = json!({ "picture": "\\\\elsewhere\\a.png" });
+        odd["buttons"] = json!([{ "label": " ", "action": { "command": "x" } }, { "label": "Mark read", "action": { "command": "x" } }]);
+        all.insert("odd".into(), odd);
+        let items = read(&all.into());
+        assert_eq!(items.len(), 1 + MAX_NOTICES);
+        assert!(items.contains_key("island") && !items.contains_key("a050") && items.contains_key("a051"));
+        let Item::Notice(n) = &items["odd"] else { panic!() };
+        assert_eq!((n.title.as_str(), &n.text, &n.icon, n.buttons.len()), ("Harbour plan", &None, &None, 1));
+
+        let mut m = with("mail", json!({ "island": island("x") }));
+        assert_eq!(m.hear(News::Items("mail".into(), items)), Changed { notices: true, ..Changed::default() });
     }
 
     #[test]
