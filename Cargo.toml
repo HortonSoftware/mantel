@@ -12,6 +12,7 @@ authors = ["Smooth contributors"]
 [workspace.dependencies]
 mantel-protocol = { path = "crates/protocol" }
 mantel-hub = { path = "crates/hub" }
+mantel-kit = { path = "crates/kit" }
 smooth-shapes = { path = "crates/shapes" }
 smooth-core = { path = "crates/core" }
 smooth-motion = { path = "crates/motion" }

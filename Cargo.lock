@@ -57,6 +57,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantel-kit"
+version = "0.1.0"
+dependencies = [
+ "smooth-compose",
+ "smooth-motion",
+ "smooth-shapes",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
 name = "mantel-protocol"
 version = "0.1.0"
 dependencies = [
