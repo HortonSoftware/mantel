@@ -123,9 +123,40 @@ pub fn forget(dir: &Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
+/// Mantel is removed with its settings. Core and the modules keep theirs in the same folder; those are not the bar's to delete.
+pub fn erase(dir: &Path) {
+    for f in ["config", "todos", "events", "stash", "screen", "claude", "claude-line", "taskbar", "crash", "update", "timer"] {
+        // With the copies of what could not be read, and what a power cut left half written.
+        for end in ["toml", "json", "txt", "broken.toml", "bad", "tmp"] {
+            let _ = std::fs::remove_file(dir.join(format!("{f}.{end}")));
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir.join("stash"));
+    forget(dir);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_bar_deletes_only_what_is_its_own() {
+        let dir = std::env::temp_dir().join(format!("mantel-erase-{}", std::process::id()));
+        let theirs = ["core.json", "log/core.log", "settings/capture.json", "data/capture/config.toml", "modules/capture/module.json"];
+        let ours =
+            ["config.toml", "config.broken.toml", "todos.json", "events.bad", "stash.json", "screen.tmp", "taskbar.txt", "claude-line.txt", "crash.txt", "stash/a1/Picture.png", "calendars/a.ics"];
+        let write = |f: &&str| {
+            std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(f), "x").unwrap();
+        };
+        theirs.iter().chain(&ours).for_each(write);
+        erase(&dir);
+        assert!(theirs.iter().all(|f| dir.join(f).exists()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), theirs.len());
+        std::fs::remove_dir_all(&dir).unwrap();
+        ours.iter().for_each(write);
+        erase(&dir);
+        assert!(!dir.exists(), "without Core nothing is left");
+    }
     #[test]
     fn a_timer_goes_on() {
         let t = KeptTimer { total: 600, left: 90_000, at: 1000, paused: false, focus: true };

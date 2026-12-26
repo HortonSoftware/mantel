@@ -125,7 +125,7 @@ pub fn uninstall() -> Done {
     // A folder chosen by a variable may hold more than our files.
     let ours = std::env::var_os("MANTEL_HOME").is_none() && util::data_dir().exists();
     if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
-        let _ = std::fs::remove_dir_all(util::data_dir());
+        smooth_core::store::erase(&util::data_dir());
     } else if ours {
         smooth_core::store::forget(&util::data_dir());
     }
