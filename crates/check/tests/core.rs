@@ -159,11 +159,14 @@ fn part_in_another_process() {
                 }
             }
             let file = Home::current().unwrap().path().join("bar.txt");
-            for n in 1.. {
+            let (mut tries, mut met) = (0, 0);
+            loop {
+                tries += 1;
                 let stream = connect_when_up(&PipeName::current().unwrap(), &Stopper::new().unwrap()).unwrap();
                 let (tell, over) = std::sync::mpsc::channel();
                 if let Ok(_conn) = Connection::open(stream.ends().unwrap(), &Hello::new("Bar", "0.0.1", Role::Bar), Arc::new(Told(Mutex::new(tell))), LONG) {
-                    std::fs::write(&file, n.to_string()).unwrap();
+                    met += 1;
+                    std::fs::write(&file, format!("{met} of {tries}")).unwrap();
                     let _ = over.recv();
                 }
             }
@@ -241,7 +244,7 @@ fn core_killed_ends_its_modules_but_not_the_bar() {
     let (home, pipe) = (Scratch::new("killed"), PipeName::for_test("killed"));
     home.install("counter");
     let mut standing = Other::start("bar", &home, &pipe);
-    let seen = |n: &str| std::fs::read_to_string(home.0.join("bar.txt")).is_ok_and(|t| t == n);
+    let seen = |n: &str| std::fs::read_to_string(home.0.join("bar.txt")).is_ok_and(|t| t.starts_with(n));
     let (core, bar) = core_elsewhere(&home, &pipe);
     bar.state("counter", ModuleState::On);
     eventually("a bar", || seen("1"));
@@ -254,6 +257,7 @@ fn core_killed_ends_its_modules_but_not_the_bar() {
     let (_core, bar) = core_elsewhere(&home, &pipe);
     bar.state("counter", ModuleState::On);
     eventually("the bar again", || seen("2"));
+    eprintln!("the bar met Core {}", std::fs::read_to_string(home.0.join("bar.txt")).unwrap());
 }
 
 /// The one above could pass because the counter ends when its pipe does. This one never ends by itself.
