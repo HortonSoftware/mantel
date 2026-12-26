@@ -477,6 +477,8 @@ impl Supervisor {
             return;
         }
         self.shared.forget_token(id, run);
+        // Before anybody hears that it is off.
+        self.shared.let_go(id);
         let Some(m) = self.modules.get_mut(id) else { return };
         let Some(r) = m.run.take() else { return };
         // What it has started and left behind.

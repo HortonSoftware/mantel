@@ -173,6 +173,21 @@ impl Shared {
         lock(&self.state).modules.get(id)?.live.as_ref().map(|l| l.conn.clone())
     }
 
+    /// The process has ended. Its last lines may still be on their way: answers in them count, topics and new calls do not.
+    pub fn let_go(&self, id: &str) {
+        if let Some(m) = lock(&self.state).modules.get_mut(id) {
+            self.empty(id, m);
+        }
+    }
+
+    fn empty(&self, id: &str, m: &mut Module) {
+        m.live = None;
+        // What it said last is not how things are.
+        for e in m.manifest.iter().flat_map(|m| &m.events) {
+            let _ = self.hub.set(&names::topic(id, &e.name), json!({}));
+        }
+    }
+
     pub fn close_all(&self) {
         let all: Vec<Connection> = {
             let mut state = lock(&self.state);
@@ -485,6 +500,12 @@ impl Handler for Side {
 
     fn changed(&self, conn: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
         let Who::Module { id, .. } = &self.who else { return };
+        // Something may still be on its way that nobody wants any more.
+        let wanted = |state: &State| state.modules.get(id).and_then(|m| m.live.as_ref()).is_some_and(|l| l.conn.id() == conn.id() && l.follows.contains(topic));
+        // Not read slowly then: an answer may come behind it.
+        if !wanted(&lock(&self.shared.state)) {
+            return;
+        }
         self.keep_pace();
         let data = if names::split_topic(topic).is_some_and(|(_, e)| e == names::ITEMS) {
             let Some(d) = self.items(data) else { return };
@@ -493,9 +514,7 @@ impl Handler for Side {
             (**data).clone()
         };
         let state = lock(&self.shared.state);
-        // Something may still be on its way that nobody wants any more.
-        let wanted = state.modules.get(id).and_then(|m| m.live.as_ref()).is_some_and(|l| l.conn.id() == conn.id() && l.follows.contains(topic));
-        if wanted && self.shared.hub.set(topic, data).is_err() {
+        if wanted(&state) && self.shared.hub.set(topic, data).is_err() {
             self.once(3, "has a topic that is no object");
         }
     }
@@ -527,11 +546,7 @@ impl Handler for Side {
         state.modules.values_mut().for_each(|m| self.shared.follow(m));
         let Who::Module { id, run } = &self.who else { return };
         if let Some(m) = state.modules.get_mut(id).filter(|m| m.live.as_ref().is_some_and(|l| l.conn.id() == conn.id())) {
-            m.live = None;
-            // What it said last is not how things are.
-            for e in m.manifest.iter().flat_map(|m| &m.events) {
-                let _ = self.shared.hub.set(&names::topic(id, &e.name), json!({}));
-            }
+            self.shared.empty(id, m);
         }
         drop(state);
         let why = if let Ended::Broken(why) = why { Some(why) } else { None };
