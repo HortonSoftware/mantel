@@ -16,6 +16,7 @@ pub mod store;
 mod supervisor;
 
 pub use home::Home;
+pub use relay::CHANGES_PER_SECOND;
 pub use supervisor::Times;
 
 use mantel_protocol::pipe::{Listener, PipeName};

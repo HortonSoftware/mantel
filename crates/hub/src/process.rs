@@ -40,8 +40,9 @@ impl Job {
     }
 }
 
-/// Starts the program in its folder and writes the launch line. No window, no console, and nothing of ours but the line.
-pub fn start(program: &Path, folder: &Path, launch: &Launch) -> io::Result<(Child, Job)> {
+/// Starts the program in its folder and writes the launch line, or nothing at all, as if a person had started it. No window,
+/// no console, and nothing of ours but the line.
+pub fn start(program: &Path, folder: &Path, launch: Option<&Launch>) -> io::Result<(Child, Job)> {
     // Handed down to the child: if it crashes, Windows shows no message on the desktop.
     // SAFETY: only flags.
     unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
@@ -55,7 +56,7 @@ pub fn start(program: &Path, folder: &Path, launch: &Launch) -> io::Result<(Chil
         let _ = child.wait();
         return Err(e.into());
     }
-    if let Some(input) = child.stdin.take() {
+    if let (Some(input), Some(launch)) = (child.stdin.take(), launch) {
         // If it is gone already, whoever waits for it will see that.
         let _ = launch.write(input);
     }

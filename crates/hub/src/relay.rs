@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 /// A module that changes its topics more often than this in a second is read more slowly. Its own side then
 /// leaves changes out and sends how things are now, so nothing is lost but the rush.
-const CHANGES_PER_SECOND: u32 = 100;
+pub const CHANGES_PER_SECOND: u32 = 100;
 
 pub(crate) struct Shared {
     pub home: Home,
@@ -530,5 +530,29 @@ impl Handler for Side {
         drop(state);
         let why = if let Ended::Broken(why) = why { Some(why) } else { None };
         self.shared.ask(Ask::Left { module: id.clone(), run: *run, why });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_good_once_and_for_one_module() {
+        let folder = std::env::temp_dir().join(format!("mantel-tokens-{}", std::process::id()));
+        let shared = Arc::new(Shared::new(Home::at(&folder), std::sync::mpsc::channel().0).unwrap());
+        let hello = |module: &str, token: &str| Hello::new("X", "1.0.0", Role::Module { module: module.into(), token: Token::from_text(token) });
+        for (i, t) in ["a", "b", "c"].into_iter().enumerate() {
+            shared.expect(Token::from_text(t), "camera", i as u64);
+        }
+        assert!(admit(&shared, &hello("camera", "a")).is_ok());
+        assert!(admit(&shared, &hello("camera", "a")).is_err(), "used");
+        assert!(admit(&shared, &hello("clock", "b")).is_err(), "of another module");
+        assert!(admit(&shared, &hello("camera", "b")).is_err(), "used by the mix-up");
+        shared.forget_token("camera", 2);
+        assert!(admit(&shared, &hello("camera", "c")).is_err(), "its process has ended");
+        assert!(admit(&shared, &Hello::new("X", "1.0.0", Role::Core)).is_err());
+        drop(shared);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

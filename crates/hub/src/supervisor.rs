@@ -86,6 +86,8 @@ struct Run {
     deadline: Option<Instant>,
     /// We asked it to end, so its end is no failure.
     asked: bool,
+    /// Its connection has ended before that.
+    left: bool,
     /// What we know about its failure before it has ended.
     why: Option<String>,
 }
@@ -195,8 +197,10 @@ impl Supervisor {
             Ask::Left { module, run, why } => {
                 let alone = self.times.alone;
                 let Some(r) = self.current(&module, run).filter(|r| !r.asked) else { return };
-                r.why.get_or_insert(why.map_or_else(|| "it hung up".into(), |w| format!("the connection broke: {w}")));
+                r.left = true;
                 r.deadline = Some(Instant::now() + alone);
+                // Without a reason the code it ends with says more.
+                r.why = why.map(|w| format!("the connection broke: {w}"));
                 let why = r.why.clone();
                 self.shared.set_state(&module, ModuleState::Stopping, why);
             }
@@ -299,7 +303,7 @@ impl Supervisor {
         }
         let m = &self.modules[&id];
         match &m.run {
-            Some(r) if r.asked || r.why.is_some() => {} // Started again once it has ended.
+            Some(r) if r.asked || r.left => {} // Started again once it has ended.
             Some(_) if self.shared.status(&id).is_some_and(|s| s.state == ModuleState::On) => self.answer_on(&id),
             Some(_) => {}
             None => {
@@ -364,7 +368,7 @@ impl Supervisor {
         self.shared.set_state(id, ModuleState::Starting, None);
         let folder = self.folder(id);
         let launch = Launch { module: id.into(), token, pipe: self.pipe.clone(), data: data.to_string_lossy().into_owned() };
-        let started = process::start(&folder.join(&manifest.program), &folder, &launch).and_then(|(mut child, job)| {
+        let started = process::start(&folder.join(&manifest.program), &folder, Some(&launch)).and_then(|(mut child, job)| {
             let (tell, module) = (self.tell.clone(), id.to_owned());
             let wait = move || {
                 let code = child.wait().ok().and_then(|s| s.code());
@@ -377,7 +381,7 @@ impl Supervisor {
             Ok(job) => {
                 let now = Instant::now();
                 if let Some(m) = self.modules.get_mut(id) {
-                    m.run = Some(Run { number, job, started: now, deadline: Some(now + self.times.hello), asked: false, why: None });
+                    m.run = Some(Run { number, job, started: now, deadline: Some(now + self.times.hello), asked: false, left: false, why: None });
                 }
             }
             Err(e) => {
@@ -433,7 +437,8 @@ impl Supervisor {
             } else if let Some(r) = m.run.as_mut().filter(|r| r.deadline.is_some_and(|d| d <= now)) {
                 r.deadline = None;
                 if !r.asked {
-                    r.why.get_or_insert_with(|| "it did not say hello in time".into());
+                    let late = if r.left { "it hung up and did not end" } else { "it did not say hello in time" };
+                    r.why.get_or_insert_with(|| late.into());
                 }
                 r.job.end();
                 self.say(&id, "did not do in time what it had to, and is ended");
