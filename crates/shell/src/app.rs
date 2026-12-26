@@ -1,22 +1,24 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
+use crate::ext::{self, Told};
+use crate::guard;
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
-use crate::update::Answer;
-use crate::views::topic;
+use crate::views::{module, topic};
 use crate::win::{self, Call, Ev};
+use mantel_protocol::pipe::PipeName;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
+use smooth_core::beside::{self, Stand};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
-use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
-use smooth_core::store::{self, KeptTimer};
+use smooth_core::store;
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
 use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
@@ -28,6 +30,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
@@ -45,6 +48,8 @@ pub enum Tick {
     /// Is anything covering a screen?
     Look,
     Cover,
+    /// Leave the notification area to Smooth.
+    Yield,
     Tip,
     /// The pointer left a preview.
     Unhover,
@@ -64,6 +69,10 @@ pub enum Tick {
     Switcher,
     Apps,
     Files,
+    /// Ask the modules what they find.
+    Found,
+    /// Something a module shows looks different by itself, such as running time.
+    Modules,
     Towns,
     Rescan,
     Weather,
@@ -71,10 +80,6 @@ pub enum Tick {
     Github,
     Limits,
     Agents,
-    /// Is there a new version?
-    Update,
-    /// What an update has left behind can go.
-    Clean,
     Save,
     Restyle,
     Display,
@@ -96,8 +101,6 @@ struct TrayMenu {
 const GIVE_BACK: u32 = 3;
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
-/// How often to look for a new version, in milliseconds.
-const LOOK: u64 = 6 * 60 * 60_000;
 
 /// What must be written to disk.
 #[derive(Default)]
@@ -160,6 +163,11 @@ pub struct App {
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
+    pub modules: ext::Client,
+    /// What Core was told about that.
+    seen: smooth_core::ext::Seen,
+    /// What of it can be seen now.
+    on_show: Vec<mantel_protocol::message::ItemRef>,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
     pub dirty: u32,
@@ -229,11 +237,17 @@ pub struct App {
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
-    /// About updates, from one run to the next.
-    memory: Memory,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
+    /// Smooth runs beside us.
+    smooth: bool,
+}
+
+/// The topics of what changed in the modules.
+fn bits(c: smooth_core::ext::Changed) -> u32 {
+    let all = [(c.islands, topic::EXT_ISLANDS), (c.pill, topic::EXT_PILL), (c.panels, topic::EXT_PANELS), (c.tabs, topic::EXT_TABS), (c.menu, topic::EXT_MENU)];
+    all.into_iter().filter(|x| x.0).fold(0, |a, x| a | x.1)
 }
 
 pub fn file(name: &str) -> PathBuf {
@@ -274,6 +288,8 @@ impl App {
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
         };
+        let tell = Mutex::new(link.clone());
+        let modules = ext::Client::start(PipeName::current().ok(), move |t| tell.lock().unwrap().send(Msg::Module(t)));
         let mut a = App {
             gfx,
             st,
@@ -283,6 +299,9 @@ impl App {
             rx,
             host,
             to,
+            modules,
+            seen: Default::default(),
+            on_show: vec![],
             screens: vec![],
             shown: Shown::default(),
             dirty: topic::ALL,
@@ -328,9 +347,9 @@ impl App {
             reveal: false,
             apps_at: None,
             apps_again: vec![],
-            memory: store::load(&crate::update::memory_file()),
             pins_were: vec![],
             quit: false,
+            smooth: win::smooth(),
         };
         a.tidy();
         if a.st.stash.forget_codes() {
@@ -354,7 +373,6 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
-        a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
@@ -519,9 +537,18 @@ impl App {
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
+        // Modules measure only what can be seen, and time runs only there.
+        self.on_show = if self.visible && (!self.game || self.shown.panel.is_some()) { self.screens.iter().flat_map(|s| s.items()).collect() } else { vec![] };
+        if let Some(list) = self.seen.now(self.on_show.clone()) {
+            self.modules.visible(list);
+        }
+        match self.st.ext.runs(&self.on_show, self.grown(), module::now()) {
+            Some(ms) => self.later(Tick::Modules, ms + 2),
+            None => self.cancel(Tick::Modules),
+        }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.called.as_ref().map(|c| c.1), self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -541,6 +568,10 @@ impl App {
                 }
             }
         }
+    }
+
+    fn grown(&self) -> bool {
+        self.panel() == Some(&What::Grown)
     }
 
     fn tick(&mut self, t: Tick) {
@@ -607,9 +638,18 @@ impl App {
             }
             Tick::Haul => self.haul(),
             Tick::Look => {
+                self.make_way();
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
+            Tick::Yield => {
+                if self.smooth && !self.run.trial {
+                    tray::stop();
+                    self.st.tray.clear();
+                    self.dirty |= topic::ALL;
+                }
+            }
+            Tick::Cover if self.only_looks() => {}
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
@@ -638,6 +678,12 @@ impl App {
                     jobs::files(&self.link, q);
                 }
             }
+            Tick::Found => {
+                let q = self.st.draft(Field::Search).trim().to_string();
+                let commands = if q.chars().count() >= 2 { self.st.ext.searches() } else { vec![] };
+                self.modules.search(&q, commands);
+            }
+            Tick::Modules => self.dirty |= bits(self.st.ext.running(&self.on_show, self.grown(), module::now())),
             Tick::Towns => {
                 let q = self.st.draft(Field::Town).trim().to_string();
                 if q.chars().count() >= 2 {
@@ -688,14 +734,6 @@ impl App {
                 (self.agents_at, self.st.agents) = (None, None);
                 self.dirty |= topic::APPS | topic::PILL;
             }
-            Tick::Update => {
-                if self.st.cfg.general.updates && !self.st.update.busy() {
-                    crate::fork::look(&self.link);
-                    self.after(Tick::Update, LOOK);
-                }
-            }
-            Tick::Clean if self.st.update.busy() => {}
-            Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
             Tick::Restyle => self.restyle(),
             Tick::Display => self.rebuild(),
@@ -792,7 +830,7 @@ impl App {
             }
             Ev::Explorer => {
                 // A new taskbar knows nothing about the old one, nor about our strips.
-                if !self.run.trial {
+                if !self.only_looks() {
                     taskbar::cover_again();
                 }
                 for s in &mut self.screens {
@@ -996,7 +1034,7 @@ impl App {
                 }
             }
             Msg::Windows(wins::Change::Taskbar) => {
-                if !self.run.trial {
+                if !self.only_looks() {
                     taskbar::cover();
                     self.after(Tick::Cover, 300);
                 }
@@ -1091,6 +1129,40 @@ impl App {
                     self.dirty |= topic::SEARCH;
                 }
             }
+            Msg::Module(Told::News(n)) => {
+                let changed = st.ext.hear(n);
+                if !changed.any() {
+                    return;
+                }
+                self.dirty |= bits(changed);
+                let used = st.ext.pictures();
+                let found: Vec<_> = st.results.iter().map(|h| &h.icon).collect();
+                let keep = |k: &str, p: &str| used.contains(p) || found.iter().any(|i| matches!(i, IconRef::App(a) if a == k));
+                st.icons.borrow_mut().retain(|k, _| k.strip_prefix(crate::icons::MODULE).is_none_or(|p| keep(k, p)));
+                self.called();
+                // A panel whose module has gone has nothing left to say.
+                let empty = match self.panel() {
+                    Some(What::Module(at)) => self.st.ext.panel(at).is_none(),
+                    Some(What::Grown) => !matches!(self.st.pill(), Pill::Module(_)),
+                    _ => false,
+                };
+                if empty {
+                    self.close(!self.soft);
+                }
+            }
+            Msg::Module(Told::Found(q, module, rows)) => {
+                if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Start) && st.draft(Field::Search).trim() == q {
+                    let hits = crate::search::module_hits(st, &module, rows);
+                    crate::search::take_in(&mut st.results, &module, hits);
+                    self.dirty |= topic::SEARCH;
+                }
+            }
+            Msg::Module(Told::Ended(a, o)) => {
+                if let Some(why) = smooth_core::ext::said(&o) {
+                    let name = st.ext.name(&a.module).to_string();
+                    self.say(&format!("{name}: {}", a.label), &why);
+                }
+            }
             Msg::Weather(w) => match w {
                 Some(w) => {
                     st.weather = Some(w);
@@ -1121,26 +1193,6 @@ impl App {
                     self.dirty |= topic::LIMITS;
                 }
                 self.limits();
-            }
-            Msg::Release(a) => self.newest(a),
-            Msg::Fetched(v) => {
-                if st.update.busy() {
-                    st.update.stage = Stage::Fetching(v);
-                    self.dirty |= topic::UPDATE;
-                }
-            }
-            Msg::Updated(Ok(())) => {
-                st.update.stage = Stage::Ready;
-                self.dirty |= topic::UPDATE;
-                self.keep_timer();
-                self.quit();
-            }
-            Msg::Updated(Err(e)) => {
-                if self.panel() != Some(&What::Update) {
-                    self.say(tr("That did not work"), &e);
-                }
-                self.st.update.stage = Stage::Failed(e);
-                self.dirty |= topic::UPDATE;
             }
             Msg::Agents(now) => {
                 if now != st.agents {
@@ -1287,11 +1339,11 @@ impl App {
         } else {
             self.after(Tick::Display, 2000);
             self.failed += 1;
-            if self.failed == GIVE_BACK && !self.run.trial {
+            if self.failed == GIVE_BACK && !self.only_looks() {
                 // Nothing to show, so nobody should have to do without the real one.
                 keys::stop();
                 tray::stop();
-                taskbar::give_back(Duration::ZERO);
+                guard::give_back(Duration::ZERO);
             }
         }
         self.wallpaper();
@@ -1306,13 +1358,36 @@ impl App {
             self.volume_shown();
         }
     }
+    /// A copy that is only looked at, or one that stands beside Smooth: it hides nothing and takes no keys.
+    fn only_looks(&self) -> bool {
+        beside::stand(self.smooth, self.run.trial) != Stand::Take
+    }
+    /// Smooth may be started after us, or end while we run.
+    fn make_way(&mut self) {
+        let smooth = win::smooth();
+        if smooth == self.smooth {
+            return;
+        }
+        self.smooth = smooth;
+        if self.run.trial {
+            return;
+        }
+        if smooth {
+            // The taskbar stays hidden: that is what Smooth wants of it as well. Our tray host stays until Smooth has asked it how
+            // the taskbar was before. Asking Explorer, it would hear what we have made of it and put that back in the end.
+            self.after(Tick::Yield, 3000);
+            self.say(win::smooth_has_it(), "");
+        }
+        self.take_over();
+        self.dirty |= topic::ALL;
+    }
     fn take_keys(&self) {
         let g = &self.st.cfg.general;
-        let on = !self.run.trial && !self.game;
-        let win_only = !self.run.trial && self.game && g.win_key;
+        let on = !self.only_looks() && !self.game;
+        let win_only = !self.only_looks() && self.game && g.win_key;
         keys::WIN_ONLY.store(win_only, Relaxed);
         keys::WIN.store(on && g.win_key, Relaxed);
-        let alt_tab = !self.run.trial && g.alt_tab;
+        let alt_tab = !self.only_looks() && g.alt_tab;
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
@@ -1329,7 +1404,7 @@ impl App {
     pub fn take_over(&mut self) {
         self.take_keys();
         let g = &self.st.cfg.general;
-        let on = !self.run.trial;
+        let on = !self.only_looks();
         if on && g.replace_taskbar {
             taskbar::hide();
             self.after(Tick::Cover, 500);
@@ -1338,7 +1413,7 @@ impl App {
             tray::start(self.link.post(Msg::Tray));
         } else if on {
             tray::stop();
-            taskbar::give_back(Duration::ZERO);
+            guard::give_back(Duration::ZERO);
             self.st.tray.clear();
         }
         self.reserve();
@@ -1347,7 +1422,7 @@ impl App {
     fn reserve(&mut self) {
         let c = &self.st.cfg;
         wins::FOLLOW.store(c.bar.hide == Hide::Covered, Relaxed);
-        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.run.trial;
+        let on = c.bar.reserve_space && c.bar.hide == Hide::Never && c.general.replace_taskbar && !self.only_looks();
         for s in &mut self.screens {
             s.reserve(&self.st, on);
         }
@@ -1536,6 +1611,17 @@ impl App {
             }
         }
     }
+    /// Something urgent in a module brings the pill out, once and for as long as a notification.
+    fn called(&mut self) {
+        let urgent = self.st.ext.activity().filter(|a| a.1.urgency == smooth_core::ext::item::Urgency::High).map(|a| a.0);
+        match urgent {
+            Some(at) if self.st.called.as_ref().is_none_or(|c| c.0 != at) => {
+                self.st.called = Some((at, Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64)));
+            }
+            Some(_) => {}
+            None => self.st.called = None,
+        }
+    }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
     fn news(&self, full: bool) -> bool {
         let (st, now) = (&self.st, Instant::now());
@@ -1543,7 +1629,8 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        let called = st.called.as_ref().is_some_and(|c| c.1 > now) && matches!(st.pill(), Pill::Module(_));
+        st.volume_until.is_some_and(|t| t > now) || !full && (called || shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1723,7 +1810,6 @@ impl App {
                     _ => {}
                 }
             }
-            What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
             What::Widget(Island::ScreenTime) => {
@@ -1753,6 +1839,11 @@ impl App {
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Switcher {
             self.clear_switch();
+        }
+        if p.what == What::Start {
+            // Nobody waits for an answer any more.
+            self.cancel(Tick::Found);
+            self.modules.search("", vec![]);
         }
         self.commit_field();
         self.set_field(None);
@@ -2008,109 +2099,6 @@ impl App {
             (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
         }
     }
-    // New versions.
-
-    /// The first moments of this copy. If it is an update, or one that had to be taken back, that is worth a word.
-    fn arrived(&mut self) {
-        let kept = file("timer.json");
-        if kept.exists() {
-            let t: KeptTimer = store::load(&kept);
-            let _ = std::fs::remove_file(kept);
-            if let Some(ms) = t.now(util::now()) {
-                let left = Duration::from_millis(ms as u64);
-                self.st.timer = Some(Timer { total: t.total, ends: Instant::now() + left, paused: t.paused.then_some(left), focus: t.focus });
-            }
-        }
-        let was = self.memory.clone();
-        let own = Version::own();
-        let news = self.memory.begin(own);
-        if self.memory != was {
-            crate::install::refresh();
-            let _ = store::save(&crate::update::memory_file(), &self.memory);
-        }
-        // Whoever has just updated may ask at once what is new. Otherwise there is no hurry, and maybe no network yet.
-        self.after(Tick::Update, if news == Some(News::Updated) { 1000 } else { 40_000 });
-        // By then the old copy has seen that this one is well.
-        self.after(Tick::Clean, 40_000);
-        let own = own.to_string();
-        match news {
-            Some(News::Updated) => self.say_update(&tr("Smooth is now {}").replace("{}", &own), tr("Click to see what is new")),
-            Some(News::Failed(v)) => self.say_update(&tr("Smooth {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own)),
-            None => {}
-        }
-    }
-    /// A word about a version; a click on it shows more.
-    fn say_update(&mut self, title: &str, body: &str) {
-        self.say(title, body);
-        if let Some(t) = &mut self.st.toast {
-            t.to = To::Update;
-            t.until += Duration::from_secs(6);
-        }
-    }
-    pub fn look_for_update(&mut self) {
-        if !self.st.update.busy() {
-            self.st.update.stage = Stage::Looking;
-            self.dirty |= topic::UPDATE;
-            crate::fork::look(&self.link);
-        }
-    }
-    fn newest(&mut self, a: Answer) {
-        let u = &mut self.st.update;
-        if u.busy() {
-            return;
-        }
-        let asked = u.stage == Stage::Looking;
-        u.stage = Stage::Rest;
-        let mut stuck = None;
-        let answered = !matches!(a, Answer::Silence);
-        match a {
-            Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
-            Answer::Nothing => u.looked = Some(util::local_now()),
-            Answer::Silence => {
-                if asked {
-                    u.stage = Stage::Failed(tr("GitHub does not answer").into());
-                }
-                self.later(Tick::Update, 30 * 60_000);
-            }
-            Answer::Stuck(e, r) => {
-                u.release = r.or(u.release.take());
-                if u.newer().is_none() {
-                    u.stage = Stage::Failed(e.clone());
-                }
-                stuck = Some(e);
-            }
-        }
-        self.dirty |= topic::UPDATE;
-        // Told once, and again if it comes back after it was solved.
-        let trouble = stuck.unwrap_or_default();
-        if answered && self.memory.trouble != trouble && (trouble.is_empty() || !self.quiet() && !self.game) {
-            self.memory.trouble = trouble.clone();
-            let _ = store::save(&crate::update::memory_file(), &self.memory);
-            if !trouble.is_empty() {
-                self.say_update("Your fork needs a hand", &trouble);
-                // The new version, if there is one, is told by the next look.
-                return;
-            }
-        }
-        // Told once for each version, and not while somebody wants quiet. A later look tells it then.
-        let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
-        let looking = asked || matches!(self.panel(), Some(What::Update));
-        if (looking || !self.quiet() && !self.game) && self.memory.tell(v) {
-            let _ = store::save(&crate::update::memory_file(), &self.memory);
-            if looking {
-                return;
-            }
-            self.say_update(&tr("Smooth {} is here").replace("{}", &v.to_string()), tr("Click to see what is new"));
-        }
-    }
-    /// A timer goes on in the next copy.
-    fn keep_timer(&self) {
-        if let Some(t) = &self.st.timer {
-            let t = KeptTimer { total: t.total, left: t.left().as_millis() as i64, at: util::now(), paused: t.paused.is_some(), focus: t.focus };
-            let _ = store::save(&file("timer.json"), &t);
-        }
-    }
-
     fn timer_done(&mut self) {
         let Some(t) = self.st.timer.take() else { return };
         unsafe {
@@ -2183,9 +2171,6 @@ impl App {
         if was.ai != now.ai {
             self.after(Tick::Limits, 0);
         }
-        if now.general.updates && !was.general.updates {
-            self.look_for_update();
-        }
         if was.feeds.github != now.feeds.github {
             self.st.github.clear();
             self.later(Tick::Github, 0);
@@ -2242,7 +2227,7 @@ impl App {
         tray::stop();
         self.screens.clear();
         if !self.run.trial {
-            taskbar::give_back(Duration::from_secs(2));
+            guard::give_back(Duration::from_secs(2));
         }
     }
 
@@ -2257,10 +2242,10 @@ impl App {
     }
 }
 
-/// Whether Smooth should step aside for a game.
+/// Whether the bar should step aside for a game.
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
-/// instead of opening Smooth's bar and Start menu underneath it.
+/// instead of opening our bar and Start menu underneath it.
 fn step_aside_game(enabled: bool, was_game: bool, covered: bool, front_is_game: bool, front_is_shell_overlay: bool) -> bool {
     enabled && (covered && front_is_game || was_game && front_is_shell_overlay)
 }

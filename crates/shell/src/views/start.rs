@@ -171,8 +171,8 @@ fn results(ui: &mut Ui, mut a: Rect) {
         let mut r = q.inset(10.0, 0.0);
         ui.picture(&h.icon, r.cut_left(30.0).center(28.0, 28.0));
         r.cut_left(12.0);
-        let w = ui.p.measure(h.kind, 11.5, 400) + 4.0;
-        ui.right(h.kind, r.cut_right(w), 11.5, 400, c.faint);
+        let w = ui.p.measure(&h.kind, 11.5, 400).min(120.0) + 4.0;
+        ui.right(&h.kind, r.cut_right(w), 11.5, 400, c.faint);
         r.cut_right(8.0);
         if h.sub.is_empty() {
             ui.text(&h.title, r, 13.5, 600, c.text);
@@ -192,7 +192,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
     }
     side.cut_top(10.0);
     ui.center(&h.title, side.cut_top(24.0), 16.0, 600, c.text);
-    ui.center(if h.sub.is_empty() { h.kind } else { &h.sub }, side.cut_top(20.0), 12.0, 400, c.dim);
+    ui.center(if h.sub.is_empty() { &h.kind } else { &h.sub }, side.cut_top(20.0), 12.0, 400, c.dim);
     side.cut_top(12.0);
     ui.button(side.cut_top(36.0), None, tr("Open"), Kind::Primary, Act::Result(st.selected));
     for (gl, l, act) in &h.more {

@@ -386,6 +386,14 @@ unsafe fn forward_appbar(w: WPARAM, c: &COPYDATASTRUCT) -> LRESULT {
     LRESULT(out as isize)
 }
 
+/// Smooth, started while we hide the taskbar, asks how it was and puts that back when it ends. It asks whoever is in front, which is
+/// us, and must not hear what we have made of it. `before`: how the taskbar was, if Smooth is here and we have hidden it.
+fn state_before(b: &[u8], before: impl FnOnce() -> Option<u32>) -> Option<u32> {
+    let at = std::mem::offset_of!(AppBarMsg, message);
+    let asked = b.len() == size_of::<AppBarMsg>() && b[at..at + 4] == ABM_GETSTATE.to_le_bytes();
+    asked.then(before).flatten()
+}
+
 /// Programs look on the first taskbar for the window that keeps the list of tasks. Without it `ITaskbarList` refuses to
 /// work at all, which some programs do not survive. Explorer still has one, and a new one whenever it starts again.
 unsafe fn lend_tasks(h: HWND) -> isize {
@@ -411,6 +419,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
                     if let Some(at) = CLICKED.lock().unwrap().as_ref().and_then(|i| whereabouts(bytes, i)) {
                         return LRESULT(at);
+                    }
+                }
+                if c.dwData == 0 && !c.lpData.is_null() {
+                    let bytes = std::slice::from_raw_parts(c.lpData as *const u8, c.cbData as usize);
+                    if let Some(state) = state_before(bytes, || crate::taskbar::smooth().and_then(|_| crate::taskbar::before())) {
+                        return LRESULT(state as isize);
                     }
                 }
                 let through = if c.dwData == 0 { forward_appbar(w, c) } else { forward(m, w, l) };
@@ -445,7 +459,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let bar = lend_tasks(h);
                 // Explorer raises its own window now and then; whoever is in front gets the icons.
                 let mut first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
-                if first.is_some_and(|f| f != h) {
+                // Unless it is Smooth, which we make way for.
+                if first.is_some_and(|f| f != h) && crate::taskbar::smooth().is_none() {
                     let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     first = FindWindowW(w!("Shell_TrayWnd"), None).ok();
                 }
@@ -702,6 +717,20 @@ mod tests {
         assert_eq!(parse(&[]), None);
         assert_eq!(parse(&[1; 40]), None);
         assert!(parse(&wire(ADD, 1, 0, "a")[..40]).is_some_and(|r| r.tip.is_empty()));
+    }
+    #[test]
+    fn smooth_hears_how_the_taskbar_was_before_us() {
+        let ask = |message: u32| {
+            let msg = AppBarMsg { data: AppBarDataV2 { size: 40, hwnd: 0, callback: 0, edge: 0, rect: RECT::default(), param: 0 }, message, _pad0: 0, shared: 0, source_pid: 0, _pad1: 0 };
+            unsafe { std::mem::transmute::<AppBarMsg, [u8; size_of::<AppBarMsg>()]>(msg) }
+        };
+        assert_eq!(state_before(&ask(ABM_GETSTATE), || Some(ABS_ALWAYSONTOP)), Some(ABS_ALWAYSONTOP));
+        assert_eq!(state_before(&ask(ABM_GETSTATE), || None), None, "Explorer answers when there is no Smooth");
+        // Nothing else is ours to answer, and nobody looks for Smooth because of it.
+        for m in [ABM_NEW, ABM_SETPOS, ABM_SETSTATE] {
+            assert_eq!(state_before(&ask(m), || unreachable!()), None);
+        }
+        assert_eq!(state_before(&ask(ABM_GETSTATE)[..40], || unreachable!()), None);
     }
     #[test]
     fn appbar_wire_layout_matches_windows() {

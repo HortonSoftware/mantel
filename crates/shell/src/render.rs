@@ -1,4 +1,4 @@
-//! Draws any view into a file, without touching the screen: `smooth --render home out.png`.
+//! Draws any view into a file, without touching the screen: `mantel --render home out.png`.
 //! Used to look at the interface while working on it, and for the pictures in the docs.
 use crate::state::*;
 use crate::ui::*;
@@ -10,9 +10,7 @@ use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
-use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
-use smooth_core::release::{Note, Release, Version};
 use smooth_core::removal::{Entry, Remove};
 use smooth_core::stash::{Picture, Sort, StashKind};
 use smooth_core::store::{OwnEvent, Todo};
@@ -106,15 +104,6 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "code" => What::Code,
-        "update" | "updating" | "updated" | "stuck" => {
-            st.update = new_version(name != "updated");
-            match name {
-                "updating" => st.update.stage = Stage::Fetching(0.46),
-                "stuck" => st.update.stage = Stage::Failed(tr("What arrived is not what was published").into()),
-                _ => {}
-            }
-            What::Update
-        }
         "clips" | "clips-pictures" | "clips-search" | "clips-empty" | "shot" | "pill-shot" => {
             copy(st);
             if name.ends_with("pictures") {
@@ -138,14 +127,43 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => What::Clips,
             }
         }
-        "about" => {
-            st.update = new_version(true);
-            What::Settings(Page::About)
+        "modules" | "modules-low" | "module" | "module-choices" | "module-grown" | "module-tab" | "module-menu" | "module-search" | "module-sure" => {
+            modules(st);
+            let at = |i: &str| smooth_core::ext::at("capture", i);
+            match name {
+                "modules" => {
+                    st.cfg.bar.order.retain(|i| !matches!(i, Island::Github | Island::Ai | Island::Disk));
+                    return Some(vec![]);
+                }
+                // Low urgency waits behind what the bar itself has going on.
+                "modules-low" => What::Island(Island::Modules),
+                "module" => What::Module(at("recent")),
+                "module-choices" => What::Module(at("options")),
+                "module-grown" => What::Grown,
+                "module-tab" => {
+                    st.tab = Tab::Module(at("tab"));
+                    What::Home
+                }
+                "module-menu" => What::Menu(Menu::Bar),
+                "module-sure" => {
+                    let delete = smooth_core::ext::item::Action::new("delete");
+                    What::Menu(Menu::Sure(smooth_core::ext::Ask::new("capture", "Delete: Harbour", &delete)))
+                }
+                _ => {
+                    st.drafts.insert(Field::Search, TextBox::new("harbour"));
+                    st.field = Some(Field::Search);
+                    st.results = crate::search::results(st, "harbour");
+                    let found = serde_json::json!({ "results": [
+                        { "id": "1", "title": "Harbour at dusk", "detail": "Yesterday, 4:00 PM", "icon": { "glyph": "picture" }, "action": { "command": "open" } },
+                        { "id": "2", "title": "Harbour plan", "icon": { "glyph": "file" }, "action": { "command": "open" } }
+                    ] });
+                    let hits = crate::search::module_hits(st, "capture", smooth_core::ext::found(&found));
+                    crate::search::take_in(&mut st.results, "capture", hits);
+                    What::Start
+                }
+            }
         }
-        "newer" => {
-            st.update = new_version(true);
-            What::Home
-        }
+        "about" => What::Settings(Page::About),
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
@@ -283,6 +301,65 @@ fn copy(st: &mut State) {
     }
 }
 
+/// Two made-up modules, read the way real ones are.
+fn modules(st: &mut State) {
+    use smooth_core::ext::{read, News};
+    let now = views::module::now();
+    let delete = |id: u32| serde_json::json!({ "part": "button", "label": "Delete", "icon": { "glyph": "trash" }, "role": "danger", "action": { "command": "delete", "input": { "id": id } } });
+    let capture = serde_json::json!({
+        "island": { "item": "island", "label": "Capture", "open": "recent", "parts": [{ "part": "icon", "glyph": "camera" }, { "part": "text", "text": "12", "role": "number" }] },
+        "rec": {
+            "item": "activity", "label": "Recording", "urgency": "high", "action": { "command": "stop" },
+            "parts": [
+                { "part": "dot", "label": "Recording", "role": "bad" }, { "part": "text", "text": "Recording", "role": "heading" }, { "part": "time", "since": now - 83_000, "role": "number" },
+                { "part": "button", "label": "Stop", "icon": { "glyph": "stop" }, "role": "danger", "action": { "command": "stop" } }
+            ],
+            "more": [
+                { "part": "note", "text": "The disk is nearly full. There is room for about nine more minutes.", "role": "warning" },
+                { "part": "progress", "label": "Saving", "level": 0.4 }, { "part": "switch", "label": "Microphone", "on": true, "action": { "command": "mic" } },
+                { "part": "button", "label": "Pause", "icon": { "glyph": "pause" }, "action": { "command": "pause" } }, { "part": "button", "label": "Stop", "icon": { "glyph": "stop" }, "role": "danger", "action": { "command": "stop" } }
+            ]
+        },
+        "recent": { "item": "panel", "title": "Recent", "parts": [
+            { "part": "row", "id": "1", "title": "Harbour", "detail": "4:00 PM", "icon": { "picture": "C:\\Windows\\Web\\Screen\\img100.jpg" }, "action": { "command": "open" }, "parts": [delete(1)] },
+            { "part": "row", "id": "2", "title": "A title that is far too long to fit beside what stands at its end", "detail": "Yesterday", "icon": { "glyph": "video" }, "action": { "command": "open" }, "parts": [{ "part": "text", "text": "1:12", "role": "caption" }, delete(2)] },
+            { "part": "row", "id": "3", "title": "Still being saved", "icon": { "glyph": "a name from later" }, "parts": [{ "part": "progress", "label": "Saving", "level": { "from": now - 6_000, "until": now + 4_000 } }] },
+            { "part": "chart", "label": "Space used", "points": [2, 3, 3, 4, 6, 5, 7, 9, 9, 12, 11, 14] },
+            { "part": "button", "label": "Take a picture", "icon": { "glyph": "camera" }, "role": "primary", "action": { "command": "shoot" } },
+            { "part": "button", "label": "Options", "icon": { "glyph": "settings" }, "open": "options" }
+        ] },
+        "options": { "item": "panel", "title": "Options", "parts": [
+            { "part": "text", "text": "Picture", "role": "title" },
+            { "part": "text", "text": "What is saved when a picture of the screen is taken, and where it goes afterwards.", "role": "caption" },
+            { "part": "choice", "label": "Format", "chosen": "png", "options": [{ "id": "png", "label": "PNG" }, { "id": "jpg", "label": "JPEG" }, { "id": "webp", "label": "WebP" }], "action": { "command": "format" } },
+            { "part": "choice", "label": "Monitor", "chosen": "b", "options": [{ "id": "a", "label": "The one with the pointer" }, { "id": "b", "label": "The one with the active window" }, { "id": "c", "label": "All of them" }], "action": { "command": "monitor" } },
+            { "part": "switch", "label": "Pointer in the picture", "on": false, "action": { "command": "pointer" } },
+            { "part": "icon", "glyph": "timer" }, { "part": "text", "text": "Next one in" }, { "part": "time", "until": now + 65_000, "role": "number" },
+            { "part": "ring", "label": "Memory", "level": 0.7 }, { "part": "text", "text": "Memory" },
+            { "part": "progress", "label": "Looking for old pictures" },
+            { "part": "note", "text": "All pictures are copied.", "role": "good" }, { "part": "note", "text": "The folder is not there any more.", "role": "bad" }
+        ] },
+        "tab": { "item": "tab", "title": "Capture", "glyph": "camera", "parts": [
+            { "part": "row", "id": "1", "title": "Harbour", "detail": "4:00 PM", "icon": { "glyph": "picture" }, "action": { "command": "open" }, "parts": [delete(1)] },
+            { "part": "row", "id": "2", "title": "Garden plan", "detail": "Yesterday", "icon": { "glyph": "picture" }, "action": { "command": "open" }, "parts": [delete(2)] },
+            { "part": "switch", "label": "Keep all", "on": true, "action": { "command": "keep" } }
+        ] },
+        "menu": { "item": "menu_line", "title": "Take a picture", "icon": { "glyph": "camera" }, "action": { "command": "shoot" } }
+    });
+    let sync = serde_json::json!({
+        "i": { "item": "island", "label": "Sync", "action": { "command": "now" }, "parts": [
+            { "part": "ring", "label": "Copied", "level": 0.62 }, { "part": "text", "text": "Copying" }, { "part": "text", "text": "3 left", "role": "caption" },
+            { "part": "chart", "label": "Speed", "points": [1, 2, 4, 3, 5, 6, 4, 7] }
+        ] },
+        "s": { "item": "island", "label": "Backup", "parts": [{ "part": "dot", "label": "Fine", "role": "good" }, { "part": "text", "text": "Backup", "role": "caption" }, { "part": "switch", "label": "Backup", "on": true, "action": { "command": "backup" } }] }
+    });
+    st.ext.hear(News::On([("capture", "Capture"), ("sync", "Sync")].map(|(i, n)| (i.to_string(), n.to_string())).into()));
+    st.ext.hear(News::Items("capture".into(), read(&capture)));
+    st.ext.hear(News::Items("sync".into(), read(&sync)));
+    // They stand before what the day has made up.
+    (st.code, st.toast, st.timer) = (None, None, None);
+}
+
 /// The parts of views, each in a file of its own and without the glass, for putting them together elsewhere.
 /// `layers.json` says where everything goes. A view can have a value: `pill-volume:0.4`, `search:timer 10`.
 fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::HashMap<String, Option<Rc<Bitmap>>>, dir: &std::path::Path, names: &[&String], scale: f32) -> Result<()> {
@@ -372,22 +449,6 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
     }
     let _ = std::fs::write(dir.join("layers.json"), serde_json::Value::Object(all).to_string());
     Ok(())
-}
-
-fn new_version(newer: bool) -> Update {
-    let own = Version::own();
-    let item = |t: &str| Note::Item(t.into());
-    let notes = vec![
-        Note::Head("New".into()),
-        item("Smooth updates itself: the pill tells when there is a new version, one click brings it."),
-        item("Windows can be moved to another screen by dragging their preview."),
-        Note::Head("Better".into()),
-        item("Alt+Tab lays windows out wider than tall."),
-        item("Notifications show the picture of whoever wrote."),
-    ];
-    let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
-    let release = Release { version, notes, url: String::new(), api: String::new(), size: 1, sum: String::new(), page: String::new() };
-    Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {

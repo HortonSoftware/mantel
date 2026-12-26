@@ -29,7 +29,6 @@ pub mod g {
     pub const BELL: char = '\u{EA8F}';
     pub const CALENDAR: char = '\u{E787}';
     pub const ADD: char = '\u{E710}';
-    pub const DOWNLOAD: char = '\u{E896}';
     pub const DELETE: char = '\u{E74D}';
     pub const PIN: char = '\u{E718}';
     pub const UNPIN: char = '\u{E77A}';
@@ -97,6 +96,8 @@ pub enum Role {
     Radio(bool),
     Slider,
     Field,
+    /// Only to be read. The pointer and the keyboard pass over it.
+    Text,
 }
 
 #[derive(Clone)]
@@ -170,6 +171,8 @@ pub struct Out {
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+    /// Items of modules that can be seen here.
+    pub items: Vec<mantel_protocol::message::ItemRef>,
 }
 
 pub struct Ui<'a, 'p> {
