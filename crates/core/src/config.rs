@@ -160,8 +160,6 @@ pub struct General {
     pub clock: Clock,
     pub week_starts_monday: bool,
     pub welcomed: bool,
-    /// Ask GitHub for new versions.
-    pub updates: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -316,7 +314,6 @@ impl Default for General {
             clock: Clock::Auto,
             week_starts_monday: true,
             welcomed: false,
-            updates: true,
         }
     }
 }
@@ -464,7 +461,7 @@ impl Config {
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
     pub fn load(path: &Path) -> Config {
-        // This fork starts with the settings kept in it.
+        // A new installation starts with the settings kept in the program.
         let Some(t) = crate::store::read(path) else { return Config::parse(include_str!("../defaults.toml")) };
         if t.parse::<toml::Table>().is_err() {
             // A slip made by hand would otherwise be lost for good with the next change.
@@ -546,7 +543,7 @@ mod tests {
     }
     #[test]
     fn a_broken_file_is_kept() {
-        let p = std::env::temp_dir().join(format!("smooth-{}.toml", std::process::id()));
+        let p = std::env::temp_dir().join(format!("mantel-{}.toml", std::process::id()));
         std::fs::write(&p, "[look\ntint = 0.5").unwrap();
         assert_eq!(Config::load(&p), Config::default());
         let copy = p.with_extension("broken.toml");

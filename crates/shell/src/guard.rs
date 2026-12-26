@@ -26,11 +26,18 @@ pub fn detach(pid: u32) {
     spawn("--watch", pid);
 }
 
+/// Not while Smooth runs: then it is Smooth that keeps the taskbar hidden. Our next start gives it back.
+fn restore() {
+    if !crate::win::smooth() {
+        taskbar::restore();
+    }
+}
+
 /// The guard itself.
 pub fn watch(pid: u32) {
     let code = unsafe {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return taskbar::restore();
+            return restore();
         };
         // Holds almost nothing in memory while it waits.
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
@@ -43,7 +50,7 @@ pub fn watch(pid: u32) {
     };
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
-        taskbar::restore();
+        restore();
     }
     let second = Duration::from_secs(1);
     std::thread::sleep(second * 2);
@@ -59,11 +66,11 @@ pub fn watch(pid: u32) {
     // Explorer itself may be down, or just starting. Wait until there is a taskbar to give back,
     // unless another copy has taken over.
     for _ in 0..600 {
-        if !taskbar::hidden() || running() {
+        if !taskbar::hidden() || running() || crate::win::smooth() {
             break;
         }
         std::thread::sleep(second);
-        taskbar::restore();
+        restore();
         if !taskbar::hidden() {
             std::thread::sleep(second * 2);
             taskbar::settle();
@@ -74,7 +81,7 @@ pub fn watch(pid: u32) {
 /// Each data folder has its own instance.
 fn name() -> HSTRING {
     let id = util::data_dir().to_string_lossy().to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    HSTRING::from(format!("Local\\SmoothShell-{id:016x}"))
+    HSTRING::from(format!("Local\\MantelShell-{id:016x}"))
 }
 fn running() -> bool {
     unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name()).map(|m| CloseHandle(m)).is_ok() }

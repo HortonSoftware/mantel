@@ -124,7 +124,7 @@ pub fn text_cursor(on: bool) {
 }
 
 fn call_message() -> u32 {
-    unsafe { RegisterWindowMessageW(w!("SmoothShellCall")) }
+    unsafe { RegisterWindowMessageW(w!("MantelShellCall")) }
 }
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -283,8 +283,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     }
 }
 
-pub const CLASS: PCWSTR = w!("SmoothShell");
-const HOST: PCWSTR = w!("SmoothShellHost");
+pub const CLASS: PCWSTR = w!("MantelShell");
+const HOST: PCWSTR = w!("MantelShellHost");
 
 pub fn register() -> Result<()> {
     unsafe {
@@ -482,9 +482,13 @@ pub fn cancel_ime(h: isize) {
     }
 }
 
-/// Whether an instance is running and has come far enough to be spoken to.
-pub fn there() -> bool {
-    unsafe { FindWindowW(HOST, &home()).is_ok() }
+/// Whether Smooth runs here, from any folder. Only looks for its window and says nothing to it.
+pub fn smooth() -> bool {
+    unsafe { FindWindowW(w!("SmoothShellHost"), None).is_ok() }
+}
+/// The one line about it.
+pub fn smooth_has_it() -> &'static str {
+    smooth_core::i18n::tr("Smooth has the taskbar and the keys. Quit it to use Mantel.")
 }
 /// Send a request to the instance that is already running.
 pub fn call(c: Call) -> Option<u32> {
