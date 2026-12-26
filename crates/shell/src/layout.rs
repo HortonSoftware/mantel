@@ -16,11 +16,14 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
-    let order = &st.cfg.bar.order;
+    let mut order = st.cfg.bar.order.clone();
+    // What modules show comes last, but for the button in the corner.
+    let end = order.len() - (order.last() == Some(&Island::ShowDesktop)) as usize;
+    order.insert(end, Island::Modules);
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
-    items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
+    items.retain(|i| !matches!(i.kind, Island::Tray | Island::Modules) || i.w > 0.0);
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
     loop {
@@ -143,6 +146,25 @@ mod tests {
         }
         let width = bar::size(&st, &sh, ctx, Island::Tray).0;
         assert!(width > 42.0 && width <= ctx.w * 0.2);
+    }
+
+    #[test]
+    fn modules_take_space_only_while_they_show_something() {
+        use smooth_core::ext::{read, News};
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        let before = islands(&st, &sh, &mut ctx, None);
+        assert!(before.iter().all(|i| i.0 != Island::Modules));
+        st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+        assert_eq!(islands(&st, &sh, &mut ctx, None), before);
+        let one = serde_json::json!({ "item": "island", "label": "Demo", "parts": [{ "part": "text", "text": "A text that is as wide as it may be here" }] });
+        let all: serde_json::Map<_, _> = (0..40).map(|i| (i.to_string(), one.clone())).collect();
+        st.ext.hear(News::Items("demo".into(), read(&serde_json::Value::Object(all))));
+        let row = islands(&st, &sh, &mut ctx, None);
+        let r = row.iter().find(|i| i.0 == Island::Modules).unwrap().1;
+        assert!(r.w > 100.0 && r.w <= ctx.w * 0.3 + 6.0 && r.right() <= ctx.w);
+        st.ext.hear(News::Gone);
+        assert_eq!(islands(&st, &sh, &mut ctx, None), before);
     }
 
     #[test]

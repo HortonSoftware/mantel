@@ -51,6 +51,7 @@ pub enum Msg {
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
+    Module(crate::ext::Told),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),

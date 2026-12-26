@@ -52,6 +52,11 @@ impl App {
                 let from = matches!(w, What::Windows(_)).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
+            // A panel of a module opens above whatever leads to it; from inside another panel, in its place.
+            Act::Toggle(w @ What::Module(_)) if !self.is_open(&w, at.monitor) => {
+                let from = self.shown.panel.as_ref().filter(|p| !matches!(at.slot, Slot::Bar(_)) && p.monitor == at.monitor).map_or(at.from, |p| p.from);
+                self.open(w, Some(at.monitor), Some(from))
+            }
             Act::Toggle(w) => {
                 if self.is_open(&w, at.monitor) && !self.soft {
                     self.close(true)
@@ -167,6 +172,17 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
 
+            Act::Ask(a) => {
+                if self.panel() == Some(&What::Start) {
+                    self.close(false);
+                }
+                if self.st.ext.destroys(&a) {
+                    self.open_menu(What::Menu(Menu::Sure(a)), at.monitor, at.x, at.y);
+                } else {
+                    self.modules.ask(a, false);
+                }
+            }
+            Act::Sure(a) => self.modules.ask(a, true),
             Act::Tab(t) => {
                 self.set_field(None);
                 self.st.tab = t;

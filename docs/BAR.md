@@ -23,7 +23,8 @@ platform windows, keys, sound, media, network, notifications, taskbar, tray
 shell    state, views, input, and the loop that ties them together
 ```
 
-`compose` knows nothing about the shell, `platform` draws nothing, and `core` has no Windows in it.
+`compose` knows nothing about the shell, `platform` draws nothing, and `core` has no Windows in it. Of `protocol`, which the bar shares with
+Core and the modules, `core` uses only the types; the pipe in it belongs to the shell.
 
 ## One screen
 
@@ -251,6 +252,33 @@ line and touches nothing; `core/beside.rs` decides it. If Smooth is started late
 the keys and the notification area, says the same line, and takes them back once Smooth has gone. The guard and `--restore` leave the taskbar alone
 for as long.
 
+## Modules
+
+Other programs can show something in the bar. They say it to Core, and Core tells the bar, as [PROTOCOL.md](PROTOCOL.md) describes. The bar works without
+Core, whether it is missing, slow or dies: then only what modules show is missing.
+
+- `core/ext.rs` reads the items one by one, so a bad one goes alone. It cuts what is too much, and finds out what is different, what runs by
+  itself and what the person has to be told. No Windows and no drawing, so all of it has tests.
+- `shell/ext.rs` is the connection, on a thread of its own. Whatever comes within a tenth of a second is looked at together, and the interface hears of it
+  only if something is different.
+- `views/module.rs` draws. It has two ways to lay parts out: in a line (islands, the pill, the end of a row) and below each other (panels, tabs, the grown pill).
+
+**How the bar notices Core.** It does not ask. Core sets a named event, `Local\<name of the pipe>-up`, once it listens. The thread tries the pipe once
+and then sleeps until that event is set, which costs nothing. The event belongs to whoever has it open, so one that Core left behind when it died is found out by a
+try that fails, and reset. Only a Core that is there but refuses or breaks off is tried again and again, after 1, 2, 4… seconds and at most every five minutes.
+
+**Where things go.** The islands of all modules share one piece of glass at the end of the row, up to 30 % of the screen; what does not fit is left out. The most
+urgent activity is in the pill: `high` before a timer, `normal` before music, `low` after everything but silence. A `high` one brings the pill out
+of hiding, once and for as long as a notification. Pointing at the pill grows it if there is `more`. Three tabs, eight menu lines, and five results of each search have room.
+
+**What is visible.** A view notes the items it has really drawn (`Out::items`), and after each painting Core hears the list if it is another one.
+Running time makes the bar wake up once a second only while such a time is in sight. A level that nobody knows stands still.
+
+**Commands.** One that the manifest calls destructive is asked about first, in a menu, and only then sent as `confirmed`. How a command ended is said
+only when it went wrong. If the reply was lost, the bar says so and does not try again by itself. Nothing of it is written down anywhere.
+
+Pictures are read only from drives: a path into the network would make Windows sign in at whatever computer the module names.
+
 ## New versions
 
 Nothing looks for them, and nothing is downloaded. `core/release.rs` is what an updater can start from: comparing versions, and reading a release of GitHub so
@@ -276,6 +304,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `mantel --try` starts beside the taskbar and takes no keys.
 - `mantel --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`…
+  With made-up modules: `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`.
 - `mantel --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `MANTEL_HOME` is the data folder. Two copies with different folders can run at once.

@@ -138,7 +138,7 @@ impl App {
                         self.grab = Grab::App(key, h);
                         self.drag_app(n, x);
                     }
-                    (Slot::Bar(i), None) if far > ISLAND_DRAG && *i != Island::Pill && self.shown.panel.is_none() => {
+                    (Slot::Bar(i), None) if far > ISLAND_DRAG && !matches!(i, Island::Pill | Island::Modules) && self.shown.panel.is_none() => {
                         let i = *i;
                         let place = *place;
                         self.hide_tip();
@@ -294,11 +294,19 @@ impl App {
             if windows.is_none() && spot.as_ref().is_some_and(|s| s.1.is_some()) {
                 self.after(Tick::Tip, rest);
             }
-        } else if self.shown.panel.is_none() && matches!(spot, Some((Act::Open(What::Shot), _))) {
+        } else if self.shown.panel.is_none() && spot.as_ref().is_some_and(|s| self.by_pointing(hit.map(|h| h.1), &s.0).is_some()) {
             // Long enough for a pointer that only passes by.
             self.after(Tick::Tip, 140);
         } else if windows.is_some() && self.shown.panel.is_none() || windows.is_none() && spot.is_some_and(|s| s.1.is_some()) {
             self.after(Tick::Tip, rest);
+        }
+    }
+    /// What the pill grows into under the pointer.
+    fn by_pointing(&self, slot: Option<Slot>, act: &Act) -> Option<What> {
+        match act {
+            Act::Open(What::Shot) => Some(What::Shot),
+            _ if slot == Some(Slot::Bar(Island::Pill)) && matches!(self.st.pill(), Pill::Module(_)) => self.st.ext.activity().filter(|a| !a.1.more.is_empty()).map(|_| What::Grown),
+            _ => None,
         }
     }
     fn hide_tip(&mut self) {
@@ -324,8 +332,8 @@ impl App {
                 return;
             }
         }
-        if matches!(s.act, Act::Open(What::Shot)) && self.shown.panel.is_none() {
-            return self.open_soft(What::Shot, mon, r);
+        if let Some(w) = self.by_pointing(Some(slot), &s.act).filter(|_| self.shown.panel.is_none()) {
+            return self.open_soft(w, mon, r);
         }
         if let Some(t) = s.tip.filter(|t| !t.is_empty()) {
             if self.soft {
@@ -774,6 +782,7 @@ impl App {
             Field::Search => {
                 (self.st.results, self.st.selected) = (crate::search::results(&self.st, self.st.draft(f)), 0);
                 self.later(Tick::Files, 120);
+                self.later(Tick::Found, 120);
                 self.dirty |= topic::SEARCH;
             }
             Field::Town => self.later(Tick::Towns, 350),
@@ -882,7 +891,7 @@ impl App {
     fn step(&mut self, by: isize) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let all = s.page.order();
+        let all = s.page.stops();
         if all.is_empty() {
             return;
         }
@@ -902,7 +911,7 @@ impl App {
     fn go(&mut self, dx: f32, dy: f32) {
         let Some((n, slot)) = self.front() else { return };
         let Some(s) = self.screens[n].surface(slot) else { return };
-        let all: Vec<(Place, Rect)> = s.page.order().into_iter().filter_map(|p| Some((p, s.page.place(p)?))).collect();
+        let all: Vec<(Place, Rect)> = s.page.stops().into_iter().filter_map(|p| Some((p, s.page.place(p)?))).collect();
         let here = match self.focus.filter(|f| f.1 == slot).and_then(|f| s.page.place(f.2)) {
             Some(r) => r,
             None => match self.st.field.and_then(|f| s.page.edit(f)) {

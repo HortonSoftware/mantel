@@ -1,10 +1,13 @@
 //! Everything the interface can show, and everything it can ask for.
+use mantel_protocol::message::ItemRef;
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
+use smooth_core::ext::item::Urgency;
+use smooth_core::ext::{Ask, Modules};
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::ics::Event;
 use smooth_core::stash::{Sort, Stash};
@@ -42,6 +45,10 @@ pub enum What {
     Tip(String),
     Settings(Page),
     Welcome(u8),
+    /// A panel of a module.
+    Module(ItemRef),
+    /// The pill with everything its activity has to say.
+    Grown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +75,8 @@ pub enum Menu {
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
+    /// Asks before a module does something that cannot be undone.
+    Sure(Ask),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,12 +97,13 @@ impl Page {
     pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     #[default]
     Stash,
     Todo,
     Notes,
+    Module(ItemRef),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -226,6 +236,10 @@ pub enum Act {
     ColorPicker,
     Quit,
     RestartExplorer,
+    /// Something a module can do.
+    Ask(Ask),
+    /// The same, after the question.
+    Sure(Ask),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,7 +255,7 @@ pub struct Hit {
     pub sub: String,
     pub icon: IconRef,
     pub act: Act,
-    pub kind: &'static str,
+    pub kind: std::borrow::Cow<'static, str>,
     /// Further things to do: glyph, name, action.
     pub more: Vec<(char, &'static str, Act)>,
     pub score: i32,
@@ -306,11 +320,16 @@ pub enum Pill {
     Media,
     /// When it starts, and its title.
     Next(i64, String),
+    /// Something going on in a module.
+    Module(ItemRef),
     Idle,
 }
 
 pub struct State {
     pub cfg: Config,
+    pub ext: Modules,
+    /// The urgent activity that brought the pill out, and until when.
+    pub called: Option<(ItemRef, Instant)>,
     pub look: os::util::SystemLook,
     pub pal: Palette,
     /// Taken from the wallpaper.
@@ -404,6 +423,8 @@ impl State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
+            ext: Modules::default(),
+            called: None,
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
             look,
@@ -557,6 +578,7 @@ impl State {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
+        let going_on = |u: Urgency| self.ext.activity().filter(|a| a.1.urgency == u).map(|a| a.0);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
         } else if shot.is_some() && shot > toast {
@@ -566,14 +588,20 @@ impl State {
             Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
+        } else if let Some(at) = going_on(Urgency::High) {
+            Pill::Module(at)
         } else if self.timer.is_some() {
             Pill::Timer
+        } else if let Some(at) = going_on(Urgency::Normal) {
+            Pill::Module(at)
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
             Pill::Next(start, title.into())
         } else if !self.busy_agents().is_empty() {
             Pill::Agents
+        } else if let Some(at) = going_on(Urgency::Low) {
+            Pill::Module(at)
         } else if self.track.is_some() {
             Pill::Media
         } else {

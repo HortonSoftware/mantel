@@ -56,7 +56,7 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 /// The island that normally expands, even when the panel is set to float.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot => Some(Island::Pill),
+        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Grown => Some(Island::Pill),
         What::Quick(_) => Some(Island::Status),
         _ => None,
     }
@@ -687,6 +687,11 @@ impl Overlay {
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
         let f = self.surface(s)?;
         Some((f.page.spot(p)?, f.page.place(p)?.offset(f.rect.x, f.rect.y)))
+    }
+    /// Items of modules that can be seen on this screen.
+    pub fn items(&self) -> Vec<mantel_protocol::message::ItemRef> {
+        let bar = self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1);
+        bar.chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()).flat_map(|s| s.page.out.items.iter().cloned()).collect()
     }
     pub fn island(&self, i: Island) -> Option<Rect> {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)

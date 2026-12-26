@@ -50,7 +50,7 @@ pub fn read(data: &Value) -> Items {
     }
     let all = data.as_object().into_iter().flatten().filter(|(id, _)| !id.is_empty());
     let good = all.filter_map(|(id, v)| {
-        let mut i = Item::deserialize(v).ok()?;
+        let mut i = Item::deserialize(shallow(v)?).ok()?;
         tidy(&mut i).then(|| (id.clone(), i))
     });
     good.take(MAX_ITEMS).collect()
@@ -60,10 +60,22 @@ pub fn read(data: &Value) -> Items {
 pub fn found(answer: &Value) -> Vec<Row> {
     let rows = answer.get("results").and_then(Value::as_array).into_iter().flatten();
     let good = rows.filter_map(|v| {
-        let mut r = Row::deserialize(v).ok()?;
+        let mut r = Row::deserialize(shallow(v)?).ok()?;
         row(&mut r).then_some(r)
     });
     good.filter(|r| r.action.is_some()).take(FOUND).collect()
+}
+
+/// Rows in rows in rows would use up the stack of the thread that reads them. Nothing real goes this deep.
+fn shallow(v: &Value) -> Option<&Value> {
+    fn within(v: &Value, left: usize) -> bool {
+        match v {
+            Value::Array(a) => left > 0 && a.iter().all(|v| within(v, left - 1)),
+            Value::Object(o) => left > 0 && o.values().all(|v| within(v, left - 1)),
+            _ => true,
+        }
+    }
+    within(v, 16).then_some(v)
 }
 
 /// Whether there is anything to show, after it was brought within the limits.
@@ -333,16 +345,25 @@ impl Modules {
         }
         out
     }
-    /// How long, from `now` on, until something in one of these items looks different by itself.
-    pub fn runs(&self, shown: &[ItemRef], now: u64) -> Option<u64> {
-        let of = |i: &Item| match i {
+    /// How long, from `now` on, until something in one of these items looks different by itself. `grown`: the pill shows all it has.
+    pub fn runs(&self, shown: &[ItemRef], grown: bool, now: u64) -> Option<u64> {
+        shown.iter().filter_map(|r| self.runs_in(r, grown, now)).min()
+    }
+    /// The parts of the bar where that is so.
+    pub fn running(&self, shown: &[ItemRef], grown: bool, now: u64) -> Changed {
+        let mut c = Changed::default();
+        // At its end it still has to be painted once more, so this looks from just before.
+        shown.iter().filter(|r| self.runs_in(r, grown, now.saturating_sub(100)).is_some()).filter_map(|r| self.item(r)).for_each(|i| c.mark(i));
+        c
+    }
+    fn runs_in(&self, r: &ItemRef, grown: bool, now: u64) -> Option<u64> {
+        match self.item(r)? {
             Item::Island(i) => runs(&i.parts, now),
-            Item::Activity(a) => runs(&a.parts, now).into_iter().chain(runs(&a.more, now)).min(),
+            Item::Activity(a) => runs(&a.parts, now).into_iter().chain(runs(&a.more, now).filter(|_| grown)).min(),
             Item::Panel(p) => runs(&p.parts, now),
             Item::Tab(t) => runs(&t.parts, now),
             Item::MenuLine(_) | Item::Unknown => None,
-        };
-        shown.iter().filter_map(|r| of(self.item(r)?)).min()
+        }
     }
 }
 
@@ -511,6 +532,11 @@ mod tests {
         assert_eq!(items.keys().collect::<Vec<_>>(), ["good", "newer part"]);
         let Item::Panel(p) = &items["newer part"] else { panic!() };
         assert_eq!(p.parts.len(), 1);
+        let mut deep = json!({ "part": "row", "id": "x", "title": "x" });
+        for _ in 0..50 {
+            deep = json!({ "part": "row", "id": "x", "title": "x", "parts": [deep] });
+        }
+        assert!(read(&json!({ "deep": { "item": "panel", "title": "Deep", "parts": [deep] } })).is_empty());
         for nothing in [json!(null), json!([]), json!("x"), json!({})] {
             assert!(read(&nothing).is_empty());
         }
@@ -563,7 +589,16 @@ mod tests {
 
     #[test]
     fn pictures_come_from_this_computer() {
-        for (path, good) in [(r"C:\a.png", true), ("d:/a.png", true), (r"\\server\share\a.png", false), ("//server/a.png", false), (r"\\?\UNC\server\a.png", false), ("a.png", false), ("https://x/a.png", false), ("", false)] {
+        for (path, good) in [
+            (r"C:\a.png", true),
+            ("d:/a.png", true),
+            (r"\\server\share\a.png", false),
+            ("//server/a.png", false),
+            (r"\\?\UNC\server\a.png", false),
+            ("a.png", false),
+            ("https://x/a.png", false),
+            ("", false),
+        ] {
             assert_eq!(mark(&Mark::Picture(path.into())), good, "{path}");
         }
     }
@@ -620,13 +655,17 @@ mod tests {
                 "still": island("x")
             }),
         );
-        let runs = |ids: &[&str], now| m.runs(&ids.iter().map(|i| at("demo", i)).collect::<Vec<_>>(), now);
+        let runs = |ids: &[&str], now| m.runs(&ids.iter().map(|i| at("demo", i)).collect::<Vec<_>>(), false, now);
         assert_eq!(runs(&[], 12_300), None);
         assert_eq!(runs(&["still", "gone"], 12_300), None);
         assert_eq!(runs(&["since"], 12_300), Some(700));
         assert_eq!(runs(&["until", "since"], 12_800), Some(200));
         assert_eq!((runs(&["until"], 19_999), runs(&["until"], 20_000)), (Some(1), None));
         assert_eq!((runs(&["span"], 4_000), runs(&["span"], 14_900), runs(&["span"], 15_000)), (Some(6_000), Some(100), None));
+        let a = with("demo", json!({ "a": { "item": "activity", "label": "A", "parts": [{ "part": "text", "text": "x" }], "more": [{ "part": "time", "since": 0 }] } }));
+        assert_eq!((a.runs(&[at("demo", "a")], false, 100), a.runs(&[at("demo", "a")], true, 100)), (None, Some(900)));
+        let until = [at("demo", "until"), at("demo", "still")];
+        assert!(m.running(&until, false, 20_002).islands && !m.running(&until, false, 21_000).any());
         assert_eq!((time(Running::Since(10_000), 72_300), time(Running::Until(20_000), 18_999)), ("1:02".into(), "0:02".into()));
         assert_eq!((time(Running::Since(10_000), 0), time(Running::Until(20_000), 99_000)), ("0:00".into(), "0:00".into()));
         assert_eq!(share(Level::Span { from: 10_000, until: 20_000 }, 15_000), Some(0.5));

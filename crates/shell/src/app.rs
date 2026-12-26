@@ -1,12 +1,14 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
+use crate::ext::{self, Told};
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
-use crate::views::topic;
+use crate::views::{module, topic};
 use crate::win::{self, Call, Ev};
+use mantel_protocol::pipe::PipeName;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::beside::{self, Stand};
@@ -27,6 +29,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, Sender};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
@@ -63,6 +66,10 @@ pub enum Tick {
     Switcher,
     Apps,
     Files,
+    /// Ask the modules what they find.
+    Found,
+    /// Something a module shows looks different by itself, such as running time.
+    Modules,
     Towns,
     Rescan,
     Weather,
@@ -153,6 +160,11 @@ pub struct App {
     rx: Receiver<Msg>,
     host: isize,
     pub to: Services,
+    pub modules: ext::Client,
+    /// What Core was told about that.
+    seen: smooth_core::ext::Seen,
+    /// What of it can be seen now.
+    on_show: Vec<mantel_protocol::message::ItemRef>,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
     pub dirty: u32,
@@ -229,6 +241,12 @@ pub struct App {
     smooth: bool,
 }
 
+/// The topics of what changed in the modules.
+fn bits(c: smooth_core::ext::Changed) -> u32 {
+    let all = [(c.islands, topic::EXT_ISLANDS), (c.pill, topic::EXT_PILL), (c.panels, topic::EXT_PANELS), (c.tabs, topic::EXT_TABS), (c.menu, topic::EXT_MENU)];
+    all.into_iter().filter(|x| x.0).fold(0, |a, x| a | x.1)
+}
+
 pub fn file(name: &str) -> PathBuf {
     util::data_dir().join(name)
 }
@@ -267,6 +285,8 @@ impl App {
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
         };
+        let tell = Mutex::new(link.clone());
+        let modules = ext::Client::start(PipeName::current().ok(), move |t| tell.lock().unwrap().send(Msg::Module(t)));
         let mut a = App {
             gfx,
             st,
@@ -276,6 +296,9 @@ impl App {
             rx,
             host,
             to,
+            modules,
+            seen: Default::default(),
+            on_show: vec![],
             screens: vec![],
             shown: Shown::default(),
             dirty: topic::ALL,
@@ -511,9 +534,18 @@ impl App {
         } else if home && playing {
             self.after(Tick::Second, 1000);
         }
+        // Modules measure only what can be seen, and time runs only there.
+        self.on_show = if self.visible && (!self.game || self.shown.panel.is_some()) { self.screens.iter().flat_map(|s| s.items()).collect() } else { vec![] };
+        if let Some(list) = self.seen.now(self.on_show.clone()) {
+            self.modules.visible(list);
+        }
+        match self.st.ext.runs(&self.on_show, self.grown(), module::now()) {
+            Some(ms) => self.later(Tick::Modules, ms + 2),
+            None => self.cancel(Tick::Modules),
+        }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.called.as_ref().map(|c| c.1), self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -533,6 +565,10 @@ impl App {
                 }
             }
         }
+    }
+
+    fn grown(&self) -> bool {
+        self.panel() == Some(&What::Grown)
     }
 
     fn tick(&mut self, t: Tick) {
@@ -631,6 +667,12 @@ impl App {
                     jobs::files(&self.link, q);
                 }
             }
+            Tick::Found => {
+                let q = self.st.draft(Field::Search).trim().to_string();
+                let commands = if q.chars().count() >= 2 { self.st.ext.searches() } else { vec![] };
+                self.modules.search(&q, commands);
+            }
+            Tick::Modules => self.dirty |= bits(self.st.ext.running(&self.on_show, self.grown(), module::now())),
             Tick::Towns => {
                 let q = self.st.draft(Field::Town).trim().to_string();
                 if q.chars().count() >= 2 {
@@ -1074,6 +1116,40 @@ impl App {
                     st.results.extend(v.iter().map(crate::search::file_hit));
                     crate::search::sort(&mut st.results);
                     self.dirty |= topic::SEARCH;
+                }
+            }
+            Msg::Module(Told::News(n)) => {
+                let changed = st.ext.hear(n);
+                if !changed.any() {
+                    return;
+                }
+                self.dirty |= bits(changed);
+                let used = st.ext.pictures();
+                let found: Vec<_> = st.results.iter().map(|h| &h.icon).collect();
+                let keep = |k: &str, p: &str| used.contains(p) || found.iter().any(|i| matches!(i, IconRef::App(a) if a == k));
+                st.icons.borrow_mut().retain(|k, _| k.strip_prefix(crate::icons::MODULE).is_none_or(|p| keep(k, p)));
+                self.called();
+                // A panel whose module has gone has nothing left to say.
+                let empty = match self.panel() {
+                    Some(What::Module(at)) => self.st.ext.panel(at).is_none(),
+                    Some(What::Grown) => !matches!(self.st.pill(), Pill::Module(_)),
+                    _ => false,
+                };
+                if empty {
+                    self.close(!self.soft);
+                }
+            }
+            Msg::Module(Told::Found(q, module, rows)) => {
+                if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Start) && st.draft(Field::Search).trim() == q {
+                    let hits = crate::search::module_hits(st, &module, rows);
+                    crate::search::take_in(&mut st.results, &module, hits);
+                    self.dirty |= topic::SEARCH;
+                }
+            }
+            Msg::Module(Told::Ended(a, o)) => {
+                if let Some(why) = smooth_core::ext::said(&o) {
+                    let name = st.ext.name(&a.module).to_string();
+                    self.say(&format!("{name}: {}", a.label), &why);
                 }
             }
             Msg::Weather(w) => match w {
@@ -1524,6 +1600,17 @@ impl App {
             }
         }
     }
+    /// Something urgent in a module brings the pill out, once and for as long as a notification.
+    fn called(&mut self) {
+        let urgent = self.st.ext.activity().filter(|a| a.1.urgency == smooth_core::ext::item::Urgency::High).map(|a| a.0);
+        match urgent {
+            Some(at) if self.st.called.as_ref().is_none_or(|c| c.0 != at) => {
+                self.st.called = Some((at, Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64)));
+            }
+            Some(_) => {}
+            None => self.st.called = None,
+        }
+    }
     /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
     fn news(&self, full: bool) -> bool {
         let (st, now) = (&self.st, Instant::now());
@@ -1531,7 +1618,8 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        let called = st.called.as_ref().is_some_and(|c| c.1 > now) && matches!(st.pill(), Pill::Module(_));
+        st.volume_until.is_some_and(|t| t > now) || !full && (called || shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1740,6 +1828,11 @@ impl App {
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Switcher {
             self.clear_switch();
+        }
+        if p.what == What::Start {
+            // Nobody waits for an answer any more.
+            self.cancel(Tick::Found);
+            self.modules.search("", vec![]);
         }
         self.commit_field();
         self.set_field(None);

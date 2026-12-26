@@ -34,7 +34,7 @@ const PAGES: &[(&str, &str, char)] = &[
 ];
 
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
-    Hit { title: title.into(), sub: sub.into(), icon, act, kind, more: vec![], score }
+    Hit { title: title.into(), sub: sub.into(), icon, act, kind: kind.into(), more: vec![], score }
 }
 
 pub fn app_hit(st: &State, id: &str, score: i32) -> Hit {
@@ -92,6 +92,22 @@ pub fn file_hit(f: &smooth_platform::files::Hit) -> Hit {
     let mut h = hit(&f.name, &dir, IconRef::File(f.path.clone()), if f.folder { tr("Folder") } else { tr("File") }, Act::Url(f.path.clone()), 60);
     h.more = vec![(g::FOLDER, tr("Show in folder"), Act::Reveal(f.path.clone())), (g::COPY, tr("Copy the path"), Act::Copy(f.path.clone()))];
     h
+}
+
+/// What a module found. Its rows keep their order, below apps that fit well and above files.
+pub fn module_hits(st: &State, module: &str, rows: Vec<smooth_core::ext::item::Row>) -> Vec<Hit> {
+    let one = |(i, r): (usize, smooth_core::ext::item::Row)| {
+        let act = Act::Ask(smooth_core::ext::Ask::new(module, &r.title, r.action.as_ref()?));
+        let icon = crate::views::module::icon_of(r.icon.as_ref());
+        Some(Hit { kind: st.ext.name(module).to_string().into(), ..hit(&r.title, r.detail.as_deref().unwrap_or(""), icon, "", act, 75 - i as i32) })
+    };
+    rows.into_iter().enumerate().filter_map(one).collect()
+}
+/// Put them among the results, in place of those it found for other words.
+pub fn take_in(v: &mut Vec<Hit>, module: &str, hits: Vec<Hit>) {
+    v.retain(|h| !matches!(&h.act, Act::Ask(a) if a.module == module));
+    v.extend(hits);
+    sort(v);
 }
 
 /// Everything that can be answered at once. Files arrive later, from `file_hit`.
@@ -166,11 +182,11 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
 pub fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
 }
-/// Recompute search results after the app list changed, keeping file hits that arrived earlier.
+/// Recompute search results after the app list changed, keeping hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
     if !v.is_empty() {
-        v.extend(previous.iter().filter(|h| matches!(h.icon, IconRef::File(_))).cloned());
+        v.extend(previous.iter().filter(|h| matches!((&h.icon, &h.act), (IconRef::File(_), _) | (_, Act::Ask(_)))).cloned());
         sort(&mut v);
     }
     v
@@ -248,6 +264,22 @@ mod tests {
     #[test]
     fn the_web_is_always_an_option() {
         assert!(results(&state(), "zzzz").iter().any(|h| matches!(&h.act, Act::Url(u) if u.contains("zzzz"))));
+    }
+    #[test]
+    fn what_modules_find_replaces_only_their_own() {
+        let mut st = state();
+        let row = |t: &str| smooth_core::ext::found(&serde_json::json!({ "results": [{ "id": "1", "title": t, "action": { "command": "open" } }] }));
+        let mut v = results(&st, "notep");
+        let n = v.len();
+        for (module, title) in [("a", "Notepad picture"), ("b", "Notepad mail"), ("a", "Notepad drawing")] {
+            let hits = module_hits(&st, module, row(title));
+            take_in(&mut v, module, hits);
+        }
+        let theirs: Vec<_> = v.iter().filter(|h| matches!(h.act, Act::Ask(_))).map(|h| h.title.as_str()).collect();
+        assert_eq!((theirs.len(), theirs.contains(&"Notepad picture"), v.len()), (2, false, n + 2));
+        assert_eq!(v[0].title, "Notepad", "the app stays first");
+        st.apps.clear();
+        assert_eq!(refresh(&st, "notep", &v).iter().filter(|h| matches!(h.act, Act::Ask(_))).count(), 2);
     }
     #[test]
     fn refresh_drops_uninstalled_apps_and_keeps_files() {

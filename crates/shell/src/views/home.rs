@@ -14,12 +14,13 @@ const LIST: f32 = 186.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    let ours = [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)];
+    ours.into_iter().filter(|t| t.0).map(|t| t.1).chain(st.ext.tabs().map(|t| Tab::Module(t.0))).collect()
 }
 /// The tab on show; the chosen one may have been switched off.
 fn tab(st: &State) -> Option<Tab> {
     let t = tabs(st);
-    t.iter().copied().find(|x| *x == st.tab).or(t.first().copied())
+    t.iter().find(|x| **x == st.tab).or(t.first()).cloned()
 }
 fn weeks(st: &State) -> usize {
     if !st.month {
@@ -83,7 +84,8 @@ pub fn draw(ui: &mut Ui) {
         let items: Vec<_> = tabs(st)
             .into_iter()
             .map(|t| {
-                let (name, n) = match t {
+                let (name, n) = match &t {
+                    Tab::Module(at) => (st.ext.tab(at).map_or("", |t| &t.title), 0),
                     Tab::Stash => (tr("Stash"), 0),
                     Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
                     Tab::Notes => (tr("Notifications"), st.unread()),
@@ -99,9 +101,12 @@ pub fn draw(ui: &mut Ui) {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
         }
-        let rows = rows(st, on);
-        if rows == 0 {
+        let rows = rows(st, &on);
+        if let Tab::Module(at) = &on {
+            super::module::tab(ui, at, list);
+        } else if rows == 0 {
             match on {
+                Tab::Module(_) => {}
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
                 Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
                 Tab::Notes if st.notes_denied => {
@@ -113,7 +118,7 @@ pub fn draw(ui: &mut Ui) {
             }
         } else {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            ui.out.body = Some((list, rows as f32 * row_height(&on) + extra));
         }
     }
     if h.calendar {
@@ -247,15 +252,17 @@ fn timer(ui: &mut Ui, r: Rect) {
     ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 13.0);
 }
 
-fn rows(st: &State, t: Tab) -> usize {
+fn rows(st: &State, t: &Tab) -> usize {
     match t {
+        Tab::Module(_) => 0,
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.todos.len(),
         Tab::Notes => st.notes.len(),
     }
 }
-fn row_height(t: Tab) -> f32 {
+fn row_height(t: &Tab) -> f32 {
     match t {
+        Tab::Module(_) => 0.0,
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
         Tab::Notes => 62.0,
@@ -275,8 +282,9 @@ pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let Some(t) = tab(st) else { return };
     let mut a = ui.p.area();
-    let h = row_height(t);
+    let h = row_height(&t);
     match t {
+        Tab::Module(at) => super::module::tab_body(ui, &at),
         Tab::Stash => {
             for i in &st.stash.items {
                 let mut r = a.cut_top(h);

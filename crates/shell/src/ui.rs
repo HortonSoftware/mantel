@@ -96,6 +96,8 @@ pub enum Role {
     Radio(bool),
     Slider,
     Field,
+    /// Only to be read. The pointer and the keyboard pass over it.
+    Text,
 }
 
 #[derive(Clone)]
@@ -169,6 +171,8 @@ pub struct Out {
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+    /// Items of modules that can be seen here.
+    pub items: Vec<mantel_protocol::message::ItemRef>,
 }
 
 pub struct Ui<'a, 'p> {
