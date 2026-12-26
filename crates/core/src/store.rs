@@ -115,7 +115,7 @@ impl ScreenTime {
 
 /// Mantel is removed and the settings stay: what nobody would miss goes, copies of what is elsewhere and notes of the program to itself.
 pub fn forget(dir: &Path) {
-    for f in ["claude.json", "crash.txt", "update.json", "timer.json"] {
+    for f in ["claude.json", "crash.txt", "update.json", "timer.json", "cards.json"] {
         let _ = std::fs::remove_file(dir.join(f));
     }
     let _ = std::fs::remove_dir_all(dir.join("calendars"));
@@ -125,7 +125,7 @@ pub fn forget(dir: &Path) {
 
 /// Mantel is removed with its settings. Core and the modules keep theirs in the same folder; those are not the bar's to delete.
 pub fn erase(dir: &Path) {
-    for f in ["config", "todos", "events", "stash", "screen", "claude", "claude-line", "taskbar", "crash", "update", "timer"] {
+    for f in ["config", "todos", "events", "stash", "screen", "claude", "claude-line", "taskbar", "crash", "update", "timer", "cards"] {
         // With the copies of what could not be read, and what a power cut left half written.
         for end in ["toml", "json", "txt", "broken.toml", "bad", "tmp"] {
             let _ = std::fs::remove_file(dir.join(format!("{f}.{end}")));
@@ -143,7 +143,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("mantel-erase-{}", std::process::id()));
         let theirs = ["core.json", "log/core.log", "settings/capture.json", "data/capture/config.toml", "modules/capture/module.json"];
         let ours =
-            ["config.toml", "config.broken.toml", "todos.json", "events.bad", "stash.json", "screen.tmp", "taskbar.txt", "claude-line.txt", "crash.txt", "stash/a1/Picture.png", "calendars/a.ics"];
+            ["config.toml", "config.broken.toml", "todos.json", "events.bad", "stash.json", "screen.tmp", "taskbar.txt", "claude-line.txt", "crash.txt", "cards.json", "stash/a1/Picture.png", "calendars/a.ics"];
         let write = |f: &&str| {
             std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             std::fs::write(dir.join(f), "x").unwrap();

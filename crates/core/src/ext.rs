@@ -329,6 +329,13 @@ impl Modules {
     pub fn lines(&self) -> impl Iterator<Item = (ItemRef, &MenuLine)> {
         self.all().filter_map(|(r, i)| if let Item::MenuLine(m) = i { Some((r, m)) } else { None }).take(LINES)
     }
+    /// All of them, dismissed or not; see [`crate::notices`].
+    pub fn notices(&self) -> impl Iterator<Item = (ItemRef, &Notice)> {
+        self.all().filter_map(|(r, i)| if let Item::Notice(n) = i { Some((r, n)) } else { None })
+    }
+    pub fn notice(&self, r: &ItemRef) -> Option<&Notice> {
+        self.item(r).and_then(|i| if let Item::Notice(n) = i { Some(n) } else { None })
+    }
     fn item(&self, r: &ItemRef) -> Option<&Item> {
         self.0.get(&r.module)?.items.get(&r.item)
     }
