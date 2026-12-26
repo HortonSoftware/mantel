@@ -1,0 +1,218 @@
+# Protocol
+
+How Core, the bar and the modules talk. Version **1.0**. `crates/protocol` is the implementation; its tests read the examples here.
+
+## The line
+
+- A named pipe, `\\.\pipe\mantel-<SID of the user>`. Its access list has that user only. `MANTEL_PIPE` names another one, for tests and scratch copies.
+- One JSON object per line, UTF-8, ended by `\n`, at most 1,048,576 bytes without the end. Larger data goes as the path of a file.
+- Every line has a `kind`. Unknown fields are ignored.
+- Core listens. The bar, tools and modules connect. After the hellos both sides may say the same things.
+- Lines are answered in any order. Calls are told apart by `id`, topics by name.
+- Times are milliseconds since 1970, UTC.
+
+Nobody asks at intervals whether Core is there: whoever waits sleeps on the event `Local\<name of the pipe>-up`, which Core sets once it listens.
+
+## Hello
+
+The side that connects speaks first. The other answers with its own hello, or refuses and hangs up. Core waits five seconds for it.
+
+```json
+{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}
+{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Capture","version":"1.0.0","role":"module","module":"capture","token":"5f0c…"}
+{"kind":"refused","code":"version","message":"Core speaks protocol 1.0 and Bar speaks 2.0. Update Core."}
+```
+
+- `role`: `core`, `bar`, `tool` or `module`. Only a module has `module` and `token`.
+- Another major version is refused, and the message says which side is older. With different minor versions both use the lower one.
+- `code`: `version`, `bad_hello`, `token` (unknown, used, or of another module), `not_wanted`.
+
+## Calls
+
+```json
+{"kind":"call","id":7,"to":"capture","command":"shoot","input":{"delay":3}}
+{"kind":"call","id":8,"to":"library","command":"delete","input":{"id":12},"confirmed":true,"from":"bar"}
+{"kind":"progress","id":7,"share":0.5,"text":"2 seconds"}
+{"kind":"cancel","id":7}
+{"kind":"result","id":7,"status":"ok","value":{"path":"C:\\Pictures\\shot.png"}}
+```
+
+- The caller chooses the `id`; each side counts its own. `to` is a module, or `core`.
+- `confirmed`: the person has agreed to this very call. Core denies a destructive command without it.
+- `from`: written by Core when it hands a call on (`bar`, `tool` or a module). What a caller writes there is not believed.
+- `progress` is optional, any number of times. Without `share` nobody knows how far it is. Of several that wait, only the last is sent.
+- `cancel` is a request. There is always one `result`, and it is `ok` if the work was done already.
+- A caller that leaves cancels nothing.
+
+| `status` | Fields | Meaning |
+| --- | --- | --- |
+| `ok` | `value` | Done |
+| `denied` | `message` | Not allowed, nothing was done |
+| `failed` | `code`, `message` | Tried, did not work |
+| `cancelled` | | Stopped because the caller asked |
+| `unavailable` | `message` | Whoever should do it is not there, nothing was done |
+| `uncertain` | `message` | The reply was lost. Look before asking again |
+
+`uncertain` is also what a side tells its own code for every open call when the connection ends; a call that never left is `unavailable`.
+An answer over the cap arrives as `uncertain` too: it was done, but nobody can see the answer.
+Codes that are the same everywhere: `unknown_command`, `bad_input`, `internal`, `too_long`.
+
+## Topics
+
+A topic is an object that says how something is now, not what happened. Its name is `<module>/<event>`.
+
+```json
+{"kind":"subscribe","topic":"capture/items"}
+{"kind":"snapshot","topic":"capture/items","revision":4,"data":{"rec":{"item":"activity","label":"Recording","parts":[]}}}
+{"kind":"change","topic":"capture/items","revision":5,"data":{"rec":null}}
+{"kind":"unsubscribe","topic":"capture/items"}
+{"kind":"closed","topic":"capture/nothing","code":"unknown_topic","message":"There is no such topic here."}
+```
+
+- `subscribe` is answered with a snapshot, also the second time.
+- A change is a merge patch (RFC 7396) on the revision before: objects are merged, `null` takes a field away, everything else replaces. So a `null` in an object is the same as no field.
+- If a revision is missing, the listener subscribes again and ignores changes until the snapshot. A snapshot always counts, even with a lower revision: the sender may have started anew.
+- A listener that does not keep up (32 changes of a topic waiting, or a megabyte of changes) loses them and gets a snapshot when it reads again. Nobody waits for it. With 16 MB of other lines waiting, the connection ends.
+- `closed`: `unknown_topic`, or `gone` if there was one. The topics of a module that is off are not closed: they become `{}`.
+- With no listener left, a module stops measuring for that topic.
+
+## What is visible
+
+The bar names all items that can be seen now, on any screen, whenever that changes. Core gives each module its part. A module measures only for these.
+
+```json
+{"kind":"visible","items":[{"module":"capture","item":"rec"}]}
+```
+
+## Stop
+
+From Core to a module: tidy up and end the process. After `within_ms` Core ends it. `reason`: `off`, `update`, `shutdown`.
+
+```json
+{"kind":"stop","reason":"off","within_ms":5000}
+```
+
+## Errors
+
+A line that cannot be used is answered, never quoted, and an error is never answered.
+
+```json
+{"kind":"error","id":5,"code":"unknown_kind","message":"Protocol 1.0 has no such kind of message."}
+```
+
+- `unknown_kind`, `bad_message`: the conversation goes on. If the line had an `id` of its sender, so has the error, and a call with it has failed.
+- `broken_json`, `too_long`: the conversation ends after it, because nobody can say which call or answer was lost.
+
+## Modules
+
+Each is a folder with a `module.json`, which is read without running anything.
+
+```json manifest
+{
+  "id": "capture",
+  "name": "Capture",
+  "version": "1.0.0",
+  "protocol": { "major": 1, "minor": 0 },
+  "program": "capture.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "shoot", "about": "Takes a picture of the screen.", "input": { "type": "object", "properties": { "delay": { "type": "integer", "minimum": 0, "maximum": 10 } } } },
+    { "name": "delete", "about": "Deletes a picture.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } }, "additionalProperties": false }, "destructive": true },
+    { "name": "find", "about": "Finds pictures by their text.", "sensitive": true, "search": true }
+  ],
+  "events": [{ "name": "items", "about": "What it shows in the bar." }],
+  "settings": [{ "key": "format", "title": "Format", "value": { "enum": ["png", "jpg"] }, "default": "png" }],
+  "shortcuts": [{ "id": "shoot", "title": "Take a picture", "command": "shoot", "keys": "Ctrl+Shift+S" }],
+  "needs": [{ "what": "screen", "why": "To take pictures of it." }]
+}
+```
+
+- `id`: 2 to 32 small letters, digits and dashes. Not `core`, `bar`, `tool` or `mantel`.
+- `input` and `value` are JSON Schema, of which `type`, `properties`, `required`, `additionalProperties`, `items`, `maxItems`, `enum`, `minimum`, `maximum`, `minLength`, `maxLength`, `default`, `title` and `description` count. Core checks the input before the module sees it.
+- `destructive`: needs `confirmed`. `sensitive`: neither input nor answer is ever logged.
+- `search`: called with `{"query":"…"}` while the person types in Start, and cancelled when they type on. It answers with `{"results":[…]}`, a list of rows without `"part"`.
+- A module that shows something has the event `items`.
+- Settings are kept and checked by Core. Secrets are never settings.
+- `needs` tells the person something. It protects nothing.
+- `data_version` goes up when older versions could no longer read the data. Core does not start an older one on newer data.
+
+### Start
+
+Core starts the program in a job object and writes one line to its standard input:
+
+```json launch
+{"module":"capture","token":"5f0c…","pipe":"\\\\.\\pipe\\mantel-S-1-5-21-…","data":"C:\\…\\capture"}
+```
+
+The token is good for one hello. This prevents mix-ups; it does not keep out a program of the same user. A module is `on` with its hello, so it gets ready before it connects. If the connection ends, it ends too.
+
+### States
+
+`off` (the process has ended), `starting`, `on`, `updating`, `stopping`, `failed` (Core tries again), `held` (three quick failures; Core waits for `module.on`).
+
+## Core
+
+| Topic | Data |
+| --- | --- |
+| `core/modules` | `{"capture":{"state":"on","name":"Capture","version":"1.0.0"}}`, with `why` if it failed |
+| `core/settings.<module>` | Every setting with its value, defaults included |
+
+| Command | Input |
+| --- | --- |
+| `module.on`, `module.off` | `{"module":"capture"}` |
+| `module.manifest` | `{"module":"capture"}`; answers with the manifest |
+| `settings.set` | `{"module":"capture","key":"format","value":"jpg"}`; `null` goes back to the default |
+
+## Items
+
+The data of `<module>/items`: every item by its id, 256 KB in all. A module says what there is, never how it looks: there are no colours, sizes, fonts or positions. Items and parts that the bar does not know are passed over.
+
+```json items
+{
+  "capture": { "item": "island", "label": "Capture", "open": "recent", "parts": [{ "part": "icon", "glyph": "camera" }] },
+  "rec": {
+    "item": "activity", "label": "Recording", "urgency": "high", "action": { "command": "shoot" },
+    "parts": [{ "part": "dot", "role": "active", "label": "Recording" }, { "part": "time", "since": 1790000000000, "role": "number" }],
+    "more": [{ "part": "note", "text": "The disk is nearly full.", "role": "warning" }]
+  },
+  "recent": {
+    "item": "panel", "title": "Recent",
+    "parts": [
+      { "part": "row", "id": "12", "title": "Shot", "detail": "4:00 PM", "icon": { "picture": "C:\\Pictures\\shot.png" }, "parts": [{ "part": "button", "label": "Delete", "role": "danger", "action": { "command": "delete", "input": { "id": 12 } } }] },
+      { "part": "progress", "label": "Saving", "level": 0.4 }
+    ]
+  },
+  "tab": { "item": "tab", "title": "Capture", "glyph": "camera", "parts": [{ "part": "text", "text": "Nothing yet", "role": "caption" }] },
+  "menu": { "item": "menu_line", "title": "Take a picture", "action": { "command": "shoot" } }
+}
+```
+
+| `item` | Fields |
+| --- | --- |
+| `island` | `label`, `parts`, `open` or `action` |
+| `activity` (the pill) | `label`, `parts`, `more` when grown, `urgency`: `low`, `normal`, `high`, `open` or `action` |
+| `panel` | `title`, `parts` |
+| `tab` | `title`, `glyph` or `picture`, `parts` |
+| `menu_line` | `title`, `icon`, `action` |
+
+| `part` | Fields |
+| --- | --- |
+| `text` | `text`, `role`: `title`, `heading`, `body`, `caption`, `number` |
+| `time` | `since` or `until`, `role` as for text. The bar counts by itself |
+| `icon` | `glyph` (a name) or `picture` (a full path), `label` |
+| `ring`, `progress` | `label`, `level`: from 0 to 1, or `{"from":…,"until":…}` to fill by itself. Without it: busy |
+| `chart` | `label`, `points` (up to 240, oldest first), `top` |
+| `dot` | `label`, `role`: `neutral`, `active`, `good`, `warning`, `bad` |
+| `row` | `id`, `title`, `detail`, `icon`, `parts` at its end, `action` |
+| `button` | `label`, `icon`, `role`: `normal`, `primary`, `danger`, `action` or `open` |
+| `switch` | `label`, `on`, `action` |
+| `choice` | `label`, `options` (`id`, `label`), `chosen`, `action` |
+| `note` | `text`, `role` as for a dot |
+
+- `open` is the id of a panel of the same module. `icon` in a row, a button or a menu line is `{"glyph":…}` or `{"picture":…}`.
+- `action` is `{"command":…,"input":…}` of the same module. For a switch and a choice the bar adds the new state as `value`.
+- Rows and notes only stand in panels, tabs and `more`.
+
+## Samples
+
+`crates/protocol/samples/*.jsonl` are recorded conversations, played by `tests/samples.rs`. The first line has `about` and `side`, which side is ours; `room` is how many bytes fit in the pipe. Then one step per line: `they` say (`they_raw`, `they_long`, `they_leave`), `we` answer (`we_after_changes`, `we_leave`), `do` something on our side, or something that our side is told: `outcome`, `changed`, `closed`, `visible`, `ended`, `refused`.
