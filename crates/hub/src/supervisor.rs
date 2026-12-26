@@ -74,8 +74,24 @@ struct Module {
     wanted: bool,
     fails: u32,
     retry: Option<Instant>,
-    on: Vec<Reply>,
-    off: Vec<Reply>,
+    on: Vec<Switched>,
+    off: Vec<Switched>,
+}
+
+/// Whoever switched a module, and whether that is on the disk.
+struct Switched {
+    reply: Reply,
+    written: io::Result<()>,
+}
+
+impl Switched {
+    /// It is done. After a restart of Core it would not be, and that must not come as a surprise.
+    fn done(self, value: serde_json::Value) {
+        self.reply.finish(match self.written {
+            Ok(()) => Outcome::ok(value),
+            Err(e) => Outcome::failed("disk", format!("It is done, but only until Core starts again, because it could not be written down: {e}")),
+        });
+    }
 }
 
 struct Run {
@@ -295,11 +311,16 @@ impl Supervisor {
         if self.modules.contains_key(&id) || plain && self.folder(&id).join(FILE).is_file() {
             self.read(&id);
         }
-        let Some(m) = self.modules.get_mut(&id) else { return reply.finish(Outcome::failed("no_module", "There is no such module.")) };
-        m.wanted = true;
-        m.on.push(reply);
-        if self.memory.change(&id, |r| r.off = false).is_err() {
+        if !self.modules.contains_key(&id) {
+            return reply.finish(Outcome::failed("no_module", "There is no such module."));
+        }
+        let written = self.memory.change(&id, |r| r.off = false);
+        if written.is_err() {
             self.say(&id, "that it is on could not be written down");
+        }
+        if let Some(m) = self.modules.get_mut(&id) {
+            m.wanted = true;
+            m.on.push(Switched { reply, written });
         }
         let m = &self.modules[&id];
         match &m.run {
@@ -316,11 +337,16 @@ impl Supervisor {
     }
 
     fn switch_off(&mut self, id: String, reply: Reply) {
-        let Some(m) = self.modules.get_mut(&id) else { return reply.finish(Outcome::failed("no_module", "There is no such module.")) };
-        m.wanted = false;
-        m.off.push(reply);
-        if self.memory.change(&id, |r| r.off = true).is_err() {
+        if !self.modules.contains_key(&id) {
+            return reply.finish(Outcome::failed("no_module", "There is no such module."));
+        }
+        let written = self.memory.change(&id, |r| r.off = true);
+        if written.is_err() {
             self.say(&id, "that it is off could not be written down");
+        }
+        if let Some(m) = self.modules.get_mut(&id) {
+            m.wanted = false;
+            m.off.push(Switched { reply, written });
         }
         self.stop(&id, StopReason::Off);
     }
@@ -329,11 +355,11 @@ impl Supervisor {
         let Some(m) = self.modules.get_mut(id) else { return };
         let status = self.shared.status(id);
         let good = status.as_ref().is_some_and(|s| s.state == ModuleState::On);
-        for r in m.on.drain(..) {
-            r.finish(match (&status, good) {
-                (Some(s), true) => serde_json::to_value(s).map_or(Outcome::ok(serde_json::Value::Null), Outcome::ok),
-                (s, _) => Outcome::failed("not_started", s.as_ref().and_then(|s| s.why.clone()).unwrap_or_else(|| "It was switched off.".into())),
-            });
+        for s in m.on.drain(..) {
+            match (&status, good) {
+                (Some(now), true) => s.done(serde_json::to_value(now).unwrap_or_default()),
+                (now, _) => s.reply.finish(Outcome::failed("not_started", now.as_ref().and_then(|s| s.why.clone()).unwrap_or_else(|| "It was switched off.".into()))),
+            }
         }
     }
 
@@ -422,7 +448,7 @@ impl Supervisor {
         }
         self.answer_on(id);
         if let Some(m) = self.modules.get_mut(id) {
-            m.off.drain(..).for_each(|r| r.finish(Outcome::ok(serde_json::Value::Null)));
+            m.off.drain(..).for_each(|s| s.done(serde_json::Value::Null));
         }
     }
 
@@ -466,7 +492,7 @@ impl Supervisor {
         }
         if m.wanted && self.quitting.is_none() {
             // Switched on again meanwhile.
-            m.off.drain(..).for_each(|r| r.finish(Outcome::ok(serde_json::Value::Null)));
+            m.off.drain(..).for_each(|s| s.done(serde_json::Value::Null));
             self.shared.set_state(id, ModuleState::Off, None);
             self.read(id);
             self.start(id);

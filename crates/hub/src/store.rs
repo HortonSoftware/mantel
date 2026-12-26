@@ -155,12 +155,15 @@ impl Memory {
         self.modules.get(module).cloned().unwrap_or_default()
     }
 
+    /// If it cannot be written, nothing has changed, so the next try writes it again.
     pub fn change(&mut self, module: &str, f: impl FnOnce(&mut Remembered)) -> io::Result<()> {
         let mut next = self.of(module);
         f(&mut next);
         if next != self.of(module) {
-            self.modules.insert(module.into(), next);
-            write(&self.path, &serde_json::to_vec_pretty(&self.modules)?)?;
+            let mut all = self.modules.clone();
+            all.insert(module.into(), next);
+            write(&self.path, &serde_json::to_vec_pretty(&all)?)?;
+            self.modules = all;
         }
         Ok(())
     }
@@ -235,6 +238,20 @@ mod tests {
         assert_eq!(m.of("demo"), Remembered { off: false, data_version: 0 });
         m.change("demo", |r| r.off = true).unwrap();
         assert!(Memory::open(path.clone(), || ()).unwrap().of("demo").off);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn memory_tries_again_what_could_not_be_written() {
+        let path = folder("again").join("core.json");
+        let block = path.with_file_name("core.json.new");
+        fs::create_dir_all(&block).unwrap();
+        let mut m = Memory::open(path.clone(), || ()).unwrap();
+        assert!(m.change("demo", |r| r.data_version = 3).is_err());
+        assert_eq!(m.of("demo").data_version, 0);
+        fs::remove_dir(&block).unwrap();
+        m.change("demo", |r| r.data_version = 3).unwrap();
+        assert_eq!(Memory::open(path.clone(), || ()).unwrap().of("demo").data_version, 3);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
