@@ -1,0 +1,80 @@
+# Written by fork/update.py from the PC. A new installation starts with these.
+
+[general]
+language = "auto"
+size = "normal"
+replace_taskbar = true
+win_key = true
+alt_tab = true
+media_keys = true
+clips_key = true
+clock = "auto"
+week_starts_monday = true
+welcomed = true
+updates = true
+
+[look]
+theme = "auto"
+glass = "live"
+tint = 0.62
+accent = ""
+font = ""
+style = "springy"
+speed = "normal"
+marquee = true
+album_colour = true
+
+[bar]
+edge = "bottom"
+order = ["disk", "memory", "cpu", "status", "pill", "apps", "ai"]
+all_screens = true
+apps_on = "everywhere"
+floating_panels = false
+hide = "covered"
+reserve_space = true
+icon_size = 26.0
+magnify = true
+middle_click_closes = false
+labels = true
+disk = "free"
+
+[home]
+media = true
+timer = true
+stash = true
+todo = true
+notifications = true
+calendar = true
+focus_minutes = 25
+
+[weather]
+units = "celsius"
+
+[search]
+engine = "google"
+files = true
+recent = true
+all_apps = true
+
+[alerts]
+do_not_disturb = false
+in_pill = true
+codes = true
+seconds = 6
+agents = "off"
+shots = true
+
+[games]
+step_aside = true
+
+[feeds]
+clipboard = true
+
+[ai]
+t3 = true
+claude = true
+codex = true
+number = "fullest"
+count = "left"
+detail = "rings"
+warn = true

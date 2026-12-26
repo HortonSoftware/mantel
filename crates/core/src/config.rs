@@ -464,7 +464,8 @@ impl Config {
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
     pub fn load(path: &Path) -> Config {
-        let Some(t) = crate::store::read(path) else { return Config::default() };
+        // This fork starts with the settings kept in it.
+        let Some(t) = crate::store::read(path) else { return Config::parse(include_str!("../../../fork/settings.toml")) };
         if t.parse::<toml::Table>().is_err() {
             // A slip made by hand would otherwise be lost for good with the next change.
             let _ = std::fs::copy(path, path.with_extension("broken.toml"));

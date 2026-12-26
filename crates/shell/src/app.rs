@@ -690,7 +690,7 @@ impl App {
             }
             Tick::Update => {
                 if self.st.cfg.general.updates && !self.st.update.busy() {
-                    crate::update::look(&self.link);
+                    crate::fork::look(&self.link);
                     self.after(Tick::Update, LOOK);
                 }
             }
@@ -2051,7 +2051,7 @@ impl App {
         if !self.st.update.busy() {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
-            crate::update::look(&self.link);
+            crate::fork::look(&self.link);
         }
     }
     fn newest(&mut self, a: Answer) {
@@ -2061,6 +2061,7 @@ impl App {
         }
         let asked = u.stage == Stage::Looking;
         u.stage = Stage::Rest;
+        let mut stuck = None;
         match a {
             Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
             Answer::Nothing => u.looked = Some(util::local_now()),
@@ -2070,6 +2071,13 @@ impl App {
                 }
                 self.later(Tick::Update, 30 * 60_000);
             }
+            Answer::Stuck(e, fresh) => {
+                stuck = (fresh && !asked).then(|| e.clone());
+                u.stage = Stage::Failed(e);
+            }
+        }
+        if let Some(e) = stuck {
+            self.say_update("Your fork needs a hand", &e);
         }
         self.dirty |= topic::UPDATE;
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
