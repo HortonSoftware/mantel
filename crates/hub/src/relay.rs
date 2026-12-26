@@ -127,7 +127,13 @@ impl Shared {
         match manifest {
             Some(m) => {
                 let broken = || self.log.line(&format!("{id}: the settings could not be read and are put aside"));
-                if self.settings.all(&m, broken, |v| drop(self.hub.set(&topic, v))).is_err() {
+                let tell = |v| {
+                    // Only a file that somebody else has written, or new defaults.
+                    if self.hub.set(&topic, v).is_err() {
+                        self.log.line(&format!("{id}: the settings are too long and do not reach it"));
+                    }
+                };
+                if self.settings.all(&m, broken, tell).is_err() {
                     self.log.line(&format!("{id}: the file with the settings cannot be opened"));
                 }
             }

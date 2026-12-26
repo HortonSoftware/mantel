@@ -79,6 +79,11 @@ impl std::fmt::Display for HubError {
 
 impl std::error::Error for HubError {}
 
+/// Whether [`Hub::set`] would take it, for whoever has to know before. There is room for the words around it.
+pub fn fits(data: &Value) -> bool {
+    serde_json::to_vec(data).is_ok_and(|v| v.len() <= MAX_LINE - 4096)
+}
+
 /// The topics somebody offers, and who listens. Never waits for a listener: one that is behind loses the
 /// changes it has not got yet, and gets a snapshot when it is ready again.
 #[derive(Clone, Default)]
@@ -102,8 +107,7 @@ impl Hub {
             return Err(HubError::NoObject);
         }
         without_nulls(&mut data);
-        // Room for the words around it.
-        if serde_json::to_vec(&data).map_or(usize::MAX, |v| v.len()) > MAX_LINE - 4096 {
+        if !fits(&data) {
             return Err(HubError::TooLarge);
         }
         let mut topics = lock(&self.0);

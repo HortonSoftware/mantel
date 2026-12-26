@@ -1,7 +1,7 @@
 //! Files that are there in full or not at all.
 
 use crate::lock;
-use mantel_protocol::{Manifest, Map, Value};
+use mantel_protocol::{events, Manifest, Map, Value};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
@@ -82,19 +82,17 @@ impl Settings {
     /// Runs `then` with every setting of the module, defaults included, before anybody can change one.
     pub fn all(&self, manifest: &Manifest, broken: impl FnOnce(), then: impl FnOnce(Value)) -> io::Result<()> {
         let mut changed = lock(&self.changed);
-        then(self.of(&mut changed, manifest, broken)?);
+        then(all(self.of(&mut changed, manifest, broken)?, manifest));
         Ok(())
     }
 
-    fn of(&self, changed: &mut HashMap<String, Map<String, Value>>, manifest: &Manifest, broken: impl FnOnce()) -> io::Result<Value> {
+    /// What the person has changed.
+    fn of<'a>(&self, changed: &'a mut HashMap<String, Map<String, Value>>, manifest: &Manifest, broken: impl FnOnce()) -> io::Result<&'a mut Map<String, Value>> {
         if !changed.contains_key(&manifest.id) {
             let read = read(&self.path(&manifest.id), broken)?.unwrap_or_default();
             changed.insert(manifest.id.clone(), read);
         }
-        let mine = &changed[&manifest.id];
-        // What an older or newer version left and does not fit is passed over and stays in the file.
-        let now = |s: &mantel_protocol::manifest::Setting| mine.get(&s.key).filter(|v| s.value.check(v).is_ok()).unwrap_or(&s.default).clone();
-        Ok(Value::Object(manifest.settings.iter().map(|s| (s.key.clone(), now(s))).collect()))
+        Ok(changed.entry(manifest.id.clone()).or_default())
     }
 
     /// Null goes back to the default. It is on the disk before `then` runs and this returns.
@@ -104,21 +102,32 @@ impl Settings {
             setting.value.check(&value).map_err(SetError::Unfit)?;
         }
         let mut changed = lock(&self.changed);
-        self.of(&mut changed, manifest, || ()).map_err(SetError::Io)?;
-        let mut next = changed[&manifest.id].clone();
+        let mine = self.of(&mut changed, manifest, || ()).map_err(SetError::Io)?;
+        let mut next = mine.clone();
         if value.is_null() {
             next.shift_remove(key);
         } else {
             next.insert(key.into(), value);
         }
-        if next != changed[&manifest.id] {
+        let now = all(&next, manifest);
+        // Before it is written: they go out together, and none would arrive any more.
+        if !events::fits(&now) {
+            return Err(SetError::Unfit("all settings of a module together have to fit on a line; larger data goes as the path of a file".into()));
+        }
+        if next != *mine {
             let text = serde_json::to_vec_pretty(&next).map_err(|e| SetError::Io(e.into()))?;
             write(&self.path(&manifest.id), &text).map_err(SetError::Io)?;
-            changed.insert(manifest.id.clone(), next);
+            *mine = next;
         }
-        then(self.of(&mut changed, manifest, || ()).map_err(SetError::Io)?);
+        then(now);
         Ok(())
     }
+}
+
+/// Every setting of the module. What an older or newer version left and does not fit is passed over and stays in the file.
+fn all(changed: &Map<String, Value>, manifest: &Manifest) -> Value {
+    let now = |s: &mantel_protocol::manifest::Setting| changed.get(&s.key).filter(|v| s.value.check(v).is_ok()).unwrap_or(&s.default).clone();
+    Value::Object(manifest.settings.iter().map(|s| (s.key.clone(), now(s))).collect())
 }
 
 /// What Core remembers of a module between two starts.

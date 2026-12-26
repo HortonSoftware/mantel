@@ -132,7 +132,7 @@ Each is a folder with a `module.json`, which is read without running anything.
 - `destructive`: needs `confirmed`. `sensitive`: neither input nor answer is ever logged.
 - `search`: called with `{"query":"…"}` while the person types in Start, and cancelled when they type on. It answers with `{"results":[…]}`, a list of rows without `"part"`.
 - A module that shows something has the event `items`.
-- Settings are kept and checked by Core. Secrets are never settings.
+- Settings are kept and checked by Core. Secrets are never settings. All settings of a module go out in one line, so one that makes them too long together is refused.
 - `needs` tells the person something. It protects nothing.
 - `data_version` goes up when older versions could no longer read the data. Core does not start an older one on newer data.
 
