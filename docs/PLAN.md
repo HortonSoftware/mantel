@@ -15,8 +15,8 @@ One program to look at, separate modules underneath. For one person first. Toru 
 
 ## Order
 
-1. This repo, and Smooth no longer merged by itself.
-2. Core, the module protocol with a checker, the design kit, and the bar running on them.
+1. Done: this repo, and Smooth no longer merged by itself.
+2. Done, not yet seen live: [Core](CORE.md), the [module protocol](PROTOCOL.md) with a checker, the design kit, and the bar running on them.
 3. At the same time:
    - Capture: a prototype to judge, then screenshots, drawing and library, then recording and replay.
    - Google: sign-in, Calendar, Tasks, Gmail.
