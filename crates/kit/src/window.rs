@@ -360,6 +360,12 @@ pub fn title_area<A: Clone>(ui: &mut Ui<A>, size: (f32, f32), title: &str, words
     area
 }
 
+/// All that follows an input after which nothing is painted, on the screen and for screen readers.
+fn unpainted<A>(stage: &mut Stage, uia: &Arc<Shared>, t: &Tokens, st: &State, rec: &Record<A>, scale: f32) -> Result<()> {
+    uia.follow(rec, st, scale);
+    stage.look(t, st, rec)
+}
+
 impl<P: App> Host<P> {
     fn hwnd(&self) -> HWND {
         self.window.hwnd()
@@ -498,7 +504,7 @@ impl<P: App> Host<P> {
         if self.dirty {
             Ok(())
         } else {
-            self.stage.look(&self.tokens, &self.state, &self.rec)
+            unpainted(&mut self.stage, &self.uia, &self.tokens, &self.state, &self.rec, self.scale)
         }
     }
     fn measure(&mut self) -> Result<()> {
@@ -867,5 +873,54 @@ mod tests {
         assert_eq!(key_of(0x51, Mods { alt: true, ..ctrl }), None, "AltGr+Q types a sign");
         assert_eq!(key_of(VK_F10.0, Mods { shift: true, ..Default::default() }), Some(Key::Menu));
         assert_eq!(key_of(VK_F10.0, Mods::default()), None);
+    }
+    #[test]
+    fn screen_readers_follow_the_focus_and_scrolling_without_painting() {
+        use crate::{Button, Row, Rows};
+        use windows::Win32::UI::Accessibility::*;
+        crate::system::prepare_thread().unwrap();
+        let gfx = Gfx::new().unwrap();
+        let t = Tokens::new(true, smooth_shapes::color::rgb(0x8b7cff));
+        // No window: the stage shows nothing, and what screen readers would get is asked for directly.
+        let (mut stage, uia, scale) = (Stage::new(&gfx).unwrap(), Shared::new(HWND::default(), 0), 2.0);
+        stage.resize((200.0, 300.0), scale, 0.0).unwrap();
+        let mut st = State::default();
+        let rec = stage
+            .paint(&t, false, &mut st, 0, &mut |ui: &mut Ui<()>| {
+                ui.button("one", rect(0.0, 0.0, 100.0, 30.0), Button::new("One"), ());
+                ui.button("two", rect(0.0, 40.0, 100.0, 30.0), Button::new("Two"), ());
+                let rows = Rows { count: 50, height: 48.0, gap: 2.0, key: &|i| i as u64 };
+                ui.list("files", rect(0.0, 100.0, 180.0, 200.0), "Files", rows, |ui, i, id, r| {
+                    ui.row(id, r, Row { title: &format!("File {i}"), ..Default::default() }, Some(()), |_, _| {});
+                });
+            })
+            .unwrap();
+        uia.publish(Tree::new("Window", &rec, &st, scale));
+        let root: IRawElementProviderFragmentRoot = uia.root().cast().unwrap();
+        let get = |e: &IRawElementProviderFragment, p| unsafe { e.cast::<IRawElementProviderSimple>().unwrap().GetPropertyValue(p) }.unwrap();
+        let name = |e: &IRawElementProviderFragment| BSTR::try_from(&get(e, UIA_NamePropertyId)).unwrap().to_string();
+        let is = |e: &IRawElementProviderFragment, p| bool::try_from(&get(e, p)).unwrap();
+        let focus = || unsafe { root.GetFocus() }.unwrap();
+        let at = |x, y| unsafe { root.ElementProviderFromPoint(x, y) }.unwrap();
+
+        let mut before: Option<IRawElementProviderFragment> = None;
+        for want in ["One", "Two", "File 0"] {
+            let step = st.key(&rec, Key::Tab, Mods::default());
+            assert!(!step.paint, "or this would test the wrong way");
+            unpainted(&mut stage, &uia, &t, &st, &rec, scale).unwrap();
+            let now = focus();
+            assert_eq!(name(&now), want);
+            assert!(is(&now, UIA_HasKeyboardFocusPropertyId));
+            assert!(before.is_none_or(|b| !is(&b, UIA_HasKeyboardFocusPropertyId)));
+            before = Some(now);
+        }
+        // Row 0 leaves the view by the wheel, and another one is where it was.
+        let first = focus();
+        assert_eq!(name(&at(40.0, 220.0)), "File 0");
+        assert!(!is(&first, UIA_IsOffscreenPropertyId));
+        assert!(!st.wheel(&rec, 20.0, 150.0, 60.0).paint);
+        unpainted(&mut stage, &uia, &t, &st, &rec, scale).unwrap();
+        assert!(is(&first, UIA_IsOffscreenPropertyId));
+        assert_eq!(name(&at(40.0, 220.0)), "File 1");
     }
 }

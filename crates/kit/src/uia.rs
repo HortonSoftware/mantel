@@ -1,4 +1,5 @@
-//! What a screen reader finds. After each pass the record is copied into a [`Tree`] of plain nodes. UI Automation asks on threads of
+//! What a screen reader finds. After each pass the record is copied into a [`Tree`] of plain nodes, and
+//! the focus and scrolling are kept up to date in it between passes. UI Automation asks on threads of
 //! its own and is answered from that copy at once, however busy the program is. What it wants done goes to the window as a message.
 use crate::record::*;
 use crate::state::State;
@@ -70,7 +71,20 @@ impl Tree {
             secret: s.secret,
             place: s.group.and_then(|g| rec.group(g)).map(|g| (s.index + 1, g.count)),
         };
-        Tree { name: name.into(), nodes: rec.spots.iter().map(node).collect(), focus: st.focus().filter(|f| rec.spot(*f).is_some()) }
+        Tree { name: name.into(), nodes: rec.spots.iter().map(node).collect(), focus: Self::focus_in(rec, st) }
+    }
+    fn focus_in<A>(rec: &Record<A>, st: &State) -> Option<Id> {
+        st.focus().filter(|f| rec.spot(*f).is_some())
+    }
+    /// Take in what an input changes without a new pass: the focus, and where scrolled things are. `rec` is still the one this tree was
+    /// made from. It comes with every move of the pointer, so nothing is copied. Returns what has the focus now, if that is new.
+    fn follow<A>(&mut self, rec: &Record<A>, st: &State, scale: f32) -> Option<Id> {
+        for (n, s) in self.nodes.iter_mut().zip(&rec.spots).filter(|(_, s)| s.strip.is_some()) {
+            n.area = rec.place(s, st).scale(scale);
+            n.hidden = rec.seen(s, st).is_none();
+        }
+        let old = std::mem::replace(&mut self.focus, Self::focus_in(rec, st));
+        self.focus.filter(|_| self.focus != old)
     }
     fn node(&self, id: Id) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == id)
@@ -145,6 +159,14 @@ impl Shared {
         for n in news {
             // Whoever listens may be gone already; that is nobody's problem.
             let _ = self.tell(n);
+        }
+    }
+    /// The same for an input after which nothing is painted. See [`Tree::follow`].
+    pub fn follow<A>(self: &Arc<Self>, rec: &Record<A>, st: &State, scale: f32) {
+        // The lock must be free again before anybody is told, because they ask at once.
+        let focus = self.tree().follow(rec, st, scale);
+        if let Some(id) = focus.filter(|_| unsafe { UiaClientsAreListening() }.as_bool()) {
+            let _ = self.tell(News::Focus(id));
         }
     }
     fn tell(self: &Arc<Self>, n: News) -> Result<()> {
