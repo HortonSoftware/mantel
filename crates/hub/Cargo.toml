@@ -1,0 +1,21 @@
+[package]
+name = "mantel-hub"
+description = "Core: starts the modules, passes calls and topics on, and keeps the settings"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_hub"
+
+[[bin]]
+name = "mantel-core"
+path = "src/main.rs"
+
+[dependencies]
+mantel-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Job objects, so that no module is left over.
+windows = { workspace = true, features = ["Win32_System_JobObjects"] }

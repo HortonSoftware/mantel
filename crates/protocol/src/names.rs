@@ -22,6 +22,10 @@ pub const MODULE_OFF: &str = "module.off";
 pub const MODULE_MANIFEST: &str = "module.manifest";
 /// Command: a [`SettingInput`].
 pub const SETTINGS_SET: &str = "settings.set";
+/// Command without input. Looks for modules that came or went; those that run are left alone. Answers with [`Modules`].
+pub const MODULES_SCAN: &str = "modules.scan";
+/// Command without input. Ends all modules, answers, and then Core ends.
+pub const QUIT: &str = "quit";
 
 /// "capture/items": an event of a module, as others name it.
 pub fn topic(module: &str, event: &str) -> String {

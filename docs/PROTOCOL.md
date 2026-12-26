@@ -146,6 +146,8 @@ Core starts the program in a job object and writes one line to its standard inpu
 
 The token is good for one hello. This prevents mix-ups; it does not keep out a program of the same user. A module is `on` with its hello, so it gets ready before it connects. If the connection ends, it ends too.
 
+Whatever a module starts is in the job and ends with it. A program opened for the person, such as a browser, is started with `CREATE_BREAKAWAY_FROM_JOB`, or it would close when the module is switched off.
+
 ### States
 
 `off` (the process has ended), `starting`, `on`, `updating`, `stopping`, `failed` (Core tries again), `held` (three quick failures; Core waits for `module.on`).
@@ -162,6 +164,8 @@ The token is good for one hello. This prevents mix-ups; it does not keep out a p
 | `module.on`, `module.off` | `{"module":"capture"}` |
 | `module.manifest` | `{"module":"capture"}`; answers with the manifest |
 | `settings.set` | `{"module":"capture","key":"format","value":"jpg"}`; `null` goes back to the default |
+| `modules.scan` | Looks for modules that came or went, and answers with `core/modules` |
+| `quit` | Ends all modules, answers, and then Core ends |
 
 ## Items
 
