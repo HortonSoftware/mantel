@@ -465,7 +465,7 @@ impl Config {
     }
     pub fn load(path: &Path) -> Config {
         // This fork starts with the settings kept in it.
-        let Some(t) = crate::store::read(path) else { return Config::parse(include_str!("../../../fork/settings.toml")) };
+        let Some(t) = crate::store::read(path) else { return Config::parse(include_str!("../defaults.toml")) };
         if t.parse::<toml::Table>().is_err() {
             // A slip made by hand would otherwise be lost for good with the next change.
             let _ = std::fs::copy(path, path.with_extension("broken.toml"));

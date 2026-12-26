@@ -1,0 +1,32 @@
+# Plan
+
+One program to look at, separate modules underneath. For one person first. Toru and the present taskbar keep running until the parts here replace them.
+
+## Decided
+
+- The bar is ours to redesign. It is no longer a fork that merges by itself ([Smooth](SMOOTH.md)).
+- Core and the modules are Rust programs of their own. Each module can be switched off, and one that crashes takes nothing else down.
+- One design: every window matches the bar.
+- Rewritten from Toru: screenshots and drawing, library, instant replay, screen and background recording with a simple trim, sending files, auto clicker.
+- Later, as modules: video editor, whiteboards, calls and transcripts, browser share and links. Whiteboards and calls wait for what Hearth does.
+- Dropped: LAN.
+- Google: Calendar, Tasks and Gmail, kept in step both ways. Dismissing an email hides it; *Mark read* is a separate button. No sending. Everyone signs in with their own account and, at first, their own Google project.
+- Phone: a small Android app, so that dismissing a notification on either side clears it on both.
+
+## Order
+
+1. This repo, and Smooth no longer merged by itself.
+2. Core, the module protocol with a checker, the design kit, and the bar running on them.
+3. At the same time:
+   - Capture: a prototype to judge, then screenshots, drawing and library, then recording and replay.
+   - Google: sign-in, Calendar, Tasks, Gmail.
+   - Notifications: cards and history, then the phone.
+4. Sending files, auto clicker.
+5. Bring over the data and settings of Toru, tried on a copy first, then take its shortcuts.
+
+## Small tests before the big pieces
+
+- The phone app after the phone has been idle for a while.
+- Memory with everything running, and recording beside a game.
+- Sign-in and read state with a real Google account.
+- Which engine sends files: the Rust wormhole crate is EUPL-1.2.
