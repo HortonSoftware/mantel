@@ -7,6 +7,7 @@ pub mod codes;
 pub mod config;
 pub mod date;
 pub mod edit;
+pub mod ext;
 pub mod feeds;
 pub mod i18n;
 pub mod ics;

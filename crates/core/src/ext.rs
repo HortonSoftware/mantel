@@ -1,0 +1,688 @@
+//! What modules show in the bar, without any drawing. Everything here comes from other programs, so it is read piece by piece:
+//! what is wrong or too much is left out, and the rest is shown.
+use crate::date::countdown;
+use crate::i18n::{percent, tr};
+use mantel_protocol::item::*;
+use mantel_protocol::manifest::Command;
+use mantel_protocol::message::{ItemRef, Outcome};
+use mantel_protocol::names::{ModuleState, ModuleStatus};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+pub use mantel_protocol::item;
+
+/// Items of one module, and modules at once.
+const MAX_ITEMS: usize = 64;
+const MAX_MODULES: usize = 32;
+/// Characters of anything that is one line.
+const LINE: usize = 200;
+/// Parts of an island or the pill, and those at the end of a row.
+const FEW: usize = 12;
+const OPTIONS: usize = 50;
+/// Rows of one module among the results in Start.
+const FOUND: usize = 5;
+/// What the bar has room for, all modules together.
+const TABS: usize = 3;
+const LINES: usize = 8;
+
+/// A module is looked at this often at most, however much it sends.
+pub const PACE: Duration = Duration::from_millis(100);
+
+/// The wait before the next try, after so many in a row that led to nothing. For a Core that is there but cannot be talked to;
+/// one that is not there is waited for without any tries.
+pub fn again(failed: u32) -> Duration {
+    Duration::from_secs(1 << failed.min(9)).min(Duration::from_secs(300))
+}
+
+/// The modules that are on, with their names, from the data of `core/modules`.
+pub fn on(data: &Value) -> BTreeMap<String, ModuleStatus> {
+    let all = data.as_object().into_iter().flatten();
+    let read = all.filter_map(|(id, v)| Some((id.clone(), ModuleStatus::deserialize(v).ok()?)));
+    read.filter(|(id, m)| m.state == ModuleState::On && !id.is_empty()).take(MAX_MODULES).collect()
+}
+
+/// The items of a module. One that cannot be read is left out alone.
+pub fn read(data: &Value) -> Items {
+    if serde_json::to_vec(data).map_or(usize::MAX, |v| v.len()) > MAX_ITEMS_BYTES {
+        return Items::new();
+    }
+    let all = data.as_object().into_iter().flatten().filter(|(id, _)| !id.is_empty());
+    let good = all.filter_map(|(id, v)| {
+        let mut i = Item::deserialize(v).ok()?;
+        tidy(&mut i).then(|| (id.clone(), i))
+    });
+    good.take(MAX_ITEMS).collect()
+}
+
+/// The answer to a search. Rows that lead nowhere are of no use there.
+pub fn found(answer: &Value) -> Vec<Row> {
+    let rows = answer.get("results").and_then(Value::as_array).into_iter().flatten();
+    let good = rows.filter_map(|v| {
+        let mut r = Row::deserialize(v).ok()?;
+        row(&mut r).then_some(r)
+    });
+    good.filter(|r| r.action.is_some()).take(FOUND).collect()
+}
+
+/// Whether there is anything to show, after it was brought within the limits.
+fn tidy(i: &mut Item) -> bool {
+    match i {
+        Item::Island(i) => {
+            parts(&mut i.parts, false);
+            line(&mut i.label) && !i.parts.is_empty()
+        }
+        Item::Activity(a) => {
+            parts(&mut a.parts, false);
+            parts(&mut a.more, true);
+            line(&mut a.label) && !a.parts.is_empty()
+        }
+        Item::Panel(p) => {
+            parts(&mut p.parts, true);
+            line(&mut p.title)
+        }
+        Item::Tab(t) => {
+            parts(&mut t.parts, true);
+            line(&mut t.title) && mark(&t.mark)
+        }
+        Item::MenuLine(m) => {
+            m.icon.take_if(|i| !mark(i));
+            line(&mut m.title)
+        }
+        Item::Unknown => false,
+    }
+}
+
+/// `tall`: there is room for rows and notes.
+fn parts(all: &mut Vec<Part>, tall: bool) {
+    let mut ids = std::collections::HashSet::new();
+    all.retain_mut(|p| match p {
+        Part::Text { text, .. } => words_only(text, if tall { MAX_TEXT } else { LINE }, tall),
+        Part::Time { .. } => true,
+        Part::Icon { mark: m, label } => {
+            label.iter_mut().for_each(|l| {
+                line(l);
+            });
+            mark(m)
+        }
+        Part::Ring { level, label } | Part::Progress { level, label } => {
+            *level = match *level {
+                Level::Share(s) => Level::Share(s.clamp(0.0, 1.0)),
+                Level::Span { from, until } if from >= until => Level::Share(1.0),
+                l => l,
+            };
+            line(label)
+        }
+        Part::Chart { points, label, .. } => {
+            points.drain(..points.len().saturating_sub(MAX_POINTS));
+            line(label) && points.len() > 1
+        }
+        Part::Dot { label, .. } => line(label),
+        Part::Row(r) => tall && row(r) && ids.insert(r.id.clone()),
+        Part::Note { text, .. } => tall && words_only(text, MAX_TEXT, true),
+        Part::Button { label, icon, .. } => {
+            icon.take_if(|i| !mark(i));
+            line(label)
+        }
+        Part::Switch { label, .. } => line(label),
+        Part::Choice { label, options, .. } => {
+            options.retain_mut(|o| line(&mut o.label));
+            options.truncate(OPTIONS);
+            line(label) && !options.is_empty()
+        }
+        Part::Unknown => false,
+    });
+    all.truncate(if tall { MAX_PARTS } else { FEW });
+}
+
+fn row(r: &mut Row) -> bool {
+    parts(&mut r.parts, false);
+    r.icon.take_if(|i| !mark(i));
+    r.detail.take_if(|d| !line(d));
+    line(&mut r.title) && !r.id.is_empty()
+}
+
+/// One line for people. False if nothing is left to read.
+fn line(s: &mut String) -> bool {
+    words_only(s, LINE, false)
+}
+fn words_only(s: &mut String, most: usize, breaks: bool) -> bool {
+    if s.chars().any(|c| c.is_control() && !(breaks && c == '\n')) {
+        *s = s.chars().map(|c| if c.is_control() && !(breaks && c == '\n') { ' ' } else { c }).collect();
+    }
+    if let Some((end, _)) = s.char_indices().nth(most) {
+        s.truncate(end);
+        s.push('…');
+    }
+    !s.trim().is_empty()
+}
+
+/// Pictures come from a drive of this computer. A path into the network would make Windows sign in there.
+fn mark(m: &Mark) -> bool {
+    match m {
+        Mark::Glyph(_) => true,
+        Mark::Picture(p) => {
+            let b = p.as_bytes();
+            b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') && !p.contains('\0')
+        }
+    }
+}
+
+/// The parts of the bar in which something is different now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    pub islands: bool,
+    pub pill: bool,
+    pub panels: bool,
+    pub tabs: bool,
+    pub menu: bool,
+}
+impl Changed {
+    pub fn any(self) -> bool {
+        self != Changed::default()
+    }
+    fn mark(&mut self, i: &Item) {
+        match i {
+            Item::Island(_) => self.islands = true,
+            Item::Activity(_) => self.pill = true,
+            Item::Panel(_) => self.panels = true,
+            Item::Tab(_) => self.tabs = true,
+            Item::MenuLine(_) => self.menu = true,
+            Item::Unknown => {}
+        }
+    }
+    fn between(old: &Items, new: &Items) -> Changed {
+        let mut c = Changed::default();
+        for (id, i) in old {
+            if new.get(id) != Some(i) {
+                c.mark(i);
+            }
+        }
+        for (id, i) in new {
+            if old.get(id) != Some(i) {
+                c.mark(i);
+            }
+        }
+        c
+    }
+}
+
+/// What the connection has to tell the bar.
+#[derive(Clone, Debug, PartialEq)]
+pub enum News {
+    /// These modules are on: id and name. All others are not, and what they showed is gone.
+    On(BTreeMap<String, String>),
+    Items(String, Items),
+    Commands(String, Vec<Command>),
+    /// Core has gone, and everything with it.
+    Gone,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Module {
+    name: String,
+    items: Items,
+    commands: Vec<Command>,
+}
+
+/// Everything there is to show, by module.
+#[derive(Clone, Debug, Default)]
+pub struct Modules(BTreeMap<String, Module>);
+
+impl Modules {
+    pub fn hear(&mut self, n: News) -> Changed {
+        let none = Items::new();
+        match n {
+            News::On(names) => {
+                let mut c = Changed::default();
+                self.0.retain(|id, m| {
+                    let stays = names.contains_key(id);
+                    if !stays {
+                        m.items.values().for_each(|i| c.mark(i));
+                    }
+                    stays
+                });
+                for (id, name) in names {
+                    self.0.entry(id).or_default().name = name;
+                }
+                c
+            }
+            News::Items(id, items) => {
+                let Some(m) = self.0.get_mut(&id) else { return Changed::default() };
+                let c = Changed::between(&m.items, &items);
+                m.items = items;
+                c
+            }
+            News::Commands(id, commands) => {
+                if let Some(m) = self.0.get_mut(&id) {
+                    m.commands = commands;
+                }
+                Changed::default()
+            }
+            News::Gone => {
+                let mut c = Changed::default();
+                for m in std::mem::take(&mut self.0).values() {
+                    let one = Changed::between(&m.items, &none);
+                    c = Changed { islands: c.islands | one.islands, pill: c.pill | one.pill, panels: c.panels | one.panels, tabs: c.tabs | one.tabs, menu: c.menu | one.menu };
+                }
+                c
+            }
+        }
+    }
+
+    pub fn name<'a>(&'a self, module: &'a str) -> &'a str {
+        self.0.get(module).map_or(module, |m| if m.name.trim().is_empty() { module } else { &m.name })
+    }
+    fn all(&self) -> impl Iterator<Item = (ItemRef, &Item)> {
+        self.0.iter().flat_map(|(module, m)| m.items.iter().map(move |(id, i)| (at(module, id), i)))
+    }
+    pub fn islands(&self) -> impl Iterator<Item = (ItemRef, &Island)> {
+        self.all().filter_map(|(r, i)| if let Item::Island(i) = i { Some((r, i)) } else { None })
+    }
+    /// The most urgent one is for the pill; the others wait behind it.
+    pub fn activity(&self) -> Option<(ItemRef, &Activity)> {
+        let all = self.all().filter_map(|(r, i)| if let Item::Activity(a) = i { Some((r, a)) } else { None });
+        all.min_by_key(|(_, a)| match a.urgency {
+            Urgency::High => 0,
+            Urgency::Normal => 1,
+            Urgency::Low => 2,
+        })
+    }
+    pub fn tabs(&self) -> impl Iterator<Item = (ItemRef, &Tab)> {
+        self.all().filter_map(|(r, i)| if let Item::Tab(t) = i { Some((r, t)) } else { None }).take(TABS)
+    }
+    pub fn lines(&self) -> impl Iterator<Item = (ItemRef, &MenuLine)> {
+        self.all().filter_map(|(r, i)| if let Item::MenuLine(m) = i { Some((r, m)) } else { None }).take(LINES)
+    }
+    fn item(&self, r: &ItemRef) -> Option<&Item> {
+        self.0.get(&r.module)?.items.get(&r.item)
+    }
+    pub fn panel(&self, r: &ItemRef) -> Option<&Panel> {
+        self.item(r).and_then(|i| if let Item::Panel(p) = i { Some(p) } else { None })
+    }
+    pub fn tab(&self, r: &ItemRef) -> Option<&Tab> {
+        self.item(r).and_then(|i| if let Item::Tab(t) = i { Some(t) } else { None })
+    }
+    /// Does this take something away that cannot be had back? Then the person is asked before.
+    pub fn destroys(&self, a: &Ask) -> bool {
+        self.0.get(&a.module).is_some_and(|m| m.commands.iter().any(|c| c.name == a.command && c.destructive))
+    }
+    /// Commands to ask while somebody types in Start: module and name.
+    pub fn searches(&self) -> Vec<(String, String)> {
+        self.0.iter().flat_map(|(id, m)| m.commands.iter().filter(|c| c.search).map(move |c| (id.clone(), c.name.clone()))).collect()
+    }
+    /// Paths of all pictures that are in use, so that the others can be forgotten.
+    pub fn pictures(&self) -> std::collections::HashSet<&str> {
+        let mut out = std::collections::HashSet::new();
+        for (_, i) in self.all() {
+            match i {
+                Item::Island(i) => pictures(&i.parts, &mut out),
+                Item::Activity(a) => {
+                    pictures(&a.parts, &mut out);
+                    pictures(&a.more, &mut out);
+                }
+                Item::Panel(p) => pictures(&p.parts, &mut out),
+                Item::Tab(t) => {
+                    out.extend(path(&t.mark));
+                    pictures(&t.parts, &mut out);
+                }
+                Item::MenuLine(m) => out.extend(m.icon.as_ref().and_then(path)),
+                Item::Unknown => {}
+            }
+        }
+        out
+    }
+    /// How long, from `now` on, until something in one of these items looks different by itself.
+    pub fn runs(&self, shown: &[ItemRef], now: u64) -> Option<u64> {
+        let of = |i: &Item| match i {
+            Item::Island(i) => runs(&i.parts, now),
+            Item::Activity(a) => runs(&a.parts, now).into_iter().chain(runs(&a.more, now)).min(),
+            Item::Panel(p) => runs(&p.parts, now),
+            Item::Tab(t) => runs(&t.parts, now),
+            Item::MenuLine(_) | Item::Unknown => None,
+        };
+        shown.iter().filter_map(|r| of(self.item(r)?)).min()
+    }
+}
+
+pub fn at(module: &str, item: &str) -> ItemRef {
+    ItemRef { module: module.into(), item: item.into() }
+}
+fn path(m: &Mark) -> Option<&str> {
+    match m {
+        Mark::Picture(p) => Some(p),
+        Mark::Glyph(_) => None,
+    }
+}
+fn pictures<'a>(parts: &'a [Part], out: &mut std::collections::HashSet<&'a str>) {
+    for p in parts {
+        match p {
+            Part::Icon { mark, .. } => out.extend(path(mark)),
+            Part::Button { icon, .. } => out.extend(icon.as_ref().and_then(path)),
+            Part::Row(r) => {
+                out.extend(r.icon.as_ref().and_then(path));
+                pictures(&r.parts, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn runs(parts: &[Part], now: u64) -> Option<u64> {
+    let of = |p: &Part| match p {
+        Part::Time { running: Running::Since(t), .. } => Some(if now < *t { t - now + 1000 } else { 1000 - (now - t) % 1000 }),
+        Part::Time { running: Running::Until(t), .. } => t.checked_sub(now).filter(|left| *left > 0).map(|left| (left - 1) % 1000 + 1),
+        Part::Ring { level: Level::Span { from, until }, .. } | Part::Progress { level: Level::Span { from, until }, .. } => {
+            if now < *from {
+                Some(from - now)
+            } else {
+                (now < *until).then(|| 1000.min(until - now))
+            }
+        }
+        Part::Row(r) => runs(&r.parts, now),
+        _ => None,
+    };
+    parts.iter().filter_map(of).min()
+}
+
+/// Running time as it reads at `now`.
+pub fn time(r: Running, now: u64) -> String {
+    countdown(match r {
+        Running::Since(t) => now.saturating_sub(t) / 1000,
+        Running::Until(t) => t.saturating_sub(now).div_ceil(1000),
+    } as i64)
+}
+/// How full at `now`. Nothing if nobody knows.
+pub fn share(l: Level, now: u64) -> Option<f32> {
+    match l {
+        Level::Share(s) => Some(s as f32),
+        Level::Span { from, until } => Some((now.saturating_sub(from) as f64 / (until - from).max(1) as f64).min(1.0) as f32),
+        Level::Unknown => None,
+    }
+}
+/// From 0 at the bottom to 1 at the top.
+pub fn heights(points: &[f64], top: Option<f64>) -> Vec<f32> {
+    let top = top.unwrap_or_else(|| points.iter().copied().fold(0.0, f64::max));
+    points.iter().map(|p| if top > 0.0 { (p / top).clamp(0.0, 1.0) as f32 } else { 0.0 }).collect()
+}
+
+/// What parts say, for somebody who cannot see them.
+pub fn words(parts: &[Part], now: u64) -> String {
+    let level = |l: Level, label: &str| match share(l, now) {
+        Some(s) => format!("{label}: {}", percent((s * 100.0).round() as u32)),
+        None => label.into(),
+    };
+    let all = parts.iter().filter_map(|p| match p {
+        Part::Text { text, .. } | Part::Note { text, .. } => Some(text.clone()),
+        Part::Time { running, .. } => Some(time(*running, now)),
+        Part::Icon { label, .. } => label.clone(),
+        Part::Ring { level: l, label } | Part::Progress { level: l, label } => Some(level(*l, label)),
+        Part::Chart { label, .. } | Part::Dot { label, .. } => Some(label.clone()),
+        Part::Choice { label, options, chosen, .. } => Some(options.iter().find(|o| o.id == *chosen).map_or(label.clone(), |o| format!("{label}: {}", o.label))),
+        // These have places of their own.
+        Part::Row(_) | Part::Button { .. } | Part::Switch { .. } | Part::Unknown => None,
+    });
+    let mut out: Vec<String> = vec![];
+    for w in all {
+        // A dot is often called what the text beside it says.
+        if out.last() != Some(&w) {
+            out.push(w);
+        }
+    }
+    out.join(", ")
+}
+
+/// A command that somebody has clicked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub module: String,
+    /// What the button is called.
+    pub label: String,
+    pub command: String,
+    pub input: Value,
+}
+impl Ask {
+    pub fn new(module: &str, label: &str, a: &Action) -> Ask {
+        Ask { module: module.into(), label: label.into(), command: a.command.clone(), input: a.input.clone() }
+    }
+    /// With the new state of a switch or a choice.
+    pub fn with(module: &str, label: &str, a: &Action, value: Value) -> Ask {
+        Ask { input: a.input_with(value), ..Ask::new(module, label, a) }
+    }
+}
+
+/// What the person has to know about how a command ended, if anything.
+pub fn said(o: &Outcome) -> Option<String> {
+    let mut m = match o {
+        Outcome::Ok { .. } | Outcome::Cancelled => return None,
+        // Asking again could do it twice.
+        Outcome::Uncertain { .. } => return Some(tr("It may have worked. Look before you try again.").into()),
+        Outcome::Denied { message } | Outcome::Failed { message, .. } | Outcome::Unavailable { message } => message.clone(),
+    };
+    Some(if line(&mut m) { m } else { tr("That did not work").into() })
+}
+
+/// The items that can be seen, as they were last told: hidden modules stop measuring.
+#[derive(Clone, Debug, Default)]
+pub struct Seen(Vec<ItemRef>);
+impl Seen {
+    /// The list for Core, if it is not the one it has.
+    pub fn now(&mut self, mut shown: Vec<ItemRef>) -> Option<Vec<ItemRef>> {
+        shown.sort();
+        shown.dedup();
+        (shown != self.0).then(|| {
+            self.0 = shown.clone();
+            shown
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn island(text: &str) -> Value {
+        json!({ "item": "island", "label": "Demo", "parts": [{ "part": "text", "text": text }] })
+    }
+    fn names(ids: &[&str]) -> News {
+        News::On(ids.iter().map(|i| (i.to_string(), i.to_uppercase())).collect())
+    }
+    fn with(module: &str, items: Value) -> Modules {
+        let mut m = Modules::default();
+        m.hear(names(&[module]));
+        m.hear(News::Items(module.into(), read(&items)));
+        m
+    }
+
+    #[test]
+    fn a_bad_item_goes_alone() {
+        let items = read(&json!({
+            "good": island("x"),
+            "no parts": { "item": "island", "label": "Demo" },
+            "wrong type": { "item": "panel", "title": 7, "parts": [] },
+            "newer": { "item": "hologram" },
+            "nameless": { "item": "panel", "title": " ", "parts": [] },
+            "newer part": { "item": "panel", "title": "Demo", "parts": [{ "part": "smell" }, { "part": "note", "text": "x" }] },
+            "": island("x"),
+            "null": null
+        }));
+        assert_eq!(items.keys().collect::<Vec<_>>(), ["good", "newer part"]);
+        let Item::Panel(p) = &items["newer part"] else { panic!() };
+        assert_eq!(p.parts.len(), 1);
+        for nothing in [json!(null), json!([]), json!("x"), json!({})] {
+            assert!(read(&nothing).is_empty());
+        }
+    }
+
+    #[test]
+    fn only_modules_that_are_on_show_something() {
+        let status = |s: &str| json!({ "state": s, "name": "Demo", "version": "1.0.0" });
+        let all = json!({ "a": status("on"), "b": status("off"), "c": status("held"), "d": "nonsense", "e": status("starting") });
+        assert_eq!(on(&all).keys().collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn too_much_is_cut_down() {
+        let long = "x".repeat(100_000);
+        let rows: Vec<Value> = (0..900).map(|i| json!({ "part": "row", "id": i.to_string(), "title": "Row" })).collect();
+        let points: Vec<f64> = (0..1000).map(|i| i as f64).collect();
+        let items = read(&json!({
+            "text": island(&long),
+            "rows": { "item": "panel", "title": "Rows", "parts": rows },
+            "chart": { "item": "panel", "title": "Chart\nwith a break", "parts": [
+                { "part": "chart", "label": "Load", "points": points }, { "part": "ring", "label": "Full", "level": 7 }, { "part": "progress", "label": "Odd", "level": { "from": 5, "until": 5 } }
+            ] }
+        }));
+        let Item::Island(i) = &items["text"] else { panic!() };
+        let Part::Text { text, .. } = &i.parts[0] else { panic!() };
+        assert_eq!(text.chars().count(), LINE + 1);
+        let Item::Panel(p) = &items["rows"] else { panic!() };
+        assert_eq!(p.parts.len(), MAX_PARTS);
+        let Item::Panel(p) = &items["chart"] else { panic!() };
+        assert_eq!(p.title, "Chart with a break");
+        let [Part::Chart { points, .. }, Part::Ring { level: a, .. }, Part::Progress { level: b, .. }] = &p.parts[..] else { panic!() };
+        assert_eq!((points.len(), points.last(), *a, *b), (MAX_POINTS, Some(&999.0), Level::Share(1.0), Level::Share(1.0)));
+
+        let many: serde_json::Map<String, Value> = (0..200).map(|i| (i.to_string(), island("x"))).collect();
+        assert_eq!(read(&Value::Object(many)).len(), MAX_ITEMS);
+        let huge: serde_json::Map<String, Value> = (0..60).map(|i| (i.to_string(), island(&"y".repeat(5000)))).collect();
+        assert!(read(&Value::Object(huge)).is_empty(), "more than a module may send");
+    }
+
+    #[test]
+    fn rows_stand_only_where_there_is_room_and_once() {
+        let row = json!({ "part": "row", "id": "1", "title": "Row" });
+        let items = read(&json!({
+            "a": { "item": "activity", "label": "A", "parts": [row, { "part": "text", "text": "x" }], "more": [row, row] },
+        }));
+        let Item::Activity(a) = &items["a"] else { panic!() };
+        assert_eq!((a.parts.len(), a.more.len()), (1, 1));
+    }
+
+    #[test]
+    fn pictures_come_from_this_computer() {
+        for (path, good) in [(r"C:\a.png", true), ("d:/a.png", true), (r"\\server\share\a.png", false), ("//server/a.png", false), (r"\\?\UNC\server\a.png", false), ("a.png", false), ("https://x/a.png", false), ("", false)] {
+            assert_eq!(mark(&Mark::Picture(path.into())), good, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_same_again_changes_nothing() {
+        let all = json!({ "i": island("x"), "p": { "item": "panel", "title": "P", "parts": [] } });
+        let mut m = with("demo", all.clone());
+        assert!(!m.hear(News::Items("demo".into(), read(&all))).any());
+        // A field nobody knows is no change either.
+        let mut odd = all.clone();
+        odd["i"]["colour"] = json!("red");
+        assert!(!m.hear(News::Items("demo".into(), read(&odd))).any());
+        // Only what is different is painted again.
+        let mut other = all.clone();
+        other["i"] = island("y");
+        assert_eq!(m.hear(News::Items("demo".into(), read(&other))), Changed { islands: true, ..Default::default() });
+        assert_eq!(m.hear(News::Items("demo".into(), read(&json!({ "i": other["i"] })))), Changed { panels: true, ..Default::default() });
+        assert!(!m.hear(names(&["demo"])).any());
+    }
+
+    #[test]
+    fn a_module_that_goes_takes_its_items_along() {
+        let mut m = with("a", json!({ "i": island("x") }));
+        m.hear(names(&["a", "b"]));
+        m.hear(News::Items("b".into(), read(&json!({ "l": { "item": "menu_line", "title": "Line", "action": { "command": "go" } } }))));
+        assert_eq!((m.islands().count(), m.lines().count()), (1, 1));
+        assert_eq!(m.hear(names(&["b"])), Changed { islands: true, ..Default::default() });
+        // Too late: it is off already.
+        assert!(!m.hear(News::Items("a".into(), read(&json!({ "i": island("x") })))).any());
+        assert_eq!((m.islands().count(), m.lines().count()), (0, 1));
+        assert_eq!(m.hear(News::Gone), Changed { menu: true, ..Default::default() });
+        assert_eq!(m.lines().count(), 0);
+        assert!(!m.hear(News::Gone).any());
+    }
+
+    #[test]
+    fn the_most_urgent_activity_is_in_the_pill() {
+        let a = |u: &str| json!({ "item": "activity", "label": u, "urgency": u, "parts": [{ "part": "text", "text": "x" }] });
+        let m = with("demo", json!({ "1": a("low"), "2": a("normal"), "3": a("high"), "4": a("high") }));
+        assert_eq!(m.activity().unwrap().0, at("demo", "3"));
+        assert_eq!(with("demo", json!({ "1": a("low"), "2": a("unheard of") })).activity().unwrap().0.item, "2");
+    }
+
+    #[test]
+    fn time_runs_only_while_it_is_seen() {
+        let part = |v: Value| json!({ "item": "island", "label": "Demo", "parts": [v] });
+        let m = with(
+            "demo",
+            json!({
+                "since": part(json!({ "part": "time", "since": 10_000 })),
+                "until": part(json!({ "part": "time", "until": 20_000 })),
+                "span": part(json!({ "part": "progress", "label": "P", "level": { "from": 10_000, "until": 15_000 } })),
+                "still": island("x")
+            }),
+        );
+        let runs = |ids: &[&str], now| m.runs(&ids.iter().map(|i| at("demo", i)).collect::<Vec<_>>(), now);
+        assert_eq!(runs(&[], 12_300), None);
+        assert_eq!(runs(&["still", "gone"], 12_300), None);
+        assert_eq!(runs(&["since"], 12_300), Some(700));
+        assert_eq!(runs(&["until", "since"], 12_800), Some(200));
+        assert_eq!((runs(&["until"], 19_999), runs(&["until"], 20_000)), (Some(1), None));
+        assert_eq!((runs(&["span"], 4_000), runs(&["span"], 14_900), runs(&["span"], 15_000)), (Some(6_000), Some(100), None));
+        assert_eq!((time(Running::Since(10_000), 72_300), time(Running::Until(20_000), 18_999)), ("1:02".into(), "0:02".into()));
+        assert_eq!((time(Running::Since(10_000), 0), time(Running::Until(20_000), 99_000)), ("0:00".into(), "0:00".into()));
+        assert_eq!(share(Level::Span { from: 10_000, until: 20_000 }, 15_000), Some(0.5));
+    }
+
+    #[test]
+    fn core_hears_about_visible_items_once() {
+        let mut s = Seen::default();
+        assert_eq!(s.now(vec![]), None);
+        assert_eq!(s.now(vec![at("b", "1"), at("a", "2"), at("b", "1")]), Some(vec![at("a", "2"), at("b", "1")]));
+        // The same on another screen, or in another order.
+        assert_eq!(s.now(vec![at("b", "1"), at("a", "2")]), None);
+        assert_eq!(s.now(vec![]), Some(vec![]));
+    }
+
+    #[test]
+    fn what_a_search_finds_leads_somewhere() {
+        let row = |i: usize| json!({ "id": i.to_string(), "title": "Shot", "action": { "command": "open" } });
+        let rows: Vec<Value> = [json!({ "id": "x", "title": "Nothing to do" }), json!(3)].into_iter().chain((0..20).map(row)).collect();
+        assert_eq!(found(&json!({ "results": rows })).len(), FOUND);
+        assert!(found(&json!({ "rows": [] })).is_empty() && found(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn outcomes_are_said_only_when_they_matter() {
+        assert_eq!((said(&Outcome::ok(json!(1))), said(&Outcome::Cancelled)), (None, None));
+        assert_eq!(said(&Outcome::failed("x", "The disk\nis full.")).unwrap(), "The disk is full.");
+        assert_eq!(said(&Outcome::denied("")).unwrap(), tr("That did not work"));
+        let unsure = said(&Outcome::uncertain("The reply was lost.")).unwrap();
+        assert!(unsure.contains("before you try again") && crate::i18n::known(&unsure));
+    }
+
+    #[test]
+    fn tries_grow_further_apart() {
+        let waits: Vec<u64> = (0..12).map(|n| again(n).as_secs()).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300]);
+        assert_eq!(again(u32::MAX).as_secs(), 300);
+    }
+
+    #[test]
+    fn a_destructive_command_is_known_as_one() {
+        let mut m = with("demo", json!({}));
+        let commands = json!([{ "name": "delete", "about": "Deletes.", "destructive": true }, { "name": "find", "about": "Finds.", "search": true }]);
+        m.hear(News::Commands("demo".into(), serde_json::from_value(commands).unwrap()));
+        let ask = |c: &str| Ask::new("demo", "x", &Action::new(c));
+        assert!(m.destroys(&ask("delete")) && !m.destroys(&ask("find")) && !m.destroys(&Ask { module: "other".into(), ..ask("delete") }));
+        assert_eq!(m.searches(), [("demo".to_string(), "find".to_string())]);
+    }
+
+    #[test]
+    fn parts_can_be_read_out() {
+        let parts: Vec<Part> = serde_json::from_value(json!([
+            { "part": "dot", "label": "Recording", "role": "active" }, { "part": "text", "text": "Recording" }, { "part": "time", "since": 0 },
+            { "part": "progress", "label": "Saving", "level": 0.4 }, { "part": "icon", "glyph": "camera" }
+        ]))
+        .unwrap();
+        assert_eq!(words(&parts, 5_000), "Recording, 0:05, Saving: 40%");
+    }
+}

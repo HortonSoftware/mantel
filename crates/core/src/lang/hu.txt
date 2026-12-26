@@ -527,3 +527,5 @@ km/h = km/h
 Auto = Auto
 Made from Smooth, by fursonek and contributors = A Smooth alapján készült, amelyet fursonek és közreműködői írtak
 Smooth has the taskbar and the keys. Quit it to use Mantel. = A tálcát és a billentyűket a Smooth használja. Lépj ki belőle a Mantel használatához.
+Modules = Modulok
+It may have worked. Look before you try again. = Lehet, hogy sikerült. Nézd meg, mielőtt újra próbálod.

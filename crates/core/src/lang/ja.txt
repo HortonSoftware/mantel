@@ -529,3 +529,5 @@ km/h = km/h
 Auto = 自動
 Made from Smooth, by fursonek and contributors = fursonekと貢献者によるSmoothから生まれました
 Smooth has the taskbar and the keys. Quit it to use Mantel. = タスクバーとキーはSmoothが使用中です。Mantelを使うにはSmoothを終了してください。
+Modules = モジュール
+It may have worked. Look before you try again. = うまくいった可能性があります。もう一度試す前に確認してください。

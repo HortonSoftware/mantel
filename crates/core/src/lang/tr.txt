@@ -529,3 +529,5 @@ km/h = km/h
 Auto = Otomatik
 Made from Smooth, by fursonek and contributors = fursonek ve katkıda bulunanların Smooth programından geliştirildi
 Smooth has the taskbar and the keys. Quit it to use Mantel. = Görev çubuğu ve tuşlar Smooth’ta. Mantel’i kullanmak için Smooth’u kapatın.
+Modules = Modüller
+It may have worked. Look before you try again. = İşe yaramış olabilir. Yeniden denemeden önce kontrol et.

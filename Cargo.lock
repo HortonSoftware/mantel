@@ -138,6 +138,7 @@ dependencies = [
 name = "smooth-core"
 version = "0.6.0"
 dependencies = [
+ "mantel-protocol",
  "serde",
  "serde_json",
  "smooth-shapes",
@@ -169,6 +170,7 @@ dependencies = [
 name = "smooth-shell"
 version = "0.6.0"
 dependencies = [
+ "mantel-protocol",
  "serde_json",
  "smooth-compose",
  "smooth-core",

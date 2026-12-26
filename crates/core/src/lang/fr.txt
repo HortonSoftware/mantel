@@ -527,3 +527,5 @@ km/h = km/h
 Auto = Auto
 Made from Smooth, by fursonek and contributors = Issu de Smooth, par fursonek et ses contributeurs
 Smooth has the taskbar and the keys. Quit it to use Mantel. = Smooth occupe la barre des tâches et les touches. Quittez-le pour utiliser Mantel.
+Modules = Modules
+It may have worked. Look before you try again. = Cela a peut-être fonctionné. Vérifie avant de réessayer.

@@ -12,6 +12,7 @@ name = "mantel"
 path = "src/main.rs"
 
 [dependencies]
+mantel-protocol.workspace = true
 smooth-core.workspace = true
 smooth-motion.workspace = true
 smooth-compose.workspace = true

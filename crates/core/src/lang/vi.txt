@@ -530,3 +530,5 @@ km/h = km/h
 Auto = Tự động
 Made from Smooth, by fursonek and contributors = Phát triển từ Smooth của fursonek và những người đóng góp
 Smooth has the taskbar and the keys. Quit it to use Mantel. = Smooth đang giữ thanh tác vụ và các phím. Hãy thoát Smooth để dùng Mantel.
+Modules = Mô-đun
+It may have worked. Look before you try again. = Có thể đã thành công. Hãy kiểm tra trước khi thử lại.

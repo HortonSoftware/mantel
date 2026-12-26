@@ -526,3 +526,5 @@ km/h = км/ч
 Auto = Авто
 Made from Smooth, by fursonek and contributors = Создано на основе Smooth, авторы — fursonek и участники
 Smooth has the taskbar and the keys. Quit it to use Mantel. = Панель задач и клавиши заняты Smooth. Закройте его, чтобы пользоваться Mantel
+Modules = Модули
+It may have worked. Look before you try again. = Возможно, получилось. Проверьте, прежде чем пробовать снова.

@@ -529,3 +529,5 @@ km/h = km/h
 Auto = 自动
 Made from Smooth, by fursonek and contributors = 源自 Smooth，由 fursonek 及贡献者开发
 Smooth has the taskbar and the keys. Quit it to use Mantel. = 任务栏和按键由 Smooth 占用。请先退出 Smooth 再使用 Mantel。
+Modules = 模块
+It may have worked. Look before you try again. = 可能已经成功。重试之前请先查看。

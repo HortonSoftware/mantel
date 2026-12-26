@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 smooth-shapes.workspace = true
+mantel-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
