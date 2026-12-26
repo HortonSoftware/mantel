@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
-use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
 use windows::Win32::System::WindowsProgramming::QueryProcessCycleTime;
 
 /// Much longer than anything here should take, so that a busy computer fails no test.
@@ -221,7 +221,12 @@ impl Process {
     fn of_counter(bar: &Bar) -> Process {
         let id = bar.ok("counter", "process", json!({})).as_u64().unwrap() as u32;
         // SAFETY: the handle is new and ours.
-        Process(unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, id).unwrap().0) })
+        Process(unsafe { OwnedHandle::from_raw_handle(OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, id).unwrap().0) })
+    }
+    /// As if it had crashed.
+    fn kill(&self) {
+        // SAFETY: the handle is open, and it is the module that this test has started.
+        unsafe { TerminateProcess(HANDLE(self.0.as_raw_handle()), 9) }.unwrap();
     }
     fn ends_within(&self, time: Duration) -> bool {
         // SAFETY: the handle is open.
@@ -600,4 +605,91 @@ fn core_remembers_what_is_off_and_whose_data_is_newer() {
     let Outcome::Failed { message, .. } = bar.core(names::MODULE_ON, "counter") else { panic!("it runs on newer data") };
     assert!(message.contains("version 3, and this one reads 1"), "{message}");
     bar.state("counter", ModuleState::Held);
+}
+
+/// What a fast one has said before its end is still in the pipe then, and is read slowly.
+#[test]
+fn core_forgets_a_flood_that_has_ended() {
+    let mut here = Here::new("after");
+    here.scratch.stumbler("flood");
+    let bar = here.begin();
+    bar.state("stumbler", ModuleState::On);
+    bar.conn.subscribe("stumbler/items");
+    // Until the pipe is full.
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(matches!(bar.core(names::MODULE_OFF, "stumbler"), Outcome::Ok { .. }));
+    let (first, now) = revision(&here.pipe, "stumbler/items");
+    assert_eq!(now, json!({}), "it is off and still shows something");
+    let got = bar.ask("stumbler", "work", json!({}));
+    assert!(matches!(got, Outcome::Unavailable { .. }), "{got:?}");
+    // And nothing old comes after that.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(revision(&here.pipe, "stumbler/items"), (first, json!({})));
+}
+
+#[test]
+fn core_refuses_settings_that_do_not_fit_together() {
+    let mut here = Here::new("fit");
+    counter_with_text(&here.scratch);
+    let bar = here.begin();
+    let topic = names::settings_topic("counter");
+    bar.conn.subscribe(&topic);
+    let set = |key: &str, value: Value| bar.ask(names::CORE, names::SETTINGS_SET, json!({ "module": "counter", "key": key, "value": value }));
+    let got = set("text", json!("x".repeat(1_046_000)));
+    assert!(matches!(&got, Outcome::Failed { code, .. } if code == code::BAD_INPUT), "{got:?}");
+    // The others still arrive, and nothing of it is on the disk.
+    assert_eq!(set("step", json!(7)), Outcome::ok(Value::Null));
+    bar.wait(&topic, "a step of 7", |v| v["step"] == 7 && v["text"] == "");
+    let file = std::fs::read_to_string(here.scratch.0.join("settings").join("counter.json")).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&file).unwrap(), json!({ "step": 7 }));
+}
+
+#[test]
+fn core_reads_the_manifest_again_after_a_crash() {
+    let mut here = Here::new("again");
+    let file = here.scratch.install("counter").join("module.json");
+    let bar = here.begin();
+    bar.state("counter", ModuleState::On);
+    let first = Process::of_counter(&bar);
+    // A newer one is put in its place while it runs.
+    let manifest = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, manifest.replace("\"version\": \"0.1.0\"", "\"version\": \"0.2.0\"").replace("\"data_version\": 1", "\"data_version\": 3")).unwrap();
+    bar.ok(names::CORE, names::MODULES_SCAN, json!({}));
+    assert_eq!(bar.state("counter", ModuleState::On).version, "0.1.0", "the old one still runs");
+    first.kill();
+    eventually("the counter again", || matches!(bar.ask("counter", "process", json!({})), Outcome::Ok { .. }));
+    assert_eq!(here.log().matches("counter: on").count(), 2);
+    assert_eq!(remembered(&here)["counter"]["data_version"], 3);
+    assert_eq!(bar.state("counter", ModuleState::On).version, "0.2.0");
+}
+
+fn remembered(here: &Here) -> Value {
+    serde_json::from_slice(&std::fs::read(here.scratch.0.join("core.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn core_says_when_it_cannot_remember() {
+    let mut here = Here::new("forgets");
+    here.scratch.install("counter");
+    // A folder where the new file should be: it cannot be written.
+    let block = here.scratch.0.join("core.json.new");
+    std::fs::create_dir(&block).unwrap();
+    let bar = here.begin();
+    bar.state("counter", ModuleState::Held);
+    // Still not without a word about its data.
+    assert!(matches!(bar.core(names::MODULE_ON, "counter"), Outcome::Failed { .. }));
+    std::fs::remove_dir(&block).unwrap();
+    assert!(matches!(bar.core(names::MODULE_ON, "counter"), Outcome::Ok { .. }));
+    assert_eq!(remembered(&here)["counter"]["data_version"], 1);
+
+    std::fs::create_dir(&block).unwrap();
+    let got = bar.core(names::MODULE_OFF, "counter");
+    assert!(matches!(&got, Outcome::Failed { code, .. } if code == "disk"), "{got:?}");
+    // It is off all the same, and asking once more writes it.
+    bar.state("counter", ModuleState::Off);
+    std::fs::remove_dir(&block).unwrap();
+    assert_eq!(bar.core(names::MODULE_OFF, "counter"), Outcome::ok(Value::Null));
+    here.end();
+    let bar = here.begin();
+    bar.state("counter", ModuleState::Off);
 }

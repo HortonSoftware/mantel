@@ -33,8 +33,9 @@ Files are written beside the old one and then put in its place. One that cannot 
 ## Modules
 
 - A module that is new in the folder is on. `modules.scan` looks for new ones; nothing watches the folder.
-- A failed one is tried again after 1 and 5 seconds. The third failure holds it, unless it ran for a minute in between. Core also holds one with a manifest that cannot be used, or with data from a newer version. `start` reads the manifest again and gives it another try.
+- A failed one is tried again after 1 and 5 seconds. The third failure holds it, unless it ran for a minute in between. Core also holds one with a manifest that cannot be used, or with data from a newer version. `start` gives it another try. The manifest is read again before every start.
 - 20 seconds from start to hello, 5 to end after a stop, 3 to end after its connection has. Then Core ends it.
+- If `start` or `stop` cannot be written to `core.json`, it is done all the same and answered `failed` with the code `disk`.
 - Core listens to a topic of a module only while somebody listens to it at Core.
 - A module that changes its topics more than 100 times a second is read more slowly, its answers included.
 

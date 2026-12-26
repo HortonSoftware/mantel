@@ -459,6 +459,8 @@ impl Supervisor {
         for id in self.modules.keys().cloned().collect::<Vec<_>>() {
             let Some(m) = self.modules.get_mut(&id) else { continue };
             if m.retry.is_some_and(|at| at <= now) {
+                // Other files may be there since it was started.
+                self.read(&id);
                 self.start(&id);
             } else if let Some(r) = m.run.as_mut().filter(|r| r.deadline.is_some_and(|d| d <= now)) {
                 r.deadline = None;
