@@ -38,6 +38,8 @@ struct State {
     connections: HashMap<u64, Connection>,
     /// What each bar shows.
     visible: HashMap<u64, Vec<ItemRef>>,
+    /// The connection that said how the bar looks.
+    look: Option<u64>,
     closing: bool,
 }
 
@@ -71,6 +73,7 @@ impl Shared {
     pub fn new(home: Home, tell: Sender<Ask>) -> io::Result<Shared> {
         let shared = Shared { log: Log::open(home.log())?, settings: Settings::new(home.settings()), home, hub: Hub::new(), tell, state: Mutex::default() };
         shared.publish(&lock(&shared.state));
+        let _ = shared.hub.set(names::LOOK, json!({}));
         Ok(shared)
     }
 
@@ -226,6 +229,17 @@ impl Shared {
                 live.visible = now;
             }
         }
+    }
+
+    fn look(&self, bar: &Connection, look: Value) -> Outcome {
+        if Look::read(&look).is_none() {
+            return Outcome::failed(code::BAD_INPUT, "This is not how a bar looks.");
+        }
+        let mut state = lock(&self.state);
+        state.look = Some(bar.id());
+        // As it came, so that a newer bar can say more to newer modules.
+        let _ = self.hub.set(names::LOOK, look);
+        Outcome::ok(Value::Null)
     }
 
     // --- calls ---
@@ -472,8 +486,13 @@ impl Handler for Side {
         }
     }
 
-    fn call(&self, _: &Connection, call: Call, reply: Reply) {
-        if call.to == names::CORE {
+    fn call(&self, conn: &Connection, call: Call, reply: Reply) {
+        if call.to == names::CORE && call.command == names::LOOK_SET {
+            reply.finish(match self.who {
+                Who::Bar => self.shared.look(conn, call.input),
+                _ => Outcome::denied("Only the bar says how it looks."),
+            });
+        } else if call.to == names::CORE {
             self.shared.own_call(call, reply);
         } else {
             self.shared.hand_on(self.name(), call, reply);
@@ -541,6 +560,10 @@ impl Handler for Side {
         state.connections.remove(&conn.id());
         if state.visible.remove(&conn.id()).is_some() {
             self.shared.show(&mut state);
+        }
+        // Nobody would say when it changes, so the settings of Windows are the better guess from now on.
+        if state.look.take_if(|id| *id == conn.id()).is_some() {
+            let _ = self.shared.hub.set(names::LOOK, json!({}));
         }
         // All of them: a listener that was found dead before is in no list any more.
         state.modules.values_mut().for_each(|m| self.shared.follow(m));
