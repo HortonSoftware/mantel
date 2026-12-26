@@ -168,6 +168,35 @@ mod tests {
     }
 
     #[test]
+    fn one_module_cannot_take_the_bar_from_the_others() {
+        use smooth_core::ext::{read, News};
+        let sh = shared();
+        let text = |i| serde_json::json!({ "part": "text", "text": format!("{i} is a text that is as wide as it may be here") });
+        let small = serde_json::json!({ "item": "island", "label": "Small", "parts": [{ "part": "dot", "label": "Fine", "role": "good" }] });
+        for w in [2560.0, 1920.0, 1366.0, 1080.0] {
+            for n in [1, 3, 5, 12] {
+                for kind in ["island", "activity"] {
+                    let (mut ctx, mut st) = screen(w, 1080.0);
+                    let before = islands(&st, &sh, &mut ctx, None);
+                    let item = serde_json::json!({ "item": kind, "label": "Much", "parts": (0..n).map(text).collect::<Vec<_>>() });
+                    st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+                    st.ext.hear(News::Items("demo".into(), read(&serde_json::json!({ "a": item, "b": small }))));
+                    let row = islands(&st, &sh, &mut ctx, None);
+                    for (i, r) in &row {
+                        assert!(r.x >= 0.0 && r.right() <= w, "{i:?} {r:?} on {w} with {n} in the {kind}");
+                    }
+                    let of = |k| row.iter().find(|i| i.0 == k).map(|i| i.1);
+                    assert!([Island::Status, Island::Pill, Island::Apps].iter().all(|k| of(*k).is_some()));
+                    assert!(of(Island::Modules).is_none_or(|r| r.w <= w * 0.3), "{n} on {w}");
+                    if w >= 1920.0 {
+                        assert!(of(Island::Modules).is_some() && before.iter().all(|i| of(i.0).is_some()), "all of the bar's own stay, with {n} in the {kind} on {w}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn neighbours_make_room_for_an_open_panel() {
         let sh = shared();
         for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0), (1366.0, 768.0), (1080.0, 1920.0)] {

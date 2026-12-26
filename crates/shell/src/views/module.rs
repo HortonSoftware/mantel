@@ -23,6 +23,13 @@ const IN_PILL: f32 = 230.0;
 const IN_ROW: f32 = 110.0;
 /// The part of the screen that all islands of modules together may take.
 const SHARE: f32 = 0.3;
+/// One island, whatever it holds, so that it leaves some of that to other modules.
+const ONE_ISLAND: f32 = 280.0;
+/// The whole pill, and the part of a narrow screen it may take. Status, Start and the apps have to stay in reach.
+const WHOLE_PILL: f32 = 420.0;
+const PILL_SHARE: f32 = 0.4;
+/// Text that has to give way does not get narrower than this. Before that, something is left out.
+const LEAST: f32 = 48.0;
 
 /// Names only ever get added: modules rely on them. The kit knows the same ones.
 const GLYPHS: &[(&str, char)] = &[
@@ -168,107 +175,131 @@ struct Line<'a> {
     module: &'a str,
     /// Of what the parts belong to, for buttons in rows that all have the same name.
     of: &'a str,
+    /// For one text.
     room: f32,
+    /// For all parts together.
+    most: f32,
     now: u64,
     big: bool,
 }
 
+/// The parts there is room for, and how wide a text among them may be. Text gets narrower first; then what is only to
+/// be read is left out, from the end, and last what can be clicked.
+fn fit<'p>(sh: &Shared, st: &State, parts: &'p [Part], l: &Line) -> (Vec<&'p Part>, f32) {
+    let alone = |p: &Part| {
+        let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, y: 0.0, h: 0.0 };
+        one(&mut f, st, p, l, l.room);
+        f.x
+    };
+    let mut all: Vec<_> = parts.iter().filter(|p| !matches!(p, Part::Row(_) | Part::Note { .. } | Part::Unknown)).map(|p| (p, alone(p))).collect();
+    let wide = |all: &[(&Part, f32)], room: f32| all.iter().map(|(p, w)| GAP + if matches!(p, Part::Text { .. }) { w.min(room) } else { *w }).sum::<f32>() - GAP;
+    while wide(&all, LEAST) > l.most && !all.is_empty() {
+        let read = all.iter().rposition(|(p, _)| !matches!(p, Part::Button { .. } | Part::Switch { .. } | Part::Choice { .. }));
+        all.remove(read.unwrap_or(all.len() - 1));
+    }
+    let mut room = l.room;
+    while wide(&all, room) > l.most && room > LEAST {
+        room = (room - 4.0).max(LEAST);
+    }
+    (all.into_iter().map(|x| x.0).collect(), room)
+}
 fn inline<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, parts: &[Part], l: &Line) {
-    let c = f.c;
-    let mut first = true;
-    let name = |label: &str| if l.of.is_empty() { label.to_string() } else { format!("{label}: {}", l.of) };
-    for p in parts {
-        if matches!(p, Part::Row(_) | Part::Note { .. } | Part::Unknown) {
-            continue;
-        }
-        if !std::mem::take(&mut first) {
+    let (parts, room) = fit(f.sh, st, parts, l);
+    for (i, p) in parts.into_iter().enumerate() {
+        if i > 0 {
             f.gap(GAP);
         }
-        match p {
-            Part::Text { text, role } => {
-                let (size, weight, dim) = face(*role, l.big);
-                let like = if *role == TextRole::Number { widest(text) } else { text.clone() };
-                let w = (f.sh.measure(text, size, weight, None).0.max(f.sh.measure(&like, size, weight, None).0).ceil() + 1.0).min(l.room);
-                f.add(w, |ui, r| ui.text(text, r, size, weight, if dim { c.dim } else { c.text }));
-            }
-            Part::Time { running, role } => {
-                let (size, weight, dim) = face(*role, l.big);
-                let t = time(*running, l.now);
-                f.sized(&t, &widest(&t), size, weight, if dim { c.dim } else { c.text });
-            }
-            Part::Icon { mark: m, .. } => {
-                let picture = matches!(m, Mark::Picture(_));
-                f.add(if picture { 24.0 } else { 17.0 }, |ui, r| mark(ui, m, if picture { r.center(24.0, 24.0) } else { r }, 15.0, c.text));
-            }
-            Part::Ring { level, .. } => {
-                let v = share(*level, l.now);
-                // Without a level it stays still: something that turns would keep the whole screen awake.
-                f.add(22.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 9.0, 2.8, v.unwrap_or(0.25), if v.is_some() { c.accent } else { c.dim }, c.track));
-            }
-            Part::Progress { level, .. } => {
-                let v = share(*level, l.now);
-                f.add(64.0, |ui, r| gauge(ui, rect(r.x, r.cy() - 2.5, r.w, 5.0), v));
-            }
-            Part::Chart { points, top, .. } => {
-                let h = heights(points, *top);
-                f.add(52.0, |ui, r| ui.p.chart(rect(r.x, r.cy() - 9.0, r.w, 18.0), &h, 1.6, c.accent, true));
-            }
-            Part::Dot { role, .. } => f.add(9.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 4.0, tone(&c, *role))),
-            Part::Button { label, icon, role, press: does } => {
-                let act = press(st, l.module, &name(label), does);
-                let bare = icon.is_some() && !l.big;
-                let text = f.sh.measure(label, 12.5, 600, None).0.ceil().min(l.room);
-                let w = if bare { 30.0 } else { text + 22.0 };
-                f.add(w, |ui, r| {
-                    let r = r.center(w, if bare { 30.0 } else { 26.0 });
-                    let (bg, fg) = match role {
-                        ButtonRole::Primary => (c.accent, c.on_accent),
-                        ButtonRole::Danger => (c.track, c.bad),
-                        ButtonRole::Normal => (c.track, c.text),
-                    };
-                    match icon.as_ref().filter(|_| bare) {
-                        Some(m) => {
-                            if *role == ButtonRole::Primary {
-                                ui.p.fill(r, r.h / 2.0, bg);
-                            }
-                            mark(ui, m, r.center(16.0, 16.0), 14.0, if *role == ButtonRole::Normal { c.dim } else { fg })
-                        }
-                        None => {
-                            ui.p.fill(r, r.h / 2.0, bg);
-                            ui.center(label, r, 12.5, 600, fg);
-                        }
-                    }
-                    let s = ui.spot(r, &name(label), r.h / 2.0, act);
-                    s.tip = bare.then(|| label.clone());
-                });
-            }
-            Part::Switch { label, on, action } => {
-                let act = Act::Ask(Ask::with(l.module, &name(label), action, (!on).into()));
-                f.add(42.0, |ui, r| {
-                    ui.toggle(r.center(42.0, 26.0), 0.0, 13.0, *on, &name(label), act);
-                    if let Some(s) = ui.out.spots.last_mut() {
-                        s.tip = Some(label.clone());
-                    }
-                });
-            }
-            // There is no room for all of them, so a click goes on to the next.
-            Part::Choice { label, options, chosen, action } => {
-                let at = options.iter().position(|o| o.id == *chosen);
-                let next = &options[at.map_or(0, |i| (i + 1) % options.len())];
-                let act = Act::Ask(Ask::with(l.module, &name(label), action, next.id.clone().into()));
-                let shown = at.map_or("–", |i| options[i].label.as_str());
-                let w = f.sh.measure(shown, 12.5, 600, None).0.ceil().min(l.room) + 22.0;
-                f.add(w, |ui, r| {
-                    let r = r.center(w, 26.0);
-                    ui.p.fill(r, 13.0, c.track);
-                    ui.center(shown, r, 12.5, 600, c.text);
-                    let s = ui.spot(r, &name(label), 13.0, act);
-                    s.detail = shown.into();
-                    s.tip = Some(label.clone());
-                });
-            }
-            Part::Row(_) | Part::Note { .. } | Part::Unknown => {}
+        one(f, st, p, l, room);
+    }
+}
+/// `room`: for a text.
+fn one<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, p: &Part, l: &Line, room: f32) {
+    let c = f.c;
+    let name = |label: &str| if l.of.is_empty() { label.to_string() } else { format!("{label}: {}", l.of) };
+    match p {
+        Part::Text { text, role } => {
+            let (size, weight, dim) = face(*role, l.big);
+            let like = if *role == TextRole::Number { widest(text) } else { text.clone() };
+            let w = (f.sh.measure(text, size, weight, None).0.max(f.sh.measure(&like, size, weight, None).0).ceil() + 1.0).min(room);
+            f.add(w, |ui, r| ui.text(text, r, size, weight, if dim { c.dim } else { c.text }));
         }
+        Part::Time { running, role } => {
+            let (size, weight, dim) = face(*role, l.big);
+            let t = time(*running, l.now);
+            f.sized(&t, &widest(&t), size, weight, if dim { c.dim } else { c.text });
+        }
+        Part::Icon { mark: m, .. } => {
+            let picture = matches!(m, Mark::Picture(_));
+            f.add(if picture { 24.0 } else { 17.0 }, |ui, r| mark(ui, m, if picture { r.center(24.0, 24.0) } else { r }, 15.0, c.text));
+        }
+        Part::Ring { level, .. } => {
+            let v = share(*level, l.now);
+            // Without a level it stays still: something that turns would keep the whole screen awake.
+            f.add(22.0, |ui, r| ui.p.ring(r.cx(), r.cy(), 9.0, 2.8, v.unwrap_or(0.25), if v.is_some() { c.accent } else { c.dim }, c.track));
+        }
+        Part::Progress { level, .. } => {
+            let v = share(*level, l.now);
+            f.add(64.0, |ui, r| gauge(ui, rect(r.x, r.cy() - 2.5, r.w, 5.0), v));
+        }
+        Part::Chart { points, top, .. } => {
+            let h = heights(points, *top);
+            f.add(52.0, |ui, r| ui.p.chart(rect(r.x, r.cy() - 9.0, r.w, 18.0), &h, 1.6, c.accent, true));
+        }
+        Part::Dot { role, .. } => f.add(9.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 4.0, tone(&c, *role))),
+        Part::Button { label, icon, role, press: does } => {
+            let act = press(st, l.module, &name(label), does);
+            let bare = icon.is_some() && !l.big;
+            let text = f.sh.measure(label, 12.5, 600, None).0.ceil().min(l.room);
+            let w = if bare { 30.0 } else { text + 22.0 };
+            f.add(w, |ui, r| {
+                let r = r.center(w, if bare { 30.0 } else { 26.0 });
+                let (bg, fg) = match role {
+                    ButtonRole::Primary => (c.accent, c.on_accent),
+                    ButtonRole::Danger => (c.track, c.bad),
+                    ButtonRole::Normal => (c.track, c.text),
+                };
+                match icon.as_ref().filter(|_| bare) {
+                    Some(m) => {
+                        if *role == ButtonRole::Primary {
+                            ui.p.fill(r, r.h / 2.0, bg);
+                        }
+                        mark(ui, m, r.center(16.0, 16.0), 14.0, if *role == ButtonRole::Normal { c.dim } else { fg })
+                    }
+                    None => {
+                        ui.p.fill(r, r.h / 2.0, bg);
+                        ui.center(label, r, 12.5, 600, fg);
+                    }
+                }
+                let s = ui.spot(r, &name(label), r.h / 2.0, act);
+                s.tip = bare.then(|| label.clone());
+            });
+        }
+        Part::Switch { label, on, action } => {
+            let act = Act::Ask(Ask::with(l.module, &name(label), action, (!on).into()));
+            f.add(42.0, |ui, r| {
+                ui.toggle(r.center(42.0, 26.0), 0.0, 13.0, *on, &name(label), act);
+                if let Some(s) = ui.out.spots.last_mut() {
+                    s.tip = Some(label.clone());
+                }
+            });
+        }
+        // There is no room for all of them, so a click goes on to the next.
+        Part::Choice { label, options, chosen, action } => {
+            let at = options.iter().position(|o| o.id == *chosen);
+            let next = &options[at.map_or(0, |i| (i + 1) % options.len())];
+            let act = Act::Ask(Ask::with(l.module, &name(label), action, next.id.clone().into()));
+            let shown = at.map_or("–", |i| options[i].label.as_str());
+            let w = f.sh.measure(shown, 12.5, 600, None).0.ceil().min(l.room) + 22.0;
+            f.add(w, |ui, r| {
+                let r = r.center(w, 26.0);
+                ui.p.fill(r, 13.0, c.track);
+                ui.center(shown, r, 12.5, 600, c.text);
+                let s = ui.spot(r, &name(label), 13.0, act);
+                s.detail = shown.into();
+                s.tip = Some(label.clone());
+            });
+        }
+        Part::Row(_) | Part::Note { .. } | Part::Unknown => {}
     }
 }
 fn gauge(ui: &Ui, r: Rect, v: Option<f32>) {
@@ -290,12 +321,14 @@ fn width(sh: &Shared, st: &State, parts: &[Part], l: &Line) -> f32 {
 pub fn islands<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, ctx: Ctx) {
     let now = now();
     for (at, i) in st.ext.islands() {
-        let l = Line { module: &at.module, of: "", room: IN_ISLAND, now, big: false };
+        // Without the space around the islands and inside this one.
+        let l = Line { module: &at.module, of: "", room: IN_ISLAND, most: ONE_ISLAND.min(ctx.w * SHARE - 12.0) - 18.0, now, big: false };
         let w = width(f.sh, st, &i.parts, &l) + 18.0;
         if f.x == 0.0 {
             f.gap(6.0);
-        } else if f.x + w > ctx.w * SHARE {
-            break;
+        } else if f.x + w + 6.0 > ctx.w * SHARE {
+            // One further on may be smaller.
+            continue;
         }
         let r = rect(f.x, 4.0, w, f.h - 8.0);
         if let Some(ui) = &mut f.ui {
@@ -318,11 +351,12 @@ pub fn islands<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, ctx: Ctx) {
 }
 
 /// The pill while a module has something going on.
-pub fn pill<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State) {
+pub fn pill<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, ctx: Ctx) {
     let Some((at, a)) = st.ext.activity() else { return };
-    f.gap(18.0);
-    inline(f, st, &a.parts, &Line { module: &at.module, of: "", room: IN_PILL, now: now(), big: false });
-    f.gap(20.0);
+    let (before, after) = (18.0, 20.0);
+    f.gap(before);
+    inline(f, st, &a.parts, &Line { module: &at.module, of: "", room: IN_PILL, most: WHOLE_PILL.min(ctx.w * PILL_SHARE) - before - after, now: now(), big: false });
+    f.gap(after);
     if let Some(ui) = &mut f.ui {
         ui.out.items.push(at);
     }
@@ -412,7 +446,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
                 }
                 let r = self.take(28.0);
                 self.say(r, &words(&parts[..n], self.now));
-                let l = Line { module: self.module, of: "", room: self.w - 40.0, now: self.now, big: true };
+                let l = Line { module: self.module, of: "", room: self.w, most: self.w, now: self.now, big: true };
                 let (st, sh) = (self.st, self.sh);
                 self.draw(|ui| inline(&mut Flow { ui: Some(ui), sh, c, x: r.x, y: r.y, h: r.h }, st, &parts[..n], &l));
                 n
@@ -506,11 +540,25 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
 
     fn row(&mut self, row: &Row) {
         let c = self.st.pal;
-        let r = self.take(if row.detail.is_some() { 52.0 } else { 42.0 });
-        let l = Line { module: self.module, of: &row.title, room: IN_ROW, now: self.now, big: false };
+        let high = if row.detail.is_some() { 52.0 } else { 42.0 };
+        let l = Line { module: self.module, of: &row.title, room: IN_ROW, most: f32::INFINITY, now: self.now, big: false };
         let (st, sh, now) = (self.st, self.sh, self.now);
-        // What stands at the end may not push the title out.
-        let end = width(sh, st, &row.parts, &l).min(self.w * 0.6);
+        let mut end = width(sh, st, &row.parts, &l);
+        // What stands at the end may not push the title out. More than that goes below the title, on as many lines as it needs.
+        let left = if row.icon.is_some() { 48.0 } else { 8.0 };
+        let l = Line { most: self.w - left - 8.0, ..l };
+        let mut below: Vec<&[Part]> = vec![];
+        if end > self.w * 0.6 {
+            end = 0.0;
+            let mut from = 0;
+            for i in 1..=row.parts.len() {
+                if i == row.parts.len() || width(sh, st, &row.parts[from..=i], &Line { most: f32::INFINITY, ..l }) > l.most {
+                    below.push(&row.parts[from..i]);
+                    from = i;
+                }
+            }
+        }
+        let r = self.take(high + below.len() as f32 * LINE);
         self.draw(|ui| {
             let hit = r.inset(0.0, 1.0);
             let act = row.action.as_ref().map_or(Act::None, |a| Act::Ask(Ask::new(l.module, &row.title, a)));
@@ -519,7 +567,10 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
                 (s.role, s.glow) = (Role::Text, None);
             }
             s.detail = [row.detail.clone().unwrap_or_default(), words(&row.parts, now)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
-            let mut a = hit.inset(8.0, 0.0);
+            for (i, parts) in below.iter().enumerate() {
+                inline(&mut Flow { ui: Some(ui), sh, c, x: r.x + left, y: r.y + high - 4.0 + i as f32 * LINE, h: LINE }, st, parts, &l);
+            }
+            let mut a = rect(r.x, r.y, r.w, high).inset(8.0, 1.0);
             if let Some(m) = &row.icon {
                 mark(ui, m, a.cut_left(30.0).center(30.0, 30.0), 16.0, c.text);
                 a.cut_left(10.0);
@@ -579,6 +630,8 @@ fn draw_all(ui: &mut Ui, module: &str, parts: &[Part], r: Rect) {
 }
 
 const HEAD: f32 = 34.0;
+/// Of what a row has below its title.
+const LINE: f32 = 34.0;
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     let h = match w {
@@ -618,7 +671,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             }
             s.detail = words(&p.parts, now());
             let sh = ui.p.shared();
-            let l = Line { module: &at.module, of: "", room: IN_PILL, now: now(), big: true };
+            let l = Line { module: &at.module, of: "", room: IN_PILL, most: r.w, now: now(), big: true };
             inline(&mut Flow { ui: Some(ui), sh, c, x: r.x, y: r.y, h: r.h }, st, &p.parts, &l);
             (at, &p.more)
         }
@@ -730,6 +783,65 @@ mod tests {
         let mut st = st;
         st.tab = crate::state::Tab::Module(at("demo", "tab"));
         assert_eq!(out(&gfx, &st, &What::Home).items, [at("demo", "tab")]);
+    }
+
+    fn texts(n: usize) -> Vec<serde_json::Value> {
+        (0..n).map(|i| json!({ "part": "text", "text": format!("{i} is a text that is as wide as it may be in here") })).collect()
+    }
+    fn buttons(labels: &[&str]) -> Vec<serde_json::Value> {
+        labels.iter().map(|l| json!({ "part": "button", "label": l, "action": { "command": "x" } })).collect()
+    }
+
+    #[test]
+    fn text_gives_way_before_a_button_does() {
+        let sh = Gfx::fonts().unwrap();
+        for n in [0, 1, 3, 11] {
+            let parts = [texts(n), buttons(&["Stop"])].concat();
+            let st = state(json!({ "a": { "item": "activity", "label": "A", "parts": parts } }));
+            let (_, a) = st.ext.activity().unwrap();
+            let l = Line { module: "demo", of: "", room: IN_PILL, most: 382.0, now: 0, big: false };
+            let (kept, room) = fit(&sh, &st, &a.parts, &l);
+            assert!(matches!(kept.last(), Some(Part::Button { .. })), "{n}");
+            assert!(width(&sh, &st, &a.parts, &l) <= l.most);
+            assert_eq!(room == IN_PILL, n < 2, "as wide as before if there is room");
+            assert_eq!(kept.len() == n + 1, n < 11);
+        }
+    }
+
+    #[test]
+    fn everything_at_the_end_of_a_row_stays_in_the_panel() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let four = ["Open folder", "Share", "Rename", "Delete"];
+        let twelve = ["A longer label"; 12];
+        for (labels, icon) in [(&four[..], None), (&four[..], Some(json!({ "glyph": "file" }))), (&four[3..], None), (&twelve[..], None)] {
+            let row = |id: &str| json!({ "part": "row", "id": id, "title": "Harbour", "detail": "4:00 PM", "icon": icon, "parts": buttons(labels) });
+            let st = state(json!({ "panel": { "item": "panel", "title": "Panel", "parts": [row("1"), row("2")] } }));
+            let w = W - PAD * 2.0;
+            let p = &st.ext.panel(&at("demo", "panel")).unwrap().parts;
+            let h = height(&st, &gfx.shared, "demo", p, w);
+            let mut spots = vec![];
+            gfx.offscreen(w as u32, h as u32, 1.0, |p| {
+                let mut ui = Ui::new(p, &st, Ctx { apps: 4, monitor: 0, w: 1000.0, h: 900.0 });
+                body(&mut ui, &What::Module(at("demo", "panel")));
+                spots = ui.out.spots;
+            })
+            .unwrap();
+            assert_eq!(spots.len(), 2 * (1 + labels.len()));
+            for s in &spots {
+                assert!(s.r.x >= 0.0 && s.r.right() <= w && s.r.bottom() <= h, "{} {:?}", s.label, s.r);
+            }
+            // None of them lies on another, or on the next row.
+            let (first, second) = spots.split_at(1 + labels.len());
+            for (i, a) in first[1..].iter().enumerate() {
+                assert!(a.r.bottom() <= second[0].r.y);
+                assert!(first[i + 2..].iter().all(|b| a.r.right() <= b.r.x || a.r.bottom() <= b.r.y), "{:?}", a.r);
+            }
+            assert_eq!(first[0].r.h > 52.0, labels.len() > 1, "one button needs no line of its own");
+        }
     }
 
     #[test]

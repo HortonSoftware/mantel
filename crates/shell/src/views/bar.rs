@@ -267,7 +267,7 @@ fn island<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
     match i {
-        Island::Pill => return pill(f, st),
+        Island::Pill => return pill(f, st, ctx),
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::Modules => return super::module::islands(f, st, ctx),
@@ -556,10 +556,10 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-fn pill<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State) {
+fn pill<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, ctx: Ctx) {
     let c = f.c;
     match st.pill() {
-        Pill::Module(_) => super::module::pill(f, st),
+        Pill::Module(_) => super::module::pill(f, st, ctx),
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));

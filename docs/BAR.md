@@ -267,7 +267,9 @@ Core, whether it is missing, slow or dies: then only what modules show is missin
 and then sleeps until that event is set, which costs nothing. The event belongs to whoever has it open, so one that Core left behind when it died is found out by a
 try that fails, and reset. Only a Core that is there but refuses or breaks off is tried again and again, after 1, 2, 4… seconds and at most every five minutes.
 
-**Where things go.** The islands of all modules share one piece of glass at the end of the row, up to 30 % of the screen; what does not fit is left out. The most
+**Where things go.** The islands of all modules share one piece of glass at the end of the row, up to 30 % of the screen and 280 units for each; what does not fit is left out. The pill
+gets 420 units, or 40 % of a narrow screen. In a line that is too long, text gets narrower first, then what is only to be read goes, and buttons last. What does not fit
+at the end of a row stands below its title. The most
 urgent activity is in the pill: `high` before a timer, `normal` before music, `low` after everything but silence. A `high` one brings the pill out
 of hiding, once and for as long as a notification. Pointing at the pill grows it if there is `more`. Three tabs, eight menu lines, and five results of each search have room.
 
