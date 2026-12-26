@@ -27,14 +27,49 @@ pub fn detach(pid: u32) {
 }
 
 /// Not while Smooth runs: then it is Smooth that keeps the taskbar hidden. Our next start gives it back.
-fn restore() {
+/// Everything that puts the taskbar back goes through here.
+pub fn restore() {
     if !crate::win::smooth() {
         taskbar::restore();
+    }
+}
+/// The same without waiting for Explorer longer than that.
+pub fn give_back(time: Duration) {
+    if !crate::win::smooth() {
+        taskbar::give_back(time);
+    }
+}
+
+fn free() -> HSTRING {
+    HSTRING::from(format!("{}-free", name()))
+}
+/// This program is about to be replaced or removed, and a guard that waits for Smooth would keep its file in use.
+pub fn release() {
+    unsafe {
+        if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, &free()) {
+            let _ = SetEvent(e);
+            let _ = CloseHandle(e);
+        }
+    }
+}
+/// Wait until Smooth has ended. `false`: do not wait any longer, because of `free` or because Windows does not let us.
+fn outlast(smooth: u32, free: HANDLE) -> bool {
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, smooth) else {
+            // Gone already, or running as administrator.
+            return taskbar::smooth() != Some(smooth);
+        };
+        let first = WaitForMultipleObjects(&[p, free], false, INFINITE);
+        let _ = CloseHandle(p);
+        first == WAIT_OBJECT_0
     }
 }
 
 /// The guard itself.
 pub fn watch(pid: u32) {
+    // Kept until this process ends. One left over from an update that has just happened may still be set.
+    let free = unsafe { CreateEventW(None, true, false, &free()) }.unwrap_or_default();
+    let _ = unsafe { ResetEvent(free) };
     let code = unsafe {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return restore();
@@ -57,7 +92,7 @@ pub fn watch(pid: u32) {
     taskbar::settle();
     // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
     let (code, lived) = code;
-    if (code == PANIC || code >= 0xC000_0000) && lived > 60 {
+    if (code == PANIC || code >= 0xC000_0000) && lived > 60 && !crate::win::smooth() {
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).spawn();
         }
@@ -65,10 +100,17 @@ pub fn watch(pid: u32) {
     }
     // Explorer itself may be down, or just starting. Wait until there is a taskbar to give back,
     // unless another copy has taken over.
-    for _ in 0..600 {
-        if !taskbar::hidden() || running() || crate::win::smooth() {
-            break;
+    let mut tries = 0;
+    while tries < 600 && taskbar::hidden() && !running() {
+        if let Some(smooth) = taskbar::smooth() {
+            // It puts back what it found, and that may be what we had made of the taskbar. Ours comes after that.
+            if !outlast(smooth, free) {
+                return;
+            }
+            std::thread::sleep(second * 3);
+            continue;
         }
+        tries += 1;
         std::thread::sleep(second);
         restore();
         if !taskbar::hidden() {
@@ -105,5 +147,42 @@ pub fn ended(pid: u32, time: Duration) -> bool {
         let gone = WaitForSingleObject(p, time.as_millis() as u32) == WAIT_OBJECT_0;
         let _ = CloseHandle(p);
         gone
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+
+    #[test]
+    fn the_guard_waits_for_smooth_but_not_when_it_is_in_the_way() {
+        // Waits for a line that never comes.
+        let mut other = Command::new("cmd.exe").args(["/C", "set /p x="]).stdin(Stdio::piped()).stdout(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().unwrap();
+        let free = unsafe { CreateEventW(None, true, false, None) }.unwrap();
+        unsafe { SetEvent(free) }.unwrap();
+        assert!(!outlast(other.id(), free), "this program is being removed");
+        unsafe { ResetEvent(free) }.unwrap();
+        let (pid, same) = (other.id(), free.0 as isize);
+        let waits = std::thread::spawn(move || outlast(pid, HANDLE(same as _)));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waits.is_finished());
+        other.kill().unwrap();
+        assert!(waits.join().unwrap());
+        let _ = other.wait();
+        let _ = unsafe { CloseHandle(free) };
+    }
+
+    /// Reads the sources: whoever else puts the taskbar back may forget to look for Smooth.
+    #[test]
+    fn only_the_guard_puts_the_taskbar_back() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut n = 0;
+        for f in std::fs::read_dir(src).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file() && !p.ends_with("guard.rs")) {
+            let text = std::fs::read_to_string(&f).unwrap();
+            assert!(!["taskbar::restore", "taskbar::give_back"].iter().any(|t| text.contains(t)), "{}", f.display());
+            n += 1;
+        }
+        assert!(n > 10);
     }
 }

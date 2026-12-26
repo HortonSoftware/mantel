@@ -263,7 +263,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Ending);
                 return LRESULT(1);
             }
-            WM_ENDSESSION if w.0 != 0 => smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2)),
+            WM_ENDSESSION if w.0 != 0 => crate::guard::give_back(std::time::Duration::from_secs(2)),
             WM_GETOBJECT => {
                 if let Some(r) = crate::uia::answer(h, w, l) {
                     return r;
@@ -482,9 +482,9 @@ pub fn cancel_ime(h: isize) {
     }
 }
 
-/// Whether Smooth runs here, from any folder. Only looks for its window and says nothing to it.
+/// Whether Smooth runs here.
 pub fn smooth() -> bool {
-    unsafe { FindWindowW(w!("SmoothShellHost"), None).is_ok() }
+    smooth_platform::taskbar::smooth().is_some()
 }
 /// The one line about it.
 pub fn smooth_has_it() -> &'static str {

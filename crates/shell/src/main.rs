@@ -23,7 +23,7 @@ mod views;
 mod win;
 
 use smooth_core::beside::{self, Stand};
-use smooth_platform::{taskbar, util};
+use smooth_platform::util;
 use std::time::{Duration, Instant};
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
@@ -68,7 +68,7 @@ fn main() {
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         // What is hidden while Smooth runs, Smooth has hidden.
         "--restore" if win::smooth() => println!("{}", win::smooth_has_it()),
-        "--restore" => taskbar::restore(),
+        "--restore" => guard::restore(),
         "--quit" => {
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {
@@ -107,7 +107,7 @@ fn run(trial: bool) {
     let how = app::Run { trial, hands_off: var("MANTEL_TEST").is_some(), screens };
     if !trial {
         // A copy that did not end properly may have left the taskbar hidden.
-        taskbar::give_back(PATIENCE);
+        guard::give_back(PATIENCE);
         guard::start();
     }
     let before = std::panic::take_hook();
@@ -116,10 +116,10 @@ fn run(trial: bool) {
         let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
         before(p);
     }));
-    // A trial copy has hidden nothing, and beside Smooth it is not ours to show.
+    // A trial copy has hidden nothing.
     let give_back = || {
-        if beside::stand(win::smooth(), trial) == Stand::Take {
-            taskbar::give_back(PATIENCE);
+        if !trial {
+            guard::give_back(PATIENCE);
         }
     };
     match std::panic::catch_unwind(|| app::start(how)) {

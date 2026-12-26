@@ -252,6 +252,11 @@ line and touches nothing; `core/beside.rs` decides it. If Smooth is started late
 the keys and the notification area, says the same line, and takes them back once Smooth has gone. The guard and `--restore` leave the taskbar alone
 for as long.
 
+Mantel has set the taskbar to hide itself by then, and Smooth writes down what it finds, to put that back in the end. So our tray host, which every
+question about the taskbar goes through, tells Smooth how it was before, and stays three seconds longer for that. Should Smooth hear the wrong thing after all,
+`taskbar.txt` is still there: when Smooth ends, Mantel or its guard puts the taskbar right. The guard waits for that as long as it takes, unless Mantel
+is replaced or removed. Whatever puts the taskbar back goes through `shell/guard.rs`, which looks for Smooth first.
+
 ## Modules
 
 Other programs can show something in the bar. They say it to Core, and Core tells the bar, as [PROTOCOL.md](PROTOCOL.md) describes. The bar works without

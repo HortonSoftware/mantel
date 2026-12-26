@@ -129,6 +129,17 @@ static RETURNED: AtomicBool = AtomicBool::new(false);
 pub fn hidden() -> bool {
     note().exists()
 }
+/// How the taskbar was before we hid it.
+pub fn before() -> Option<u32> {
+    std::fs::read_to_string(note()).ok()?.trim().parse().ok()
+}
+
+/// The process of Smooth, from any folder. Only looks for its window and says nothing to it.
+pub fn smooth() -> Option<u32> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(FindWindowW(w!("SmoothShellHost"), None).ok()?, Some(&mut pid)) };
+    Some(pid)
+}
 pub fn hide() {
     ask(|| {
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);

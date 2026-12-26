@@ -1,6 +1,7 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
 use crate::ext::{self, Told};
+use crate::guard;
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
@@ -47,6 +48,8 @@ pub enum Tick {
     /// Is anything covering a screen?
     Look,
     Cover,
+    /// Leave the notification area to Smooth.
+    Yield,
     Tip,
     /// The pointer left a preview.
     Unhover,
@@ -639,6 +642,14 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
+            Tick::Yield => {
+                if self.smooth && !self.run.trial {
+                    tray::stop();
+                    self.st.tray.clear();
+                    self.dirty |= topic::ALL;
+                }
+            }
+            Tick::Cover if self.only_looks() => {}
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
@@ -1332,7 +1343,7 @@ impl App {
                 // Nothing to show, so nobody should have to do without the real one.
                 keys::stop();
                 tray::stop();
-                taskbar::give_back(Duration::ZERO);
+                guard::give_back(Duration::ZERO);
             }
         }
         self.wallpaper();
@@ -1362,9 +1373,9 @@ impl App {
             return;
         }
         if smooth {
-            // The taskbar stays hidden: that is what Smooth wants of it as well.
-            tray::stop();
-            self.st.tray.clear();
+            // The taskbar stays hidden: that is what Smooth wants of it as well. Our tray host stays until Smooth has asked it how
+            // the taskbar was before. Asking Explorer, it would hear what we have made of it and put that back in the end.
+            self.after(Tick::Yield, 3000);
             self.say(win::smooth_has_it(), "");
         }
         self.take_over();
@@ -1402,7 +1413,7 @@ impl App {
             tray::start(self.link.post(Msg::Tray));
         } else if on {
             tray::stop();
-            taskbar::give_back(Duration::ZERO);
+            guard::give_back(Duration::ZERO);
             self.st.tray.clear();
         }
         self.reserve();
@@ -2215,8 +2226,8 @@ impl App {
         keys::stop();
         tray::stop();
         self.screens.clear();
-        if !self.only_looks() {
-            taskbar::give_back(Duration::from_secs(2));
+        if !self.run.trial {
+            guard::give_back(Duration::from_secs(2));
         }
     }
 
