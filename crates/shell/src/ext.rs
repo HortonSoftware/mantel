@@ -4,12 +4,13 @@
 //! Without Core the thread sleeps in `connect_when_up`, on a named event that Core sets as soon as it listens. Nothing asks
 //! again and again whether it is there.
 use mantel_protocol::item::Items;
+use mantel_protocol::look::Look;
 use mantel_protocol::message::ItemRef;
-use mantel_protocol::names::{topic, ModuleInput, SearchInput, CORE, ITEMS, MODULES, MODULE_MANIFEST};
+use mantel_protocol::names::{topic, ModuleInput, SearchInput, CORE, ITEMS, LOOK_SET, MODULES, MODULE_MANIFEST};
 use mantel_protocol::pipe::{connect_when_up, PipeName, Stopper, HELLO_TIME};
 use mantel_protocol::{json, names, Call, Connection, Ended, Handler, Hello, Manifest, Outcome, Role, Update, Value};
 use smooth_core::ext::{self, item::Row, Ask, News};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,8 @@ pub enum Told {
     News(News),
     /// How a command ended.
     Ended(Ask, Outcome),
+    /// The same for dismissing a notice, and the time it had.
+    Dismissed(ItemRef, u64, Outcome),
     /// What a module found for these words.
     Found(String, String, Vec<Row>),
 }
@@ -34,6 +37,9 @@ struct Inbox {
     modules: Option<Arc<Value>>,
     items: BTreeMap<String, Arc<Value>>,
     ended: bool,
+    /// Modules whose items the bar wants to hear once more, even if nothing is different.
+    again: BTreeSet<String>,
+    look: Option<Look>,
     visible: Vec<ItemRef>,
     searching: Vec<u64>,
     stopped: bool,
@@ -64,18 +70,40 @@ impl Client {
 
     /// Have a command done. Its end is told later, always.
     pub fn ask(&self, a: Ask, confirmed: bool) {
+        self.call(&a.clone(), confirmed, move |o| Told::Ended(a.clone(), o));
+    }
+    /// Ask a module to take a notice away.
+    pub fn dismiss(&self, at: ItemRef, time: u64, a: &Ask) {
+        self.call(a, false, move |o| Told::Dismissed(at.clone(), time, o));
+    }
+    fn call(&self, a: &Ask, confirmed: bool, end: impl Fn(Outcome) -> Told + Send + 'static) {
         let conn = self.inner.lock().conn.clone();
         let Some(conn) = conn else {
-            return (self.inner.tell)(Told::Ended(a, Outcome::unavailable("")));
+            return (self.inner.tell)(end(Outcome::unavailable("")));
         };
         let mut call = Call::new(&a.module, &a.command, a.input.clone());
         call.confirmed = confirmed;
         let tell = self.inner.tell.clone();
         conn.call_then(call, move |u| {
             if let Update::Done(o) = u {
-                tell(Told::Ended(a.clone(), o));
+                tell(end(o));
             }
         });
+    }
+    /// Have the items of this module told once more, as they are now.
+    pub fn look_again(&self, module: &str) {
+        self.inner.lock().again.insert(module.into());
+        self.inner.moved.notify_all();
+    }
+
+    /// The bar looks like this now. Core hears it if it is different, and whenever a new Core comes.
+    pub fn look(&self, look: Look) {
+        let mut i = self.inner.lock();
+        if i.look.replace(look) != Some(look) {
+            if let Some(c) = &i.conn {
+                say_look(c, look);
+            }
+        }
     }
 
     /// Ask these commands (module and name) for `query`, and forget what was asked before.
@@ -131,6 +159,11 @@ impl Drop for Client {
     }
 }
 
+/// Called with the inbox locked, or an old look could overtake a new one. What becomes of it changes nothing for the bar.
+fn say_look(conn: &Connection, look: Look) {
+    conn.call_then(Call::new(CORE, LOOK_SET, json!(look)), |_| {});
+}
+
 /// Runs on the thread that reads the pipe, so it only puts things down.
 struct Ear(Arc<Inner>);
 impl Ear {
@@ -176,6 +209,7 @@ impl Inner {
                 let mut i = self.lock();
                 (i.modules, i.ended) = (None, false);
                 i.items.clear();
+                i.again.clear();
             }
             let began = Instant::now();
             // One that refuses us or says nothing is asked again too: it may be replaced by one that does not.
@@ -198,6 +232,9 @@ impl Inner {
                 return;
             }
             i.conn = Some(conn.clone());
+            if let Some(look) = i.look {
+                say_look(conn, look);
+            }
             i.visible.clone()
         };
         if !visible.is_empty() {
@@ -206,11 +243,13 @@ impl Inner {
         conn.subscribe(MODULES);
         let mut on: BTreeMap<String, (String, String)> = BTreeMap::new();
         let mut shown: BTreeMap<String, Items> = BTreeMap::new();
+        // Asked for once more, and not here yet.
+        let mut awaited: BTreeSet<String> = BTreeSet::new();
         loop {
-            let (modules, items, over) = {
+            let (modules, items, again, over) = {
                 let i = self.lock();
-                let mut i = self.moved.wait_while(i, |i| i.modules.is_none() && i.items.is_empty() && !i.ended && !i.stopped).unwrap_or_else(|e| e.into_inner());
-                (i.modules.take(), std::mem::take(&mut i.items), i.ended || i.stopped)
+                let mut i = self.moved.wait_while(i, |i| i.modules.is_none() && i.items.is_empty() && i.again.is_empty() && !i.ended && !i.stopped).unwrap_or_else(|e| e.into_inner());
+                (i.modules.take(), std::mem::take(&mut i.items), std::mem::take(&mut i.again), i.ended || i.stopped)
             };
             if over {
                 break;
@@ -236,16 +275,22 @@ impl Inner {
             }
             for (id, data) in items.into_iter().filter(|(id, _)| on.contains_key(id)) {
                 let new = ext::read(&data);
-                if shown.get(&id) != Some(&new) {
+                if awaited.remove(&id) || shown.get(&id) != Some(&new) {
                     shown.insert(id.clone(), new.clone());
                     (self.tell)(Told::News(News::Items(id, new)));
                 }
+            }
+            // Subscribing again is answered with a snapshot.
+            for id in again.into_iter().filter(|id| on.contains_key(id)) {
+                conn.subscribe(&topic(&id, ITEMS));
+                awaited.insert(id);
             }
             // Whatever comes meanwhile is looked at together.
             std::thread::sleep(ext::PACE);
         }
         let mut i = self.lock();
         i.conn = None;
+        i.again.clear();
         i.searching.clear();
         drop(i);
         (self.tell)(Told::News(News::Gone));
@@ -277,7 +322,7 @@ mod tests {
     struct Core {
         hub: Hub,
         seen: Mutex<Sender<Vec<ItemRef>>>,
-        calls: Mutex<Vec<(String, bool)>>,
+        looks: Mutex<Sender<Value>>,
         conn: Mutex<Option<Connection>>,
     }
     impl Handler for Core {
@@ -293,12 +338,15 @@ mod tests {
             let _ = self.seen.lock().unwrap().send(items);
         }
         fn call(&self, _: &Connection, call: Call, reply: Reply) {
-            self.calls.lock().unwrap().push((format!("{}/{}", call.to, call.command), call.confirmed));
+            if call.command == LOOK_SET {
+                let _ = self.looks.lock().unwrap().send(call.input.clone());
+            }
             reply.finish(match call.command.as_str() {
                 MODULE_MANIFEST => Outcome::ok(json!({
                     "id": "demo", "name": "Demo", "version": "1.0.0", "protocol": { "major": 1, "minor": 0 }, "program": "demo.exe", "data_version": 1,
                     "commands": [{ "name": "find", "about": "Finds.", "search": true }, { "name": "delete", "about": "Deletes.", "destructive": true }]
                 })),
+                LOOK_SET => Outcome::ok(Value::Null),
                 "find" => Outcome::ok(json!({ "results": [{ "id": "1", "title": call.input["query"], "action": { "command": "open" } }] })),
                 "delete" if call.confirmed => Outcome::ok(Value::Null),
                 _ => Outcome::denied("No."),
@@ -306,12 +354,16 @@ mod tests {
         }
     }
     fn core(name: &PipeName) -> (Arc<Core>, Server, Receiver<Vec<ItemRef>>) {
-        let (tx, rx) = channel();
-        let c = Arc::new(Core { hub: Hub::new(), seen: Mutex::new(tx), calls: Default::default(), conn: Default::default() });
+        let (c, server, seen, _) = core_with_looks(name);
+        (c, server, seen)
+    }
+    fn core_with_looks(name: &PipeName) -> (Arc<Core>, Server, Receiver<Vec<ItemRef>>, Receiver<Value>) {
+        let ((tx, rx), (looks, told)) = (channel(), channel());
+        let c = Arc::new(Core { hub: Hub::new(), seen: Mutex::new(tx), looks: Mutex::new(looks), conn: Default::default() });
         c.hub.set(MODULES, json!({})).unwrap();
         let give = c.clone();
         let server = Server::start(Listener::bind(name).unwrap(), Hello::new("test", "1", Role::Core), Arc::new(move |_, _| Ok(give.clone()))).unwrap();
-        (c, server, rx)
+        (c, server, rx, told)
     }
     fn client(name: &PipeName) -> (Client, Receiver<Told>) {
         let (tx, rx) = channel();
@@ -396,5 +448,55 @@ mod tests {
         c.hub.set(MODULES, demo("on")).unwrap();
         assert!(matches!(told.recv_timeout(SOON).unwrap(), Told::News(News::On(m)) if m.len() == 1));
         drop(bar);
+    }
+    #[test]
+    fn a_notice_that_could_not_be_dismissed_is_told_again() {
+        let name = PipeName::for_test("bar-dismiss");
+        let (c, _server, _seen) = core(&name);
+        let notice = json!({ "n": { "item": "notice", "source": "Mail", "title": "Harbour plan", "time": 5, "dismiss": { "command": "hide" } } });
+        c.hub.set("demo/items", notice.clone()).unwrap();
+        c.hub.set(MODULES, demo("on")).unwrap();
+        let (bar, told) = client(&name);
+        let items_of = |told: &Receiver<Told>| loop {
+            if let Told::News(News::Items(_, i)) = told.recv_timeout(SOON).unwrap() {
+                return i;
+            }
+        };
+        assert_eq!(items_of(&told), ext::read(&notice));
+        while told.recv_timeout(Duration::from_millis(300)).is_ok() {}
+
+        // This Core says no to everything it does not know.
+        let ask = |command: &str| Ask { module: "demo".into(), label: "Harbour plan".into(), command: command.into(), input: Value::Null };
+        bar.dismiss(ext::at("demo", "n"), 5, &ask("hide"));
+        assert!(matches!(told.recv_timeout(SOON).unwrap(), Told::Dismissed(at, 5, Outcome::Denied { .. }) if at == ext::at("demo", "n")));
+        // Nothing is different, and it is told all the same, but only once.
+        bar.look_again("demo");
+        assert_eq!(items_of(&told), ext::read(&notice));
+        assert!(told.recv_timeout(Duration::from_millis(400)).is_err());
+        bar.look_again("a module that is not there");
+        assert!(told.recv_timeout(Duration::from_millis(400)).is_err());
+    }
+
+    #[test]
+    fn core_hears_how_the_bar_looks_when_that_changes_and_when_it_comes() {
+        use mantel_protocol::look::{Accent, Theme};
+        let name = PipeName::for_test("bar-look");
+        let (bar, told) = client(&name);
+        let light = Look { theme: Theme::Light, accent: Accent([1, 2, 3]), reduced_motion: false, transparency: true };
+        let dark = Look { theme: Theme::Dark, ..light };
+        // Said before there is anybody to hear it.
+        bar.look(light);
+        let (c, server, _seen, looks) = core_with_looks(&name);
+        assert_eq!(looks.recv_timeout(SOON).unwrap(), json!(light));
+        bar.look(light);
+        bar.look(dark);
+        assert_eq!(looks.recv_timeout(SOON).unwrap(), json!(dark), "the same again is not said");
+
+        drop(server);
+        c.conn.lock().unwrap().take().unwrap().close();
+        assert_eq!(told.recv_timeout(SOON).unwrap(), Told::News(News::Gone));
+        let (_c, _server, _seen, looks) = core_with_looks(&name);
+        assert_eq!(looks.recv_timeout(SOON).unwrap(), json!(dark));
+        assert!(looks.recv_timeout(Duration::from_millis(300)).is_err());
     }
 }

@@ -70,6 +70,52 @@ fn mark(ui: &Ui, m: &Mark, r: Rect, size: f32, col: Color) {
     }
 }
 
+/// The picture of a notice, as large as the icon of an app. Without one, the first letter of who it is from.
+pub fn sender(ui: &Ui, n: &Notice, r: Rect) {
+    match &n.icon {
+        Some(m) => {
+            if matches!(m, Mark::Glyph(_)) {
+                ui.p.fill(r, r.h * 0.26, ui.c.track);
+            }
+            mark(ui, m, r, r.h * 0.5, ui.c.text);
+        }
+        None => letter(ui.p, &ui.c, &n.source, r),
+    }
+}
+/// The buttons of a notice, from the left. `ui`: without one they are only measured. Returns their width, at most `most`.
+pub fn notice_buttons(ui: Option<&mut Ui>, sh: &Shared, at: &ItemRef, n: &Notice, r: Rect, most: f32) -> f32 {
+    let count = n.buttons.len() as f32;
+    let one = |b: &NoticeButton| (sh.measure(&b.label, 12.5, 600, None).0.ceil() + 24.0 + if b.icon.is_some() { 20.0 } else { 0.0 }).min((most - (count - 1.0) * 6.0) / count);
+    let total = n.buttons.iter().map(|b| one(b) + 6.0).sum::<f32>() - 6.0;
+    let Some(ui) = ui else { return total.max(0.0) };
+    let c = ui.c;
+    let mut x = r.x;
+    for b in &n.buttons {
+        let r = rect(x, r.y, one(b), r.h);
+        x += r.w + 6.0;
+        let (bg, fg) = match b.role {
+            ButtonRole::Primary => (c.accent, c.on_accent),
+            ButtonRole::Danger => (c.track, c.bad),
+            ButtonRole::Normal => (c.track, c.text),
+        };
+        ui.p.fill(r, r.h / 2.0, bg);
+        let mut inner = r.inset(12.0, 0.0);
+        if let Some(m) = &b.icon {
+            mark(ui, m, inner.cut_left(14.0).center(14.0, 14.0), 13.0, fg);
+            inner.cut_left(6.0);
+        }
+        // A little more than was measured, or the last letter could become three dots.
+        ui.text(&b.label, rect(inner.x, inner.y, inner.w + 2.0, inner.h), 12.5, 600, fg);
+        let name = format!("{}: {}", b.label, n.title);
+        ui.spot(r, &name, r.h / 2.0, Act::Notice(at.clone(), Some(Ask::new(&at.module, &b.label, &b.action))));
+    }
+    total.max(0.0)
+}
+/// What a click on it asks for, if it leads anywhere.
+pub fn notice_ask(at: &ItemRef, n: &Notice) -> Option<Ask> {
+    n.action.as_ref().map(|a| Ask::new(&at.module, &n.title, a))
+}
+
 /// What a click on an item does.
 fn leads(st: &State, module: &str, label: &str, open: &Option<String>, action: &Option<Action>) -> Act {
     let panel = open.as_ref().map(|p| smooth_core::ext::at(module, p)).filter(|r| st.ext.panel(r).is_some());
@@ -765,6 +811,55 @@ mod tests {
                 assert!(first[i + 2..].iter().all(|b| a.r.right() <= b.r.x || a.r.bottom() <= b.r.y), "{:?}", a.r);
             }
             assert_eq!(first[0].r.h > 52.0, labels.len() > 1, "one button needs no line of its own");
+        }
+    }
+
+    #[test]
+    fn a_notice_keeps_its_buttons_to_itself_in_the_list_and_in_the_pill() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let button = |label: &str| json!({ "label": label, "icon": { "glyph": "check" }, "action": { "command": "do" } });
+        let notice = |time: u64, buttons: serde_json::Value| json!({ "item": "notice", "source": "Mail", "title": "Harbour plan", "text": "x", "time": time, "buttons": buttons, "action": { "command": "open" }, "dismiss": { "command": "hide" } });
+        let long = "A label that is much longer than there is room for";
+        let mut still = notice(1000, json!([]));
+        still.as_object_mut().unwrap().remove("action");
+        let mut st = state(json!({ "a": notice(3000, json!([button(long), button(long), button(long)])), "b": notice(2000, json!([button("Reply")])), "c": still }));
+        st.gather();
+        st.tab = crate::state::Tab::Notes;
+        let (list, h) = out(&gfx, &st, &What::Home).body.unwrap();
+        let mut spots = vec![];
+        gfx.offscreen(list.w as u32, h as u32, 1.0, |p| {
+            let mut ui = Ui::new(p, &st, Ctx { apps: 4, monitor: 0, w: 1000.0, h: 900.0 });
+            crate::views::body(&mut ui, &What::Home);
+            spots = ui.out.spots;
+        })
+        .unwrap();
+        // Three rows, each with a cross and its own buttons, and one to clear them all.
+        let ids: Vec<_> = spots.iter().filter_map(|s| if let Act::Notice(at, Some(a)) = &s.act { Some(format!("{}:{}", at.item, a.command)) } else { None }).collect();
+        assert_eq!(ids, ["a:open", "a:do", "a:do", "a:do", "b:open", "b:do"]);
+        assert_eq!(spots.iter().filter(|s| matches!(s.act, Act::NoticeDismiss(_))).count(), 3);
+        assert!(matches!(spots.last().unwrap().act, Act::NotesClear) && spots.last().unwrap().r.bottom() <= h);
+        assert!(spots.iter().any(|s| matches!(s.act, Act::None) && s.role == Role::Text), "one that leads nowhere is only to be read");
+        let rows: Vec<Rect> = spots.iter().filter(|s| s.r.w > list.w - 1.0).map(|s| s.r).collect();
+        assert_eq!(rows.len(), 3);
+        for s in &spots {
+            assert!(matches!(s.act, Act::NotesClear) || rows.iter().any(|r| s.r.x >= r.x && s.r.right() <= r.right() && s.r.y >= r.y && s.r.bottom() <= r.bottom()), "{} {:?}", s.label, s.r);
+        }
+
+        // The same buttons in the pill, which gets taller for them and not wider than for its words.
+        let pill = What::Island(smooth_core::config::Island::Pill);
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1000.0, h: 900.0 };
+        for (id, buttons) in [("a", 3), ("b", 1), ("c", 0)] {
+            let note = as_note(st.notice(&at("demo", id)).unwrap());
+            st.toast = Some(Toast { note, until: std::time::Instant::now() + std::time::Duration::from_secs(60), to: To::Notice(at("demo", id)) });
+            let (w, h) = crate::views::size(&st, &gfx.shared, ctx, &pill);
+            assert!((h > 62.0) == (buttons > 0) && w < 450.0, "{id}: {w} {h}");
+            let o = out(&gfx, &st, &pill);
+            assert_eq!(o.spots.len(), 2 + buttons, "{id}");
+            assert!(o.spots.iter().all(|s| s.r.x >= 0.0 && s.r.right() <= w && s.r.bottom() <= h));
         }
     }
 

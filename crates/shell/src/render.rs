@@ -96,6 +96,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Notes;
             What::Home
         }
+        "notices" | "notices-more" => {
+            notices(st);
+            st.tab = Tab::Notes;
+            if name == "notices-more" {
+                // What the list has further down.
+                st.history.drain(..5);
+            }
+            What::Home
+        }
+        "pill-notice" | "pill-notice-plain" => {
+            notices(st);
+            (st.track, st.code) = (None, None);
+            let at = smooth_core::ext::at("mail", if name == "pill-notice" { "m1" } else { "m2" });
+            let note = as_note(st.notice(&at)?);
+            st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Notice(at) });
+            What::Island(Island::Pill)
+        }
         "start" => What::Start,
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
@@ -358,6 +375,37 @@ fn modules(st: &mut State) {
     st.ext.hear(News::Items("sync".into(), read(&sync)));
     // They stand before what the day has made up.
     (st.code, st.toast, st.timer) = (None, None, None);
+}
+
+/// Made-up notices of two modules among those of Windows. One of them Windows has as well.
+fn notices(st: &mut State) {
+    use smooth_core::ext::{read, News};
+    let now = views::module::now();
+    let hide = serde_json::json!({ "command": "hide" });
+    let button = |label: &str, icon: &str, role: &str| serde_json::json!({ "label": label, "icon": { "glyph": icon }, "role": role, "action": { "command": "do" } });
+    let mail = serde_json::json!({
+        "m1": {
+            "item": "notice", "source": "Mail", "title": "Harbour plan", "text": "The boat leaves from the second pier.\nBring the blue folder and both sets of keys.",
+            "icon": { "glyph": "mail" }, "time": now - 20_000, "show": "card", "dismiss": hide, "action": { "command": "open" },
+            "buttons": [button("Mark read", "mail-open", "normal"), button("Reply", "reply", "normal")]
+        },
+        "m2": { "item": "notice", "source": "Mail", "title": "Tide table for the week", "icon": { "glyph": "mail" }, "time": now - 400_000, "dismiss": hide, "action": { "command": "open" } },
+        "m3": { "item": "notice", "source": "Mail", "title": "Olek Kowal", "text": "Are we still on for tomorrow? I can bring the prints.", "icon": { "glyph": "mail" }, "time": now - 240_000, "dismiss": hide }
+    });
+    let phone = serde_json::json!({
+        "p1": { "item": "notice", "source": "Messages", "title": "Ola", "text": "I am at the north entrance", "time": now - 120_000, "group": "ola", "dismiss": hide },
+        "p2": {
+            "item": "notice", "source": "A messenger with a long name", "title": "A title that is far too long to fit beside the time and the name of the app",
+            "text": "Words that go on and on, so that they need more than the two lines there are for them in a row of the list, whatever else is in it.",
+            "icon": { "picture": "C:\\Windows\\Web\\Screen\\img100.jpg" }, "time": now - 7_300_000, "dismiss": hide,
+            "buttons": [button("Open the conversation on this computer", "open", "primary"), button("Mark read", "check", "normal"), button("Delete for good", "trash", "danger")]
+        },
+        "p3": { "item": "notice", "source": "Messages", "title": "Ola", "text": "Where are you?", "time": now - 60_000, "group": "ola", "dismiss": hide }
+    });
+    st.ext.hear(News::On([("mail", "Mail"), ("phone", "Phone")].map(|(i, n)| (i.to_string(), n.to_string())).into()));
+    st.ext.hear(News::Items("mail".into(), read(&mail)));
+    st.ext.hear(News::Items("phone".into(), read(&phone)));
+    st.gather();
 }
 
 /// The parts of views, each in a file of its own and without the glass, for putting them together elsewhere.
@@ -696,6 +744,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
         note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
     ];
+    st.gather();
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
     for (t, k) in [
         (500, StashKind::Text("https://www.rust-lang.org/learn".into())),

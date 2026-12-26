@@ -142,8 +142,20 @@ mod tests {
     fn the_bar_deletes_only_what_is_its_own() {
         let dir = std::env::temp_dir().join(format!("mantel-erase-{}", std::process::id()));
         let theirs = ["core.json", "log/core.log", "settings/capture.json", "data/capture/config.toml", "modules/capture/module.json"];
-        let ours =
-            ["config.toml", "config.broken.toml", "todos.json", "events.bad", "stash.json", "screen.tmp", "taskbar.txt", "claude-line.txt", "crash.txt", "cards.json", "stash/a1/Picture.png", "calendars/a.ics"];
+        let ours = [
+            "config.toml",
+            "config.broken.toml",
+            "todos.json",
+            "events.bad",
+            "stash.json",
+            "screen.tmp",
+            "taskbar.txt",
+            "claude-line.txt",
+            "crash.txt",
+            "cards.json",
+            "stash/a1/Picture.png",
+            "calendars/a.ics",
+        ];
         let write = |f: &&str| {
             std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
             std::fs::write(dir.join(f), "x").unwrap();

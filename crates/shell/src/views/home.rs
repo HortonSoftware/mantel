@@ -5,6 +5,7 @@ use crate::ui::*;
 use smooth_compose::Align;
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::i18n::{capital, long_date, tr, weekday_short};
+use smooth_core::notices::Entry;
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
@@ -118,7 +119,7 @@ pub fn draw(ui: &mut Ui) {
             }
         } else {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(&on) + extra));
+            ui.out.body = Some((list, tall(st, &on) + extra));
         }
     }
     if h.calendar {
@@ -257,7 +258,20 @@ fn rows(st: &State, t: &Tab) -> usize {
         Tab::Module(_) => 0,
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.todos.len(),
-        Tab::Notes => st.notes.len(),
+        Tab::Notes => st.history.len(),
+    }
+}
+/// A notification, and one with buttons below it.
+const NOTE: f32 = 62.0;
+fn entry_height(st: &State, e: &Entry) -> f32 {
+    let buttons = matches!(e, Entry::Module { at, .. } if st.notice(at).is_some_and(|n| !n.buttons.is_empty()));
+    NOTE + if buttons { 36.0 } else { 0.0 }
+}
+/// All rows of a tab.
+fn tall(st: &State, t: &Tab) -> f32 {
+    match t {
+        Tab::Notes => st.history.iter().map(|e| entry_height(st, e)).sum(),
+        t => rows(st, t) as f32 * row_height(t),
     }
 }
 fn row_height(t: &Tab) -> f32 {
@@ -265,7 +279,7 @@ fn row_height(t: &Tab) -> f32 {
         Tab::Module(_) => 0.0,
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
-        Tab::Notes => 62.0,
+        Tab::Notes => NOTE,
     }
 }
 pub fn ago(st: &State, utc: i64) -> String {
@@ -334,18 +348,57 @@ pub fn body(ui: &mut Ui) {
             }
         }
         Tab::Notes => {
-            for n in &st.notes {
-                let mut r = a.cut_top(h);
-                let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
+            for e in &st.history {
+                let mut r = a.cut_top(entry_height(st, e));
+                let hit = rect(r.x, r.y + 1.0, r.w, r.h - 2.0);
+                let below = r.y + NOTE + 1.0;
+                r.h = NOTE;
+                // One or the other: a notification of Windows, or a notice of a module.
+                let (mut note, mut notice) = (None, None);
+                let (app, title, body, when, act, away) = match e {
+                    Entry::Windows(id) => {
+                        let Some(n) = st.notes.iter().find(|n| n.id == *id) else { continue };
+                        note = Some(n);
+                        (&n.app, &n.title, n.body.as_str(), ago(st, n.at), Act::NoteOpen(n.id), Act::NoteDismiss(n.id))
+                    }
+                    Entry::Module { at, twin } => {
+                        let Some(n) = st.notice(at) else { continue };
+                        notice = Some((at, n));
+                        let (text, ask) = (n.text.as_deref().unwrap_or(""), super::module::notice_ask(at, n));
+                        let act = if ask.is_some() || twin.is_some() { Act::Notice(at.clone(), ask) } else { Act::None };
+                        (&n.source, &n.title, text, ago(st, (n.time / 1000) as i64), act, Act::NoticeDismiss(at.clone()))
+                    }
+                };
+                let still = matches!(act, Act::None);
+                let s = ui.spot(hit, &format!("{app}: {title}. {body}"), 12.0, act);
+                if still {
+                    (s.role, s.glow) = (Role::Text, None);
+                }
                 r.cut_left(8.0);
-                ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
+                let icon = r.cut_left(34.0).center(32.0, 32.0);
                 r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
-                let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
+                ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), away);
+                let mut w = 56.0;
+                ui.right(&when, rect(r.right() - w - 4.0, r.y + 8.0, w, 16.0), 11.5, 400, c.faint);
+                // The icon of a module does not say which app it speaks for. Without other words the second line does.
+                if notice.is_some() && !body.is_empty() {
+                    let end = r.right() - 4.0 - ui.p.measure(&when, 11.5, 400).ceil() - 2.0;
+                    let from = (ui.p.measure(app, 11.5, 400).ceil() + 2.0).min(120.0);
+                    ui.right("·", rect(end - 12.0, r.y + 8.0, 8.0, 16.0), 11.5, 400, c.faint);
+                    ui.right(app, rect(end - 10.0 - from, r.y + 8.0, from, 16.0), 11.5, 400, c.faint);
+                    w = w.max(r.right() - 4.0 - (end - 10.0 - from));
+                }
+                ui.text(title, rect(r.x, r.y + 6.0, r.w - w - 8.0, 20.0), 13.0, 600, c.text);
+                let body = if body.is_empty() { app.clone() } else { body.replace('\n', " ") };
                 ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+                if let Some(n) = note {
+                    ui.sender(n, icon);
+                }
+                if let Some((at, n)) = notice {
+                    super::module::sender(ui, n, icon);
+                    let sh = ui.p.shared();
+                    super::module::notice_buttons(Some(ui), sh, at, n, rect(r.x, below, r.w, 26.0), r.w);
+                }
             }
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
         }
