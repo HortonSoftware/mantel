@@ -1,7 +1,7 @@
 """Keeps StephenSHorton/smooth on top of fursonek/smooth. See fork/README.md.
 
 Runs from %LOCALAPPDATA%\\Programs\\SmoothFork, started by Smooth itself. It merges the main branch of the
-original into the fork, saves the settings of this PC there, builds, tests, and only then pushes.
+original into the fork, builds, tests, and only then pushes.
 """
 
 import contextlib
@@ -21,29 +21,14 @@ from pathlib import Path
 
 LOCAL = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
 ROOT = LOCAL / "Programs/SmoothFork"
-CONFIG = LOCAL / "Smooth/config.toml"
 FORK = "https://github.com/StephenSHorton/smooth.git"
 UPSTREAM = "https://github.com/fursonek/smooth.git"
 PAGE = "https://github.com/StephenSHorton/smooth"
-SETTINGS = "fork/settings.toml"
 # A build that failed is tried again after this long: it may have been the network or a full disk.
 REST = 24 * 3600
 # Changes to these alone need no new program.
-NO_BUILD = [SETTINGS, "fork/README.md", "fork/update.py", "fork/test_update.py"]
+NO_BUILD = ["fork/README.md", "fork/update.py", "fork/test_update.py"]
 NO_BUILD += ["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "docs", "film", ".github"]
-
-# The fork is public. Switches and numbers may go there, but of the texts and lists only these:
-# names, towns, calendar addresses, accounts and lists of apps stay on this PC.
-SECTIONS = ["general", "look", "bar", "home", "weather", "search", "alerts", "games", "feeds", "ai"]
-TEXTS = {
-    "general": ["language", "size", "clock"],
-    "look": ["theme", "glass", "accent", "font", "style", "speed"],
-    "bar": ["edge", "order", "apps_on", "hide", "disk"],
-    "weather": ["units"],
-    "search": ["engine"],
-    "alerts": ["agents"],
-    "ai": ["number", "count", "detail"],
-}
 
 
 class Renewed(Exception):
@@ -89,27 +74,6 @@ def write(path, text):
     tmp = path.with_name(path.name + ".new")
     tmp.write_text(text, encoding="utf8", newline="\n")
     tmp.replace(path)
-
-
-def public_settings(text):
-    """The settings that may be seen by everybody, as TOML."""
-    config = tomllib.loads(text)
-    out = ["# Written by fork/update.py from the PC. A new installation starts with these."]
-    for section in SECTIONS:
-        lines = []
-        for key, value in config.get(section, {}).items():
-            if key == "welcomed":
-                # Another PC has not seen the welcome, which offers to start with Windows.
-                continue
-            named = key in TEXTS.get(section, [])
-            plain = isinstance(value, (bool, int, float))
-            words = isinstance(value, str) or isinstance(value, list) and all(isinstance(v, str) for v in value)
-            if re.fullmatch(r"\w+", key) and (plain or named and words):
-                # JSON writes these types the way TOML does.
-                lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
-        if lines:
-            out += ["", f"[{section}]", *lines]
-    return "\n".join(out) + "\n"
 
 
 def clean(repo):
@@ -165,24 +129,6 @@ def merge(repo):
             raise
         return "Smooth and your fork changed the same lines in " + ", ".join(Path(f).name for f in files[:4])
     return None
-
-
-def save_settings(repo, config):
-    if not config.is_file():
-        return
-    try:
-        text = public_settings(config.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as error:
-        print("Settings not saved:", error)
-        return
-    path = repo / SETTINGS
-    if path.exists() and path.read_text(encoding="utf8") == text:
-        return
-    path.parent.mkdir(exist_ok=True)
-    write(path, text)
-    git(repo, "add", SETTINGS)
-    if not holds(repo, "diff", "--cached", "--quiet"):
-        git(repo, "commit", "-q", "-m", "Save the settings of the PC")
 
 
 def sources(repo):
@@ -265,7 +211,7 @@ def news(repo, built, head):
     # Without what a conflict has kept out.
     taken = git(repo, "merge-base", head, "upstream/main")
     theirs = git(repo, *log, f"{built}..{taken}").splitlines()
-    ours = git(repo, *log, f"{built}..{head}", "^upstream/main", "--", ".", f":(exclude){SETTINGS}").splitlines()
+    ours = git(repo, *log, f"{built}..{head}", "^upstream/main").splitlines()
     notes = ["# From your fork", *ours[:20]] if ours else []
     return notes + (["# From Smooth", *theirs[:35]] if theirs else [])
 
@@ -277,7 +223,7 @@ def load(root):
         return {}
 
 
-def update(root=ROOT, fork=FORK, upstream=UPSTREAM, config=CONFIG, builder=build, *, again=False):
+def update(root=ROOT, fork=FORK, upstream=UPSTREAM, builder=build, *, again=False):
     """One look. Returns what is kept in status.json."""
     status = load(root)
     ready = status.get("ready")
@@ -298,7 +244,6 @@ def update(root=ROOT, fork=FORK, upstream=UPSTREAM, config=CONFIG, builder=build
             if original:
                 trouble = merge(repo)
                 merged = git(repo, "rev-parse", "HEAD") != base
-            save_settings(repo, config)
             head, key = git(repo, "rev-parse", "HEAD"), sources(repo)
             print("Fork", base[:12], "result", head[:12], "with the original" if merged else "", trouble or "", flush=True)
             if key == (ready or {}).get("sources"):

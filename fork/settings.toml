@@ -1,4 +1,4 @@
-# Written by fork/update.py from the PC. A new installation starts with these.
+# What a new installation of this fork starts with. Changed by hand only.
 
 [general]
 language = "auto"
@@ -15,11 +15,11 @@ updates = true
 [look]
 theme = "auto"
 glass = "live"
-tint = 0.62
+tint = 0.3
 accent = ""
 font = ""
 style = "springy"
-speed = "normal"
+speed = "snappy"
 marquee = true
 album_colour = true
 
@@ -47,7 +47,7 @@ calendar = true
 focus_minutes = 25
 
 [weather]
-units = "celsius"
+units = "fahrenheit"
 
 [search]
 engine = "google"
@@ -73,7 +73,7 @@ clipboard = true
 t3 = true
 claude = true
 codex = true
-number = "fullest"
+number = "week"
 count = "left"
 detail = "rings"
 warn = true

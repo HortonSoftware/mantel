@@ -7,9 +7,8 @@
 Forty seconds after it starts, and every six hours, Smooth runs `update.py`. That
 
 1. merges the main branch of the original into this one,
-2. saves the settings of the PC in [`settings.toml`](settings.toml),
-3. tests and builds the result when a program file has changed, and draws three views as a check,
-4. pushes to this repository, only if all of that went well.
+2. tests and builds the result when a program file has changed, and draws three views as a check,
+3. pushes to this repository, only if all of that went well.
 
 Then the pill offers the new version, as it does in the original: *Update now* installs it, and an update that does not start is taken back.
 If both sides changed the same lines, the pill says in which files. Until that is solved by hand, the fork goes on without the new changes. The same
@@ -19,9 +18,8 @@ The number of a version is that of the original with the count of commits as its
 
 ## Settings
 
-A new installation starts with `settings.toml`. This repository is public, so the updater leaves out names, towns, calendar and other
-addresses, accounts, and lists of apps such as pins. They stay in `%LOCALAPPDATA%\Smooth\config.toml`.
-With the fork on more than one PC, the last one to look wins.
+A new installation starts with [`settings.toml`](settings.toml). After that, settings stay on the PC, in `%LOCALAPPDATA%\Smooth\config.toml`.
+This repository is public: no names, towns, calendar addresses, accounts or lists of apps in that file.
 
 ## Installing
 

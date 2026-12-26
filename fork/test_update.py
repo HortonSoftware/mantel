@@ -3,52 +3,11 @@
 import json
 import subprocess
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import update as u
-
-CONFIG = """
-[general]
-name = "Ola"
-welcomed = true
-clock = "auto"
-[bar]
-hide = "covered"
-order = ["pill", "apps"]
-pins = ["C:\\\\Secret\\\\app.exe"]
-icon_size = 26.0
-[bar.icons]
-app = "C:\\\\x.png"
-[weather]
-units = "celsius"
-[weather.town]
-name = "Home"
-lat = 51.7
-[feeds]
-github = "me"
-calendars = ["https://calendar.example/private-token/basic.ics"]
-clipboard = true
-[ai]
-sources = ["https://ai.example/key"]
-[ai.accounts]
-"me@example.com" = "bar"
-[future]
-flag = true
-"""
-
-
-class Settings(unittest.TestCase):
-    def test_nothing_private_is_published(self):
-        text = u.public_settings(CONFIG)
-        for secret in ["Ola", "welcomed", "Secret", "x.png", "Home", "51.7", "github", "calendar.example", "ai.example", "me@example"]:
-            self.assertNotIn(secret, text)
-        kept = tomllib.loads(text)
-        self.assertEqual(kept["bar"], {"hide": "covered", "order": ["pill", "apps"], "icon_size": 26.0})
-        self.assertEqual(kept["feeds"], {"clipboard": True})
-        self.assertNotIn("future", kept)
 
 
 class Looking(unittest.TestCase):
@@ -58,8 +17,6 @@ class Looking(unittest.TestCase):
         self.dir = Path(tmp.name)
         self.root = self.dir / "root"
         self.root.mkdir()
-        self.config = self.dir / "config.toml"
-        self.config.write_text(CONFIG)
         self.upstream = self.work("upstream")
         self.commit(self.upstream, "Cargo.toml", '[workspace.package]\nversion = "0.6.0"\n', "Start")
         self.commit(self.upstream, "a.rs", "one\n", "One")
@@ -106,7 +63,7 @@ class Looking(unittest.TestCase):
 
     def look(self, **more):
         with open(self.dir / "log", "a") as log, u.contextlib.redirect_stdout(log), u.contextlib.redirect_stderr(log):
-            return u.update(self.root, str(self.fork), str(self.upstream), self.config, self.builder, **more)
+            return u.update(self.root, str(self.fork), str(self.upstream), self.builder, **more)
 
     def tip(self):
         return u.git(self.fork, "rev-parse", "main")
@@ -114,7 +71,6 @@ class Looking(unittest.TestCase):
     def test_the_original_is_merged_built_and_pushed(self):
         first = self.look()
         self.assertEqual((first["trouble"], first["ready"]["commit"], len(self.builds)), (None, self.tip(), 1))
-        self.assertIn("covered", u.git(self.fork, "show", "main:" + u.SETTINGS))
         self.assertEqual(self.look()["ready"], first["ready"])
         self.push("mine.rs", "mine\n", "Mine")
         new = self.commit(self.upstream, "a.rs", "two\n", "Two")
@@ -125,14 +81,6 @@ class Looking(unittest.TestCase):
         number = [int(v.split(".")[2]) for v in self.builds]
         self.assertEqual((len(number), number[0] < number[1]), (2, True))
         self.assertEqual((self.root / "ready/smooth.exe").read_text(), self.builds[1])
-
-    def test_settings_are_pushed_without_a_build(self):
-        self.look()
-        before = self.tip()
-        self.config.write_text(CONFIG.replace("covered", "always"))
-        self.look()
-        self.assertEqual((len(self.builds), self.tip() != before), (1, True))
-        self.assertIn('hide = "always"', u.git(self.fork, "show", "main:" + u.SETTINGS))
 
     def test_with_a_conflict_the_fork_still_builds(self):
         self.look()
@@ -152,10 +100,14 @@ class Looking(unittest.TestCase):
         self.broken = True
         s = self.look()
         self.assertEqual((bool(s["trouble"]), s["ready"], self.tip(), len(self.builds)), (True, good["ready"], before, 2))
-        # Settings and changes of the fork go on without the original.
-        self.config.write_text(CONFIG.replace("covered", "always"))
         self.assertEqual((bool(self.look()["trouble"]), len(self.builds)), (True, 2))
-        self.assertIn('hide = "always"', u.git(self.fork, "show", "main:" + u.SETTINGS))
+        # Changes of the fork go on without the original.
+        self.broken = False
+        self.push("mine.rs", "mine\n", "Mine")
+        failed = u.load(self.root)["failed"]
+        with mock.patch.object(u, "sources", side_effect=[next(iter(failed)), "mine"]):
+            s = self.look()
+        self.assertEqual((bool(s["trouble"]), s["ready"]["notes"]), (True, ["# From your fork", "Mine"]))
         self.assertEqual(u.git(self.fork, "show", "main:a.rs"), "one")
         self.broken = False
         self.assertIsNone(self.look(again=True)["trouble"])
