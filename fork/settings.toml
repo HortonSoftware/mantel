@@ -10,7 +10,6 @@ media_keys = true
 clips_key = true
 clock = "auto"
 week_starts_monday = true
-welcomed = true
 updates = true
 
 [look]

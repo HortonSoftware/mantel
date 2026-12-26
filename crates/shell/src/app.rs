@@ -2062,6 +2062,7 @@ impl App {
         let asked = u.stage == Stage::Looking;
         u.stage = Stage::Rest;
         let mut stuck = None;
+        let answered = !matches!(a, Answer::Silence);
         match a {
             Answer::Newest(r) => (u.release, u.looked) = (Some(r), Some(util::local_now())),
             Answer::Nothing => u.looked = Some(util::local_now()),
@@ -2071,15 +2072,26 @@ impl App {
                 }
                 self.later(Tick::Update, 30 * 60_000);
             }
-            Answer::Stuck(e, fresh) => {
-                stuck = (fresh && !asked).then(|| e.clone());
-                u.stage = Stage::Failed(e);
+            Answer::Stuck(e, r) => {
+                u.release = r.or(u.release.take());
+                if u.newer().is_none() {
+                    u.stage = Stage::Failed(e.clone());
+                }
+                stuck = Some(e);
             }
         }
-        if let Some(e) = stuck {
-            self.say_update("Your fork needs a hand", &e);
-        }
         self.dirty |= topic::UPDATE;
+        // Told once, and again if it comes back after it was solved.
+        let trouble = stuck.unwrap_or_default();
+        if answered && self.memory.trouble != trouble && (trouble.is_empty() || !self.quiet() && !self.game) {
+            self.memory.trouble = trouble.clone();
+            let _ = store::save(&crate::update::memory_file(), &self.memory);
+            if !trouble.is_empty() {
+                self.say_update("Your fork needs a hand", &trouble);
+                // The new version, if there is one, is told by the next look.
+                return;
+            }
+        }
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
         let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
         let looking = asked || matches!(self.panel(), Some(What::Update));

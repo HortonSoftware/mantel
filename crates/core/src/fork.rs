@@ -5,15 +5,15 @@ use serde_json::Value;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub release: Option<Release>,
-    /// Why the fork cannot go on, and whether that is news.
-    pub trouble: Option<(String, bool)>,
+    /// Why the fork cannot go on.
+    pub trouble: Option<String>,
     /// GitHub has not answered.
     pub offline: bool,
 }
 
 pub fn read(json: &str) -> Option<Status> {
     let v: Value = serde_json::from_str(json).ok()?;
-    let trouble = v.get("trouble").and_then(Value::as_str).filter(|t| !t.is_empty()).map(|t| (t.to_string(), v.get("fresh").and_then(Value::as_bool).unwrap_or(false)));
+    let trouble = v.get("trouble").and_then(Value::as_str).filter(|t| !t.is_empty()).map(String::from);
     let offline = v.get("offline").and_then(Value::as_bool).unwrap_or(false);
     Some(Status { release: v.get("ready").and_then(build), trouble, offline })
 }
@@ -47,8 +47,8 @@ mod tests {
     }
     #[test]
     fn a_fork_that_is_stuck() {
-        let s = read(r#"{"ready": null, "trouble": "Conflict", "fresh": true, "offline": true}"#).unwrap();
-        assert_eq!(s, Status { release: None, trouble: Some(("Conflict".into(), true)), offline: true });
+        let s = read(r#"{"ready": null, "trouble": "Conflict", "offline": true}"#).unwrap();
+        assert_eq!(s, Status { release: None, trouble: Some("Conflict".into()), offline: true });
         assert_eq!(read(r#"{"ready": {"version": "0.6.190", "sha256": "12", "size": 5}}"#), Some(Status::default()));
         assert_eq!(read("no"), None);
     }

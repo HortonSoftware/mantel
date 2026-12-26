@@ -12,7 +12,8 @@ Forty seconds after it starts, and every six hours, Smooth runs `update.py`. Tha
 4. pushes to this repository, only if all of that went well.
 
 Then the pill offers the new version, as it does in the original: *Update now* installs it, and an update that does not start is taken back.
-If both sides changed the same lines, the pill says in which files. Until that is solved by hand, the fork builds without the new changes.
+If both sides changed the same lines, the pill says in which files. Until that is solved by hand, the fork goes on without the new changes. The same
+happens when the original does not build; that is tried again after a day.
 
 The number of a version is that of the original with the count of commits as its last part, such as 0.6.190.
 
@@ -39,6 +40,7 @@ python -I -B "$root\update.py" update
 ## Working on it
 
 Commit and push to `main`; the next look builds it. Builds made by hand never update themselves.
+A new `update.py` is taken over first, if it passes its tests.
 The updater has its own clone in `SmoothFork\source`, so work in progress is never touched. Its tests:
 
 ```

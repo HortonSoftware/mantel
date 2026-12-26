@@ -19,8 +19,8 @@ pub enum Answer {
     /// There is no release, or none this program could use.
     Nothing,
     Silence,
-    /// The fork cannot take what is new in the original, and whether that is news.
-    Stuck(String, bool),
+    /// The fork cannot take what is new in the original. There may be a build without that.
+    Stuck(String, Option<Release>),
 }
 
 /// What is remembered between two runs.
@@ -51,6 +51,7 @@ pub fn clean_beside(exe: &Path) {
 pub fn fetch(link: &Link, r: Release, trial: bool) {
     let link = link.clone();
     thread("update", move || {
+        let r = crate::fork::latest().unwrap_or(r);
         let bytes = crate::fork::bytes(&r);
         link.send(Msg::Fetched(1.0));
         let done = bytes.and_then(|b| replace(&exe(), &b, &r, trial));
@@ -153,6 +154,7 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smooth_core::release;
     #[test]
     fn names_of_the_files() {
         let exe = Path::new(r"C:\Some.folder\smooth.exe");

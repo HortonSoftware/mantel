@@ -124,6 +124,8 @@ pub struct Memory {
     pub told: String,
     /// One that did not start and was taken back.
     pub failed: String,
+    /// What the user was told about the fork being stuck.
+    pub trouble: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {

@@ -26,6 +26,8 @@ FORK = "https://github.com/StephenSHorton/smooth.git"
 UPSTREAM = "https://github.com/fursonek/smooth.git"
 PAGE = "https://github.com/StephenSHorton/smooth"
 SETTINGS = "fork/settings.toml"
+# A build that failed is tried again after this long: it may have been the network or a full disk.
+REST = 24 * 3600
 # Changes to these alone need no new program.
 NO_BUILD = [SETTINGS, "fork/README.md", "fork/update.py", "fork/test_update.py"]
 NO_BUILD += ["README.md", "CHANGELOG.md", "CONTRIBUTING.md", "docs", "film", ".github"]
@@ -42,6 +44,10 @@ TEXTS = {
     "alerts": ["agents"],
     "ai": ["number", "count", "detail"],
 }
+
+
+class Renewed(Exception):
+    """There is a newer updater in place, which should do the work."""
 
 
 class Offline(Exception):
@@ -92,6 +98,9 @@ def public_settings(text):
     for section in SECTIONS:
         lines = []
         for key, value in config.get(section, {}).items():
+            if key == "welcomed":
+                # Another PC has not seen the welcome, which offers to start with Windows.
+                continue
             named = key in TEXTS.get(section, [])
             plain = isinstance(value, (bool, int, float))
             words = isinstance(value, str) or isinstance(value, list) and all(isinstance(v, str) for v in value)
@@ -103,20 +112,42 @@ def public_settings(text):
     return "\n".join(out) + "\n"
 
 
+def clean(repo):
+    git(repo, "checkout", "-q", "--force", "--detach", "origin/main")
+    git(repo, "clean", "-ffdxq")
+
+
 def checkout(root, fork, upstream):
     """A clone of its own, so that nobody's work is ever in the way."""
     repo = root / "source"
     if not (repo / ".git").exists():
         git(root, "init", "-q", repo)
+    # Only one updater runs at a time, so these are left from one that was cut off, by a shutdown for example.
+    for left in [*(repo / ".git").rglob("*.lock"), repo / ".git/MERGE_HEAD"]:
+        left.unlink(missing_ok=True)
     for name, url in [("origin", fork), ("upstream", upstream)]:
         try:
             git(repo, "fetch", "-q", "--no-tags", url, f"+refs/heads/main:refs/remotes/{name}/main", timeout=900)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             raise Offline(url) from error
-    if (repo / ".git/MERGE_HEAD").exists():
-        git(repo, "merge", "--abort")
-    git(repo, "checkout", "-q", "--force", "--detach", "origin/main")
+    clean(repo)
     return repo
+
+
+def renew(root, repo):
+    """Before anything else, so that a mended updater never depends on the broken one. Returns what is wrong with it."""
+    mine, new = root / "update.py", repo / "fork/update.py"
+    if not mine.is_file() or not new.is_file():
+        return None
+    text = new.read_text(encoding="utf8")
+    if text == mine.read_text(encoding="utf8"):
+        return None
+    try:
+        run(sys.executable, "-B", "-m", "unittest", "-q", "test_update", cwd=repo / "fork", timeout=600)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        return "The new fork/update.py does not pass its tests, so the one before goes on"
+    write(mine, text)
+    raise Renewed
 
 
 def merge(repo):
@@ -154,10 +185,12 @@ def save_settings(repo, config):
         git(repo, "commit", "-q", "-m", "Save the settings of the PC")
 
 
-def needs_build(repo, built):
-    if not built or not holds(repo, "merge-base", "--is-ancestor", built, "HEAD"):
-        return True
-    return not holds(repo, "diff", "--quiet", built, "HEAD", "--", ".", *[f":(exclude){p}" for p in NO_BUILD])
+def sources(repo):
+    """Stands for all that a build depends on."""
+    lines = git(repo, "ls-tree", "-r", "HEAD", "--", ".").splitlines()
+    skip = tuple(f"{p}/" for p in NO_BUILD)
+    kept = [line for line in lines if not (line.split("\t")[1] + "/").startswith(skip)]
+    return hashlib.sha256("\n".join(kept).encode()).hexdigest()
 
 
 def set_version(repo, version):
@@ -182,17 +215,28 @@ def fork_version(repo):
     return f"{major}.{minor}.{git(repo, 'rev-list', '--count', 'HEAD')}"
 
 
+def cargo(*args, repo, env):
+    exe = shutil.which("cargo") or Path.home() / ".cargo/bin/cargo.exe"
+    if hearth := shutil.which("hearth"):
+        try:
+            # Its line for heavy work may be long.
+            run(hearth, "run", "--", exe, *args, cwd=repo, env=env, timeout=12 * 3600)
+            return
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 75:
+                raise
+            print("Hearth did not run it, so it runs without", flush=True)
+    run(exe, *args, cwd=repo, env=env, timeout=2 * 3600)
+
+
 def build(root, repo, version):
     env = dict(os.environ, CARGO_TARGET_DIR=str(root / "target"), SMOOTH_FORK_PYTHON=sys.executable)
-    cargo = shutil.which("cargo") or Path.home() / ".cargo/bin/cargo.exe"
-    queue = [hearth, "run", "--"] if (hearth := shutil.which("hearth")) else []
     set_version(repo, version)
     try:
         # What is decided without asking Windows. The other tests want the sound, the keys and the screen of the PC.
         tests = ["-p", "smooth-core", "-p", "smooth-motion", "-p", "smooth-shapes"]
-        run(*queue, cargo, "test", "-q", "--locked", "-j", "8", *tests, cwd=repo, env=env, timeout=3600)
-        release = ["build", "--release", "--locked", "-j", "8", "-p", "smooth-shell"]
-        run(*queue, cargo, *release, cwd=repo, env=env, timeout=7200)
+        cargo("test", "-q", "--locked", "-j", "8", *tests, repo=repo, env=env)
+        cargo("build", "--release", "--locked", "-j", "8", "-p", "smooth-shell", repo=repo, env=env)
     finally:
         git(repo, "checkout", "-q", "--", "Cargo.toml", "Cargo.lock")
     exe = root / "target/release/smooth.exe"
@@ -237,66 +281,72 @@ def update(root=ROOT, fork=FORK, upstream=UPSTREAM, config=CONFIG, builder=build
     """One look. Returns what is kept in status.json."""
     status = load(root)
     ready = status.get("ready")
+    if not (root / "ready/smooth.exe").is_file():
+        ready = None
     built = (ready or {}).get("commit")
-    if ready and not (root / "ready/smooth.exe").is_file():
-        ready = built = None
-    failed = status.get("failed")
-    offline = building = False
+    now = time.time()
+    failed = {k: t for k, t in (status.get("failed") or {}).items() if now - t < REST and not again}
+    offline = False
     try:
         repo = checkout(root, fork, upstream)
+        wrong = renew(root, repo)
         base = git(repo, "rev-parse", "origin/main")
-        tip = git(repo, "rev-parse", "upstream/main")
-        trouble = merge(repo)
-        save_settings(repo, config)
-        head = git(repo, "rev-parse", "HEAD")
-        print("Fork", base[:12], "original", tip[:12], "result", head[:12], trouble or "", flush=True)
-        exe = None
-        if needs_build(repo, built):
-            # The same sources would only fail again.
-            if failed == [base, tip] and not again:
-                write(root / "status.json", json.dumps(status | {"fresh": False}, indent=1, ensure_ascii=False) + "\n")
-                return load(root)
-            building = True
-            version = fork_version(repo)
-            exe = builder(root, repo, version)
-            if git(repo, "status", "--porcelain", "--untracked-files=no") or git(repo, "rev-parse", "HEAD") != head:
-                raise RuntimeError("The build changed the sources")
-            building = False
+        trouble = exe = None
+        # Should the original not build, the fork still goes on without what is new there.
+        for original in (True, False):
+            merged = False
+            if original:
+                trouble = merge(repo)
+                merged = git(repo, "rev-parse", "HEAD") != base
+            save_settings(repo, config)
+            head, key = git(repo, "rev-parse", "HEAD"), sources(repo)
+            print("Fork", base[:12], "result", head[:12], "with the original" if merged else "", trouble or "", flush=True)
+            if key == (ready or {}).get("sources"):
+                break
+            if key not in failed:
+                try:
+                    version = fork_version(repo)
+                    exe = builder(root, repo, version)
+                    if git(repo, "status", "--porcelain", "--untracked-files=no") or git(repo, "rev-parse", "HEAD") != head:
+                        raise RuntimeError("The build changed the sources")
+                    break
+                except Exception:
+                    traceback.print_exc()
+                    exe, failed[key] = None, now
+            trouble = "The newest changes could not be built. You keep the version you have"
+            if not merged:
+                break
+            clean(repo)
         if head != base:
             # Refused if somebody else has pushed meanwhile. The next look takes that in.
             git(repo, "push", "-q", fork, f"{head}:refs/heads/main")
-        failed = None
         if exe:
             (root / "ready").mkdir(exist_ok=True)
             copy = root / "ready/smooth.new"
             shutil.copyfile(exe, copy)
             data = copy.read_bytes()
             copy.replace(root / "ready/smooth.exe")
-            page = f"{PAGE}/compare/{built}...{head}" if built else f"{PAGE}/commits/main"
             ready = {
                 "commit": head,
+                "sources": key,
                 "version": version,
                 "sha256": hashlib.sha256(data).hexdigest(),
                 "size": len(data),
                 "notes": news(repo, built, head),
-                "page": page,
+                "page": f"{PAGE}/compare/{built}...{head}" if built else f"{PAGE}/commits/main",
             }
-        if (repo / "fork/update.py").is_file():
-            # From the next look on, the updater is the one that was just tested.
-            write(root / "update.py", (repo / "fork/update.py").read_text(encoding="utf8"))
+        trouble = wrong or trouble
+    except Renewed:
+        raise
     except Offline as error:
         print("No answer from", error, flush=True)
         offline, trouble = True, status.get("trouble")
     except Exception:
         traceback.print_exc()
         trouble = "The fork could not be brought up to date. It is tried again later"
-        if building:
-            failed = [base, tip]
-            trouble = "The newest changes could not be built. You keep the version you have"
     status = {
         "ready": ready,
         "trouble": trouble,
-        "fresh": bool(trouble) and trouble != status.get("trouble"),
         "offline": offline,
         "failed": failed,
         "looked": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -336,7 +386,10 @@ def main():
         sys.exit("update.py status | update")
     os.environ.update(GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="Never")
     ROOT.mkdir(parents=True, exist_ok=True)
+    # Smooth starts the next look with this one.
+    write(ROOT / "python.txt", sys.executable)
     log = ROOT / "update.log"
+    status = None
     with alone(ROOT):
         if log.exists() and log.stat().st_size > 2_000_000:
             log.replace(ROOT / "update.old.log")
@@ -346,7 +399,11 @@ def main():
             contextlib.redirect_stderr(stream),
         ):
             print("\n" + datetime.datetime.now().astimezone().isoformat(timespec="seconds"), flush=True)
-            status = update(again=sys.argv[1] == "update")
+            with contextlib.suppress(Renewed):
+                status = update(again=sys.argv[1] == "update")
+    if status is None:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.argv[1] == "auto" else 0
+        sys.exit(subprocess.run([sys.executable, "-I", "-B", ROOT / "update.py", sys.argv[1]], creationflags=flags).returncode)
     if sys.argv[1] == "update":
         ready = status.get("ready") or {}
         print("Ready:", ready.get("version"), (ready.get("commit") or "")[:12])
