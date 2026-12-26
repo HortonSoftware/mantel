@@ -3,7 +3,7 @@
 mod common;
 
 use common::Scratch;
-use mantel_hub::{Core, Home, Times};
+use mantel_hub::{store, Core, Home, Times};
 use mantel_protocol::line::{write_line, LineReader};
 use mantel_protocol::message::{code, ItemRef};
 use mantel_protocol::names::{self, ModuleState, ModuleStatus, Modules};
@@ -136,13 +136,19 @@ impl Drop for Here {
 
 const PART: &str = "MANTEL_TEST_PART";
 
-/// Not a test of anything: this program, started again by a test, is a Core or a bar here.
+/// Not a test of anything: this program, started again by a test, is a Core, a bar or a writer here.
 #[test]
 fn part_in_another_process() {
     match std::env::var(PART).as_deref() {
         Ok("core") => {
             let core = Core::start(Home::current().unwrap(), &PipeName::current().unwrap(), Times::default());
             core.unwrap_or_else(|e| panic!("{e:?}")).wait();
+        }
+        // Writes the same file again and again, the way Core writes settings.
+        Ok("writer") => {
+            for n in 0u64.. {
+                store::write(&Home::current().unwrap().path().join("large"), &large(n)).unwrap();
+            }
         }
         // There before Core and after it, and says in a file how often it has seen one.
         Ok("bar") => {
@@ -393,6 +399,30 @@ fn core_keeps_settings_when_killed_while_writing() {
     }
     assert!(last > 8, "too few writes to have been killed in one: {last}");
     assert!(!home.0.join("settings").join("counter.broken.json").exists());
+}
+
+/// So large that nearly every kill comes in the middle of a write.
+fn large(n: u64) -> Vec<u8> {
+    n.to_le_bytes().repeat(1024 * 1024)
+}
+
+#[test]
+fn core_writes_whole_files_even_when_killed() {
+    let (home, pipe) = (Scratch::new("whole"), PipeName::for_test("whole"));
+    let file = home.0.join("large");
+    let mut halves = 0;
+    for round in 0..10 {
+        let _ = std::fs::remove_file(&file);
+        let writer = Other::start("writer", &home, &pipe);
+        eventually("a first file", || file.exists());
+        std::thread::sleep(Duration::from_millis(40 + round * 7));
+        writer.kill();
+        let there = std::fs::read(&file).unwrap();
+        let n = u64::from_le_bytes(there[..8].try_into().unwrap());
+        assert!(there == large(n), "round {round}: half a file");
+        halves += u32::from(home.0.join("large.new").exists());
+    }
+    assert!(halves > 0, "no kill came in the middle of a write, so this has shown nothing");
 }
 
 #[test]

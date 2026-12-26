@@ -150,7 +150,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ends { write: Box::new(Slip(shared)), ..ends }
         }
     };
+    let stays = fault == "stays";
     start::hello(&launch, "Stumbler", Arc::new(Side { fault, late, hub, raw, over: Mutex::new(over) }), slip)?;
     let _ = wait.recv();
+    while stays {
+        std::thread::park();
+    }
     Ok(())
 }
