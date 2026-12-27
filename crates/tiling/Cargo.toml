@@ -1,0 +1,26 @@
+[package]
+name = "mantel-tiling"
+description = "Module: lets the windows of a screen share it, with a small gap between them"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_tiling"
+
+[[bin]]
+name = "mantel-tiling"
+path = "src/main.rs"
+
+[dependencies]
+mantel-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+# Runs the program as Core would.
+mantel-check = { path = "../check" }
+# The hidden desktop of the tests.
+windows = { workspace = true, features = ["Win32_System_JobObjects", "Win32_System_StationsAndDesktops"] }

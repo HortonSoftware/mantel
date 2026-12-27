@@ -95,6 +95,7 @@ pub const GLYPHS: &[(&str, char)] = &[
     ("tag", '\u{e8ec}'),
     ("tasks", '\u{e9d5}'),
     ("text", '\u{e8d2}'),
+    ("tiles", '\u{eca5}'),
     ("timer", '\u{e916}'),
     ("trash", '\u{e74d}'),
     ("undo", '\u{e7a7}'),
