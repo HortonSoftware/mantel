@@ -13,7 +13,9 @@ use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,12 +38,27 @@ impl Source {
         Some((a.w as u32, a.h as u32))
     }
 }
-impl Eyes for Source {
+/// Which screen is the main one now, and how large it is. It costs next to nothing.
+pub fn main() -> Option<(isize, u32, u32)> {
+    // SAFETY: plain numbers in and out.
+    unsafe {
+        let h = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let r = GetMonitorInfoW(h, &mut i).as_bool().then_some(i.rcMonitor)?;
+        Some((h.0 as isize, (r.right - r.left) as u32, (r.bottom - r.top) as u32))
+    }
+}
+/// A source, and how many pictures of it are wanted in a second.
+pub struct Sight {
+    pub source: Source,
+    pub fps: u32,
+}
+impl Eyes for Sight {
     fn open(&mut self, gpu: &Gpu, tell: Arc<dyn Fn() + Send + Sync>) -> Result<Box<dyn Look>> {
         let all = monitors();
         let over = |a: Area| all.iter().filter_map(move |m| Some((m, common(m.screen.area, a)?))).collect::<Vec<_>>();
-        let watch = |m: &Monitor, tell| Watch::new(gpu, &m.item()?, m.white, tell);
-        let eyes: Vec<(Watch, Place)> = match self {
+        let watch = |m: &Monitor, tell| Watch::new(gpu, &m.item()?, m.white, self.fps, tell);
+        let eyes: Vec<(Watch, Place)> = match &self.source {
             Source::Main => {
                 let m = all.first().ok_or_else(Error::empty)?;
                 vec![(watch(m, tell)?, Place::Whole)]
@@ -64,10 +81,10 @@ impl Eyes for Source {
             Source::Window(w) => {
                 let a = handles().into_iter().find(|h| h.0 == *w).map(|h| h.1);
                 let on = a.and_then(|a| over(a).into_iter().max_by_key(|p| p.1.w as i64 * p.1.h as i64));
-                vec![(Watch::new(gpu, &window_item(*w)?, on.and_then(|o| o.0.white), tell)?, Place::Whole)]
+                vec![(Watch::new(gpu, &window_item(*w)?, on.and_then(|o| o.0.white), self.fps, tell)?, Place::Whole)]
             }
         };
-        Ok(Box::new(Watches { all: eyes, ends: matches!(self, Source::Window(_)) }))
+        Ok(Box::new(Watches { all: eyes, ends: matches!(self.source, Source::Window(_)) }))
     }
 }
 fn common(a: Area, b: Area) -> Option<Area> {
@@ -164,7 +181,7 @@ pub struct Watch {
 const FRAMES: i32 = 3;
 
 impl Watch {
-    pub fn new(gpu: &Gpu, item: &GraphicsCaptureItem, white: Option<f32>, tell: Arc<dyn Fn() + Send + Sync>) -> Result<Watch> {
+    pub fn new(gpu: &Gpu, item: &GraphicsCaptureItem, white: Option<f32>, fps: u32, tell: Arc<dyn Fn() + Send + Sync>) -> Result<Watch> {
         let direct = gpu.direct()?;
         let format = if white.is_some() { DirectXPixelFormat::R16G16B16A16Float } else { DirectXPixelFormat::B8G8R8A8UIntNormalized };
         let size = item.Size()?;
@@ -173,8 +190,8 @@ impl Watch {
         // Older versions of Windows know only some of these. The pointer belongs in a video, the yellow border does not.
         let _ = session.SetIsCursorCaptureEnabled(true);
         let _ = session.SetIsBorderRequired(false);
-        // Screens with 144 pictures in a second and more need not wake anybody for each.
-        let _ = session.SetMinUpdateInterval(TimeSpan { Duration: SECOND / 100 });
+        // Screens with 144 pictures in a second and more need not wake anybody for each, unless that is what is wanted.
+        let _ = session.SetMinUpdateInterval(TimeSpan { Duration: SECOND / (fps as i64 * 2).max(100) });
         let closed = Arc::new(AtomicBool::new(false));
         let (c, t) = (closed.clone(), tell.clone());
         item.Closed(&TypedEventHandler::new(move |_, _| {
@@ -241,6 +258,11 @@ mod tests {
     use windows_numerics::Vector2;
 
     #[test]
+    fn the_main_screen_is_the_one_that_is_recorded() {
+        // Without a screen neither knows one.
+        assert_eq!(main().map(|m| (m.1, m.2)), Source::Main.size());
+    }
+    #[test]
     fn pictures_go_where_they_belong() {
         let s = Shape { w: 1920, h: 1080, fps: 60 };
         assert_eq!(Place::Whole.at(1920.0, 1080.0, s), (rect(0.0, 0.0, 1920.0, 1080.0), rect(0.0, 0.0, 1920.0, 1080.0)));
@@ -256,7 +278,7 @@ mod tests {
     struct Tree(GraphicsCaptureItem);
     impl Eyes for Tree {
         fn open(&mut self, gpu: &Gpu, tell: Arc<dyn Fn() + Send + Sync>) -> Result<Box<dyn Look>> {
-            Ok(Watch::new(gpu, &self.0, None, tell)?.whole())
+            Ok(Watch::new(gpu, &self.0, None, 60, tell)?.whole())
         }
     }
     /// Windows closes a capture when its screen goes away. Here only the word of it is made up.
@@ -268,7 +290,7 @@ mod tests {
         root.SetSize(Vector2 { X: 64.0, Y: 64.0 }).unwrap();
         let gpu = Gpu::new(D3D_DRIVER_TYPE_WARP).unwrap();
         for ends in [false, true] {
-            let w = Watch::new(&gpu, &GraphicsCaptureItem::CreateFromVisual(&root).unwrap(), None, Arc::new(|| {})).unwrap();
+            let w = Watch::new(&gpu, &GraphicsCaptureItem::CreateFromVisual(&root).unwrap(), None, 60, Arc::new(|| {})).unwrap();
             let closed = w.closed.clone();
             let mut all = Watches { all: vec![(w, Place::Whole)], ends };
             assert!(all.look(&gpu).is_ok() && !all.gone());
@@ -294,7 +316,7 @@ mod tests {
         let (tell, rx) = channel();
         let (say, news) = channel();
         let say = Mutex::new(say);
-        let plan = Plan { shape: Shape { w: 320, h: 180, fps: 60 }, hear: Hear::default(), kind: D3D_DRIVER_TYPE_WARP, card: false };
+        let plan = Plan { shape: Shape { w: 320, h: 180, fps: 60 }, hear: Hear::default(), bits: None, kind: D3D_DRIVER_TYPE_WARP, card: false };
         let path = dir.0.join("a.mp4");
         let (to, name) = (tell.clone(), path.clone());
         let thread = std::thread::spawn(move || {

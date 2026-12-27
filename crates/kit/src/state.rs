@@ -148,6 +148,11 @@ impl State {
     pub fn focus(&self) -> Option<Id> {
         self.focus
     }
+    /// This slider or grip is being pulled right now.
+    pub fn holds(&self, id: impl Into<Id>) -> bool {
+        let id = id.into();
+        matches!(self.held, Some(Held::Slider(i, _)) if i == id)
+    }
     /// How the last thing was pressed.
     pub fn way(&self) -> Way {
         self.way
@@ -306,7 +311,8 @@ impl State {
         rec.spot(id).map_or_else(Step::default, |s| self.act(s, None))
     }
     /// Give a slider a value. For screen readers.
-    pub fn slide<A: Clone>(&self, rec: &Record<A>, id: Id, v: f32) -> Step<A> {
+    pub fn slide<A: Clone>(&mut self, rec: &Record<A>, id: Id, v: f32) -> Step<A> {
+        self.way = Way::Other;
         match rec.spot(id).and_then(|s| s.range.map(|r| (s, r))) {
             Some((s, r)) if s.role == Role::Slider && v.is_finite() => self.act(s, Some(Value::At(round(&r, v)))),
             _ => Step::default(),

@@ -1,9 +1,12 @@
 //! Reads videos back: for the small pictures, for encoding a part again, and for the tests, which look at what really is in a file.
+use crate::gpu::Gpu;
 use crate::video::{contents, SECOND};
 use std::path::Path;
 use windows::core::*;
+use windows::Win32::Foundation::E_OUTOFMEMORY;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::UI::Shell::SHCreateMemStream;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Form {
@@ -38,14 +41,42 @@ pub struct Reader {
 }
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
-fn open(path: &Path, processing: bool) -> Result<IMFSourceReader> {
+/// What is read: a file, or one in memory.
+#[derive(Clone, Copy)]
+pub enum From<'a> {
+    Path(&'a Path),
+    Bytes(&'a [u8]),
+}
+/// Who brings the pictures into the form that is wanted.
+enum By<'a> {
+    Nobody,
+    Processor,
+    /// It also decodes them.
+    Card(&'a Gpu),
+}
+fn open(from: From, by: By) -> Result<IMFSourceReader> {
     crate::gpu::media()?;
     unsafe {
         let mut a = None;
-        MFCreateAttributes(&mut a, 1)?;
+        MFCreateAttributes(&mut a, 3)?;
         let a = a.ok_or_else(Error::empty)?;
-        a.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, processing as u32)?;
-        let r = MFCreateSourceReaderFromURL(&HSTRING::from(path), &a)?;
+        match by {
+            By::Nobody => {}
+            By::Processor => a.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?,
+            By::Card(gpu) => {
+                a.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &gpu.manager)?;
+                a.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+                a.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+            }
+        }
+        let r = match from {
+            From::Path(p) => MFCreateSourceReaderFromURL(&HSTRING::from(p), &a)?,
+            From::Bytes(b) => {
+                let s = MFCreateMFByteStreamOnStream(&SHCreateMemStream(Some(b)).ok_or(E_OUTOFMEMORY)?)?;
+                s.cast::<IMFAttributes>()?.SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4"))?;
+                MFCreateSourceReaderFromByteStream(&s, &a)?
+            }
+        };
         r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
         Ok(r)
     }
@@ -60,8 +91,11 @@ impl Reader {
         Ok(u64::try_from(&v)? as f64 / SECOND as f64)
     }
     pub fn video(path: &Path, form: Form) -> Result<Reader> {
+        Self::of(From::Path(path), form)
+    }
+    pub fn of(from: From, form: Form) -> Result<Reader> {
         unsafe {
-            let r = open(path, form == Form::Colours)?;
+            let r = open(from, if form == Form::Colours { By::Processor } else { By::Nobody })?;
             r.SetStreamSelection(VIDEO, true)?;
             let (w, h) = halves(r.GetNativeMediaType(VIDEO, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?);
             let t = MFCreateMediaType()?;
@@ -69,6 +103,25 @@ impl Reader {
             t.SetGUID(&MF_MT_SUBTYPE, if form == Form::Colours { &MFVideoFormat_RGB32 } else { &MFVideoFormat_NV12 })?;
             r.SetCurrentMediaType(VIDEO, None, &t)?;
             let mut out = Reader { r, form, w, h, lines: h, pitch: 0 };
+            out.shape()?;
+            Ok(out)
+        }
+    }
+    /// Decoded and made smaller by the card, as colours, not wider than `wide`. Only what is shown comes back from it.
+    pub fn small(from: From, gpu: &Gpu, wide: u32) -> Result<Reader> {
+        unsafe {
+            let r = open(from, By::Card(gpu))?;
+            r.SetStreamSelection(VIDEO, true)?;
+            let (all_w, all_h) = halves(r.GetNativeMediaType(VIDEO, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?);
+            let (w, h) = crate::store::fitted((all_w, all_h), wide);
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_ARGB32)?;
+            t.SetUINT64(&MF_MT_FRAME_SIZE, (w as u64) << 32 | h as u64)?;
+            // The height is not a whole number, and without this there would be a black line at the edge to make up for it.
+            t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, ((all_w * h) as u64) << 32 | (all_h * w) as u64)?;
+            r.SetCurrentMediaType(VIDEO, None, &t)?;
+            let mut out = Reader { r, form: Form::Colours, w, h, lines: h, pitch: 0 };
             out.shape()?;
             Ok(out)
         }
@@ -85,9 +138,19 @@ impl Reader {
     }
     /// Goes on from the key before this moment.
     pub fn seek(&mut self, time: i64) -> Result<()> {
-        unsafe { self.r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(time.max(0))) }
+        let to = |t: i64| unsafe { self.r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(t.max(0))) };
+        // The last moment counts as behind the end, and there Windows does not go.
+        to(time).or_else(|_| to((self.seconds()? * SECOND as f64) as i64 - SECOND / 10)).or_else(|_| to(0))
     }
     pub fn frame(&mut self) -> Result<Option<Frame>> {
+        let next = self.sample()?;
+        next.map(|(time, s)| Ok(Frame { time, w: self.w, h: self.h, px: self.pixels(&s)? })).transpose()
+    }
+    pub fn size(&self) -> (u32, u32) {
+        (self.w, self.h)
+    }
+    /// The next one as it comes from the decoder.
+    pub fn sample(&mut self) -> Result<Option<(i64, IMFSample)>> {
         unsafe {
             loop {
                 let (mut flags, mut time, mut sample) = (0, 0, None);
@@ -99,12 +162,12 @@ impl Reader {
                     self.shape()?;
                 }
                 if let Some(s) = sample {
-                    return Ok(Some(Frame { time, w: self.w, h: self.h, px: self.pixels(&s)? }));
+                    return Ok(Some((time, s)));
                 }
             }
         }
     }
-    fn pixels(&self, s: &IMFSample) -> Result<Vec<u8>> {
+    pub fn pixels(&self, s: &IMFSample) -> Result<Vec<u8>> {
         unsafe {
             let b = s.ConvertToContiguousBuffer()?;
             let two: Result<IMF2DBuffer> = b.cast();
@@ -137,20 +200,25 @@ impl Reader {
     pub fn at(&mut self, time: i64) -> Result<Option<Frame>> {
         self.seek(time)?;
         let mut last = None;
-        while let Some(f) = self.frame()? {
-            if f.time > time + SECOND / 1000 {
-                return Ok(last.or(Some(f)));
+        // Only the one that is wanted is copied.
+        while let Some(s) = self.sample()? {
+            if s.0 > time + SECOND / 1000 {
+                last = last.or(Some(s));
+                break;
             }
-            last = Some(f);
+            last = Some(s);
         }
-        Ok(last)
+        last.map(|(time, s)| Ok(Frame { time, w: self.w, h: self.h, px: self.pixels(&s)? })).transpose()
     }
 }
 
 /// One track with sound, decoded: left and right in turn, from the start of the file on.
 pub fn sound(path: &Path, track: u32) -> Result<Vec<f32>> {
+    sound_of(From::Path(path), track)
+}
+pub fn sound_of(from: From, track: u32) -> Result<Vec<f32>> {
     unsafe {
-        let r = open(path, false)?;
+        let r = open(from, By::Nobody)?;
         // Windows counts the tracks in an order of its own, but those with sound among themselves as in the file.
         let is = |i: u32| r.GetNativeMediaType(i, 0).and_then(|t| t.GetGUID(&MF_MT_MAJOR_TYPE)).is_ok_and(|g| g == MFMediaType_Audio);
         let i = (0..16).filter(|i| is(*i)).nth(track as usize).ok_or_else(Error::empty)?;
@@ -182,7 +250,6 @@ pub fn sound(path: &Path, track: u32) -> Result<Vec<f32>> {
 pub(crate) mod tests {
     use super::*;
     use crate::aac::*;
-    use crate::gpu::Gpu;
     use crate::mp4::*;
     use crate::video::tests::{bar, whole};
     use crate::video::*;

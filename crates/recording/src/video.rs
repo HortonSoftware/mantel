@@ -151,15 +151,19 @@ fn on_card(gpu: &Gpu) -> Result<IMFTransform> {
 
 impl Encoder {
     /// On the card if that works, otherwise on the processor.
-    pub fn new(gpu: &Gpu, shape: Shape, tell: Tell) -> Result<Encoder> {
-        Self::card(gpu, shape, tell.clone()).or_else(|_| Self::processor(gpu, Shape { fps: shape.fps.min(30), ..shape }, tell))
+    pub fn new(gpu: &Gpu, shape: Shape, bits: Option<u32>, tell: Tell) -> Result<Encoder> {
+        let slow = Shape { fps: shape.fps.min(30), ..shape };
+        Self::card_with(gpu, shape, bits.unwrap_or(shape.bits()), tell.clone()).or_else(|_| Self::processor_with(gpu, slow, bits.unwrap_or(slow.bits()), tell))
     }
     pub fn card(gpu: &Gpu, shape: Shape, tell: Tell) -> Result<Encoder> {
+        Self::card_with(gpu, shape, shape.bits(), tell)
+    }
+    fn card_with(gpu: &Gpu, shape: Shape, bits: u32, tell: Tell) -> Result<Encoder> {
         unsafe {
             let mft = on_card(gpu)?;
             mft.GetAttributes()?.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
             mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager.as_raw() as usize)?;
-            let input = Self::types(&mft, shape)?;
+            let input = Self::types(&mft, shape, bits)?;
             let mut pool: Option<IMFVideoSampleAllocatorEx> = None;
             MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocatorEx::IID, &mut pool as *mut _ as _)?;
             let pool = pool.ok_or_else(Error::empty)?;
@@ -180,10 +184,13 @@ impl Encoder {
         }
     }
     pub fn processor(gpu: &Gpu, shape: Shape, tell: Tell) -> Result<Encoder> {
+        Self::processor_with(gpu, shape, shape.bits(), tell)
+    }
+    fn processor_with(gpu: &Gpu, shape: Shape, bits: u32, tell: Tell) -> Result<Encoder> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let mft: IMFTransform = CoCreateInstance(&CMSH264EncoderMFT, None, CLSCTX_INPROC_SERVER)?;
-            Self::types(&mft, shape)?;
+            Self::types(&mft, shape, bits)?;
             let (to, by) = gpu.plain(shape.w, shape.h)?;
             let mut e = Self::with(mft, How::Processor { to, by, tell }, shape)?;
             e.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
@@ -192,7 +199,7 @@ impl Encoder {
             Ok(e)
         }
     }
-    fn types(mft: &IMFTransform, shape: Shape) -> Result<IMFMediaType> {
+    fn types(mft: &IMFTransform, shape: Shape, bits: u32) -> Result<IMFMediaType> {
         unsafe {
             // Before the types, because some encoders read it only then.
             let api: ICodecAPI = mft.cast()?;
@@ -201,15 +208,15 @@ impl Encoder {
                 let _ = api.SetValue(what, &v);
             };
             set(&CODECAPI_AVEncCommonRateControlMode, (eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32).into());
-            set(&CODECAPI_AVEncCommonMeanBitRate, shape.bits().into());
-            set(&CODECAPI_AVEncCommonMaxBitRate, (shape.bits() / 2 * 3).into());
+            set(&CODECAPI_AVEncCommonMeanBitRate, bits.into());
+            set(&CODECAPI_AVEncCommonMaxBitRate, (bits / 2 * 3).into());
             // Keys are asked for by the clock. This is only for encoders that do not listen.
             set(&CODECAPI_AVEncMPVGOPSize, (shape.fps * 10).into());
             // Every picture comes out in the order it went in, and at once.
             set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0u32.into());
             set(&CODECAPI_AVLowLatencyMode, true.into());
             let out = kind(shape, &MFVideoFormat_H264)?;
-            out.SetUINT32(&MF_MT_AVG_BITRATE, shape.bits())?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, bits)?;
             out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
             mft.SetOutputType(0, &out, 0)?;
             let input = kind(shape, &MFVideoFormat_NV12)?;

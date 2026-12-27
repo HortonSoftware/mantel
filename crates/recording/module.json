@@ -19,7 +19,13 @@
     { "name": "sound", "about": "Whether the sound of the computer is recorded.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "boolean" } } } },
     { "name": "microphone", "about": "Whether the microphone is recorded.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "boolean" } } } },
     { "name": "replay", "about": "Turns instant replay on or off: the last seconds of the main screen are kept in memory.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "boolean" } } } },
-    { "name": "replay.save", "about": "Saves what instant replay has, and goes on with it.", "input": { "type": "object" } },
+    { "name": "replay.save", "about": "Saves the last seconds, from instant replay or from background recording, and goes on with it.", "input": { "type": "object" } },
+    { "name": "background", "about": "Turns background recording on or off: the main screen is recorded all the time, and the last hours are kept on this PC.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "boolean" } } } },
+    { "name": "background.pause", "about": "Pauses background recording until it is resumed, also after a restart.", "input": { "type": "object" } },
+    { "name": "background.resume", "about": "Goes on with background recording.", "input": { "type": "object" } },
+    { "name": "mark", "about": "Puts a marker on the footage of background recording, at this moment.", "input": { "type": "object" } },
+    { "name": "timeline", "about": "Opens the footage of background recording.", "input": { "type": "object" } },
+    { "name": "footage.delete", "about": "Deletes all footage of background recording. Clips that were saved stay.", "input": { "type": "object" }, "destructive": true },
     { "name": "trim", "about": "Opens the window for trimming a recording.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
     {
       "name": "files.list",
@@ -37,11 +43,20 @@
     { "key": "microphone", "title": "Microphone", "value": { "type": "boolean" }, "default": false },
     { "key": "replay", "title": "Instant replay", "about": "Keeps the last seconds of the main screen in memory.", "value": { "type": "boolean" }, "default": false },
     { "key": "replay_seconds", "title": "Seconds to keep", "value": { "enum": ["30", "60", "120", "300"] }, "default": "60" },
-    { "key": "replay_memory", "title": "Memory for it, in MB", "value": { "enum": ["128", "256", "512", "1024"] }, "default": "256" }
+    { "key": "replay_memory", "title": "Memory for it, in MB", "value": { "enum": ["128", "256", "512", "1024"] }, "default": "256" },
+    { "key": "background", "title": "Background recording", "about": "Records the main screen all the time. It stays on this PC.", "value": { "type": "boolean" }, "default": false },
+    { "key": "background_hours", "title": "Hours to keep", "value": { "enum": ["0.5", "1", "2", "4", "8"] }, "default": "2" },
+    { "key": "background_size", "title": "Most room for it, in GB", "value": { "enum": ["10", "25", "50", "100"] }, "default": "50" },
+    { "key": "background_rate", "title": "Quality, in Mbit/s", "value": { "enum": ["10", "20", "30", "50"] }, "default": "20" },
+    { "key": "background_fps", "title": "Pictures a second", "value": { "enum": ["30", "60", "120", "144"] }, "default": "60" },
+    { "key": "background_microphone", "title": "Microphone in the background", "value": { "type": "boolean" }, "default": false },
+    { "key": "background_folder", "title": "Folder for it", "about": "Empty: with the other data of Mantel.", "value": { "type": "string", "maxLength": 200 }, "default": "" }
   ],
   "shortcuts": [
     { "id": "record", "title": "Start or stop recording", "command": "toggle" },
-    { "id": "replay", "title": "Save replay", "command": "replay.save" }
+    { "id": "replay", "title": "Save replay", "command": "replay.save" },
+    { "id": "mark", "title": "Add marker", "command": "mark", "keys": "Ctrl+Alt+F10" },
+    { "id": "timeline", "title": "Open timeline", "command": "timeline" }
   ],
   "needs": [
     { "what": "screen", "why": "To record it." },

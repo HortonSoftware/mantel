@@ -294,6 +294,21 @@ impl<A: Clone> Ui<'_, '_, A> {
         }
     }
 
+    /// Signs that each have a place of their own in `r`, such as on a map, and are painted by the program: where, what a screen reader
+    /// says, and whether it is the chosen one. The Tab key stops once, and the arrows go from one to the next. Which one it was comes as
+    /// [`crate::Value::Pick`].
+    pub fn signs(&mut self, id: impl Into<Id>, r: Rect, name: &str, all: &[(Rect, String, bool)], action: A) {
+        let id = id.into();
+        self.spot(id, r, Role::Choice, name);
+        self.rec.groups.push(Group { id, kind: GroupKind::Choice, count: all.len(), step: 0.0, current: None, cells: None });
+        for (i, (r, name, on)) in all.iter().enumerate() {
+            self.member(id, i, |ui| {
+                let s = ui.spot(id.with(i as u64), *r, Role::Option, name);
+                (s.action, s.on, s.radius) = (Some(action.clone()), Some(*on), r.h.min(r.w) / 2.0);
+            });
+        }
+    }
+
     /// A click in it comes as [`crate::Value::Letter`]; the program moves its caret there.
     pub fn field(&mut self, id: impl Into<Id>, r: Rect, f: Field, action: A) {
         let id = id.into();

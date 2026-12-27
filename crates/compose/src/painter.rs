@@ -521,6 +521,56 @@ impl<'a> Painter<'a> {
         drop(p);
         unsafe { self.dc.SetTransform(&self.base) }
     }
+    /// What `draw` paints in `a` fades out towards its left and right end, over so many units. Nothing outside of it is seen.
+    pub fn faded(&mut self, a: Rect, left: f32, right: f32, draw: impl FnOnce(&mut Painter)) {
+        self.clip(a);
+        let on = |v: f32| (v / a.w.max(1.0)).clamp(0.0, 0.5);
+        let (clear, full) = (Color::BLACK.alpha(0.0), Color::BLACK);
+        let mut stops = vec![(on(left), full), (1.0 - on(right), full)];
+        if left > 0.0 {
+            stops.insert(0, (0.0, clear));
+        }
+        if right > 0.0 {
+            stops.push((1.0, clear));
+        }
+        let brush = if stops.len() > 2 { self.gradient(&stops, (a.x, a.y), (a.right(), a.y)) } else { None };
+        match brush.and_then(|b| b.cast::<ID2D1Brush>().ok()) {
+            Some(b) => self.layer(a, None, Some(b), draw),
+            None => draw(self),
+        }
+        self.unclip();
+    }
+    /// Only what `draw` paints within these round corners is seen.
+    pub fn rounded(&mut self, a: Rect, radius: f32, draw: impl FnOnce(&mut Painter)) {
+        let q = radius.min(a.w / 2.0).min(a.h / 2.0);
+        self.clip(a);
+        let shape = unsafe { self.dc.GetFactory().and_then(|f| f.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q })) };
+        match shape.ok().filter(|_| q > 0.5).and_then(|s| s.cast::<ID2D1Geometry>().ok()) {
+            Some(s) => self.layer(a, Some(s), None, draw),
+            None => draw(self),
+        }
+        self.unclip();
+    }
+    fn layer(&mut self, a: Rect, shape: Option<ID2D1Geometry>, brush: Option<ID2D1Brush>, draw: impl FnOnce(&mut Painter)) {
+        use std::mem::ManuallyDrop;
+        let mut l = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: r(a),
+            geometricMask: ManuallyDrop::new(shape),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: ManuallyDrop::new(brush),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe {
+            self.dc.PushLayer(&l, None);
+            draw(self);
+            self.dc.PopLayer();
+            // The parameters do not let go of them by themselves.
+            ManuallyDrop::drop(&mut l.geometricMask);
+            ManuallyDrop::drop(&mut l.opacityBrush);
+        }
+    }
     pub fn clip(&mut self, a: Rect) {
         unsafe { self.dc.PushAxisAlignedClip(&r(a), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) }
         self.clips.push(self.seen);

@@ -8,7 +8,7 @@ A module that records a screen, a window or an area with sound, keeps the last s
 
 The first records without Core until Enter is pressed, the second opens the last recording in the folder for trimming. Without `--to` the folder is `mantel-recording-try` in the one for temporary files. In the bar, *Screen* starts at once with the screen of the pointer; *Area* and *Window* are chosen first, on the frozen screens of [Capture](CAPTURE.md).
 
-**`mantel-check` changes every setting of a module.** With the real manifest it therefore turns on instant replay and the microphone, on the real screen. The test in `tests/program.rs` leaves these settings out.
+**`mantel-check` changes every setting of a module.** With the real manifest it therefore turns on instant replay and the microphone, on the real screen. The test in `tests/program.rs` leaves these settings out, and those of background recording.
 
 ## What is in a file
 
@@ -28,7 +28,71 @@ The first records without Core until Enter is pressed, the second opens the last
 
 ## Instant replay
 
-Off by default. It keeps encoded pictures and sound of the main screen in memory, up to a number of seconds and of megabytes, whichever comes first, and needs an encoder on the graphics card. A recording of the same screen with the same sound shares its encoder; any other recording has one of its own. If it is switched off right after a replay was saved, that one is still written.
+Off by default. While background recording is on, that has the last seconds, and nothing is kept in memory. Otherwise it keeps encoded pictures and sound of the main screen in memory, up to a number of seconds and of megabytes, whichever comes first, and needs an encoder on the graphics card. A recording of the same screen with the same sound shares its encoder; any other recording has one of its own. If it is switched off right after a replay was saved, that one is still written.
+
+## Background recording
+
+Off by default. The main screen is recorded all the time, and the oldest footage goes when there is more than the hours or the gigabytes that are set, whichever comes first. The hours are those of the footage: pauses and sleep do not count. The sound of the computer goes by the setting for all recordings, the microphone has one of its own. It needs an encoder on the graphics card; if there is none, the bar says so, and it is tried again after 30 seconds and then less and less often, up to every 16 minutes. Nothing leaves the PC.
+
+- **It can always be seen.** The island in the bar has a dot while it is on, and a microphone while that is heard. The panel has *Pause*. A pause lasts until *Resume*, also over a restart; switching the setting off and on ends it too. It is no activity of the bar, so an update does not wait for it.
+- **Little room on the disk.** Under 10 GB free the oldest footage goes, but never the last minute. If that is not enough, it stops, the bar says so, and it is tried again every 30 seconds until 11 GB are free. Nothing looks again and again while all is well.
+- **Gaps** are where nothing was recorded: a pause, sleep, screens that are off, a crash, a disk that is too slow, other settings, another main screen or another size of it, which is followed within about ten seconds. Footage has places of its own that only go up, so a clock that is put back changes no order.
+- **Markers** are put with the command `mark`. New pictures of any module that has the topic `files`, and saved clips, get a mark by themselves. Marks go with their footage.
+- **`replay.save`** takes the last seconds from the footage, also when instant replay is off. It goes back over gaps of up to a minute, begins at the key before, and encodes nothing.
+- **A clip over a gap** is one video without the gap, like a recording with a pause. **Over a change** of the size, the picture rate or the tracks it is several videos, one for each side.
+- **A recording of the same screen** shares the encoder only if the sound is the same and the footage has at least 60 pictures a second and at least the bits that a recording has. For a screen of 3440 x 1440 these are more than 20 Mbit/s, so a recording usually has an encoder of its own.
+- **Another folder** begins anew. What is in the old one stays there, and *Delete all footage* means only the folder in use, there also what is just being finished. It has to be on a drive of this PC. One that is copied to a cloud would copy all of the footage.
+
+More than 60 pictures a second work: Windows is asked for twice as many as are wanted. At 3440 x 1440 the encoder of an RTX 5080 did about 150 to 165 a second alone, so 144 leaves little of it for anything else.
+
+*Add marker* has Ctrl+Alt+F10. Ctrl+F12 is not used: Microsoft [reserves F12](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey) for debuggers at all times and names no exception for F12 with other keys, and Core refuses it.
+
+### The timeline
+
+*Open timeline* in the panel, or the shortcut of that name, which has no keys until somebody sets them. A large picture of one moment, and below it all footage from left to right, with the time that nothing was recorded only as a small gap.
+
+| | |
+|---|---|
+| Click or drag, Left and Right, with Shift, `,` and `.` | to a moment; one second, ten seconds, one picture |
+| Home, End, Page Up, Page Down | the oldest, the newest, a tenth of what is seen |
+| Ctrl with Left and Right, or a click on a sign | to a mark. Marks that lie close share a sign with their number, and a click goes from one to the next |
+| Wheel, Up and Down, 0 | larger and smaller, around the pointer or the line; all of it |
+| Shift with the wheel, a wheel that turns sideways, the bar | what is seen |
+| Space | plays from the line on, and stops |
+| I, O, the grips | where a part begins and ends |
+| S | saves the part as a clip |
+| Delete | deletes all footage, after a question |
+| Esc | drops the part, then closes the window |
+
+- **While recording goes on**, new footage comes about every ten seconds. Whoever stands at the newest stays there, and nobody else is moved. What goes at the front leaves the rest where it is on the screen if it is seen larger; if all of it is seen, it is fitted in again. Nothing changes while something is held.
+- **A part whose beginning goes** begins later, and says how much is left. If all of it goes, it is dropped.
+- **Playing** goes over gaps, and ends with the footage. The sound leads and the pictures follow, at most 60 a second. It begins only when told, and stops when the window is minimised or closed; then the pictures and the graphics device go as well. What is played is recorded again if background recording is on, like all other sound, and so is the window.
+- **Pictures** are read by two threads that only do what is wanted last: first the key before the moment, then the moment itself. The graphics card decodes and shrinks them, or the processor if it cannot. The small ones take 48 MB at most.
+
+### On the disk
+
+In the folder *Mantel footage* there are `footage-0000000001.mp4` and so on, each of about ten seconds, beginning with a key, and ending on the edge of a packet of sound where the next one begins. The one that is being written is called `.part`; it is good up to the last half second after a crash, and up to about two and a half after a loss of power. `list.jsonl` says what there is, so that hours of it are there at once, and is made again from the videos if it is missing. `marks.jsonl` has the marks.
+
+A video that cannot be finished, because the disk is full, stays a `.part` until the next start. Two videos never have the same places; if one lies over another all the same, it is deleted at the next start.
+
+Each video says in its head where it belongs, with a checksum. Only files with the right name **and** that head are ever deleted, through the handle by which they were checked. A folder or file that is a link is not followed. Everything else in the folder is left alone.
+
+### For whoever shows it
+
+`Live::shelf()` has the `Footage`, or none. All of these work while it goes on, and from any thread:
+
+| | |
+|---|---|
+| `Footage::list()` | runs with the gap before each, marks, bytes; `wall` and `at` go between places and the clock |
+| `Footage::watch(…)` | says when footage came, went, or was cleared, when marks changed, and when this footage is not in use any more. Called on the thread that did it, so only pass it on |
+| `clips::picture(at, wide, start)` | one picture; `Start::Key` is the quick one for looking around |
+| `clips::sound(from, to)` | what was heard between two places without a gap, to the sample, so that parts of it fit together |
+| `clips::piece(from, to)` | an MP4 in memory up to the next gap, for a player, or `pictures()` and `sound()` one after another; the next one begins at its `to` |
+| `Ask::Clip(from, to, …)` | saves a part as a video, which is then in the library |
+| `Ask::Fresh(…)` | brings all up to now into the footage, which otherwise comes about every ten seconds |
+| `Ask::Mark`, `Footage::unmark`, `Ask::Forget` | puts a mark, takes one away, deletes all |
+
+Places count 90000 in a second. Whoever has a part of it open can read it to the end although it is deleted meanwhile.
 
 ## The microphone
 
@@ -49,8 +113,10 @@ An MP4 that lies in the folder is listed when the module starts, and can be play
 - `flow.rs` is the engine: one thread with one encoder that feeds a file, the replay, or both. It knows its sources only as traits, so tests run it with made-up pictures, sound and time.
 - `grab.rs`, `gpu.rs`, `video.rs` are Windows Graphics Capture, the shader to NV12, and Media Foundation. `sound.rs` is WASAPI, `step.rs` keeps sound in step with the clock of the pictures by stretching it a little, `aac.rs` encodes it.
 - `mp4.rs` writes, reads and repairs files; `tape.rs` puts pauses into them; `ring.rs` is the replay; `trim.rs` cuts.
+- `footage.rs` keeps the footage of background recording, `reel.rs` writes it, `clips.rs` takes parts out of it.
+- `timeline.rs` is the window with it. `span.rs` says where everything lies there, `peek.rs` finds the pictures, `play.rs` plays. None of them knows the program or a real loudspeaker, so tests have all of it.
 - `live.rs` decides what runs, `store.rs` has the files, `module.rs` the bar and the commands, `app.rs` and `trimmer.rs` the windows.
-- `examples/pics.rs` makes pictures of every state without a window. `examples/measure.rs` measures with made-up pictures and sound.
+- `examples/recording-pics.rs` makes pictures of every state without a window, with `timeline` after the folder only those of the timeline. `examples/measure.rs` measures with made-up pictures and sound.
 
 Measured on an RTX 5080 with `--profile fast`, scrolling text and three tracks of sound, without the capturing itself, 10 seconds each:
 
@@ -60,3 +126,24 @@ Measured on an RTX 5080 with `--profile fast`, scrolling text and three tracks o
 | the same, still | 2.2 % | 71 MB | 37 MB | 1.8 Mbit/s |
 | 3840 x 2160, 60 a second | 5.8 % | 149 MB | 126 MB | 35.0 Mbit/s |
 | the same, still | 2.5 % | 79 MB | 73 MB | 3.5 Mbit/s |
+
+Background recording of 3440 x 1440 at 20 Mbit/s with the sound of the computer, while the oldest footage goes, `-- background`:
+
+| | of one core | private memory | on the card | to the disk |
+|---|---|---|---|---|
+| 60 a second | 5.3 % | 183 MB | 79 MB | 2.2 MB a second |
+| still | 1.5 % | 61 MB | 47 MB | 0.06 MB a second |
+| 144 a second | 7.6 % | 62 MB | 79 MB | 1.9 MB a second |
+
+Eight hours of small made-up packets with ten minutes kept, `-- hours`: 2.5 MB private at the start and 3.8 MB at the end.
+
+Looking at footage of 3440 x 1440 with much movement, `-- looking`:
+
+| | by the card | by the processor |
+|---|---|---|
+| a small picture for the strip | 45 to 110 ms | 170 to 300 ms |
+| a large one, exactly | 90 to 160 ms | 350 to 590 ms |
+| playing footage of 60 a second | 56 pictures a second, 11 % of one core | 14 to 32, 170 % |
+| playing footage of 144 a second | 56 pictures a second, 14 % of one core | 12 to 20, 160 % |
+
+Playing takes 210 to 330 MB more, most of which is the decoder, and drawing the window about one millisecond a time.

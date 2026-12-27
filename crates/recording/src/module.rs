@@ -1,15 +1,18 @@
 //! Recording as a module of Core: the button with its panel, the pill while something is recorded, its files, and its commands.
 use crate::app::{here, App, Ask as Window, Door};
-use crate::live::{lock, Answer, Ask, Face, Going, Live, Pick, Real, Settings};
+use crate::footage::{Kind, Mark as Moment};
+use crate::live::{lock, Answer, Ask, Back, Background, Face, Going, Live, Pick, Real, Settings, Shelf};
 use crate::sound::Which;
 use crate::store::{Entry, Store, PAGE};
 use crate::trimmer::clock;
-use mantel_capture::store::when;
+use mantel_capture::store::{now, when};
+use mantel_protocol::files::{File, FileKind, Files};
 use mantel_protocol::item::*;
 use mantel_protocol::look::Look;
 use mantel_protocol::message::{code, ItemRef, Stop};
 use mantel_protocol::pipe::{connect, PipeName};
 use mantel_protocol::*;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -81,6 +84,61 @@ fn row(store: &Store, e: &Entry) -> Part {
     })
 }
 
+/// "1 hr 50 min".
+fn long(minutes: u64) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} hr"),
+        (h, m) => format!("{h} hr {m} min"),
+    }
+}
+/// What background recording shows all the time, so that nobody is recorded without seeing it.
+fn quiet(face: &Face) -> Vec<Part> {
+    let (role, label) = match &face.back {
+        Back::Off => return vec![],
+        Back::Runs => (Tone::Active, "Recording in the background"),
+        Back::Paused => (Tone::Neutral, "Background recording is paused"),
+        Back::Waits => (Tone::Neutral, "Background recording waits for the screen"),
+        Back::Full | Back::Broken(_) => (Tone::Warning, "Background recording has stopped"),
+    };
+    let mut out = vec![Part::Dot { role, label: label.into() }];
+    if face.back == Back::Runs && face.background.microphone {
+        out.push(Part::Icon { mark: Mark::Glyph("microphone".into()), label: Some("Microphone".into()) });
+    }
+    out
+}
+/// Background recording in the panel.
+fn background(face: &Face) -> Vec<Part> {
+    let mut out = vec![Part::Switch { label: "Background recording".into(), on: face.background.on, action: Action::new("background") }];
+    let state = match &face.back {
+        Back::Paused => Some("Paused"),
+        Back::Waits => Some("The screen is off"),
+        _ => None,
+    };
+    match &face.back {
+        Back::Full => out.push(Part::Note { text: "The disk is nearly full. Background recording goes on when there is room.".into(), role: Tone::Warning }),
+        Back::Broken(why) => out.push(Part::Note { text: why.clone(), role: Tone::Bad }),
+        _ => {}
+    }
+    match &face.back {
+        Back::Off => {}
+        Back::Paused => out.push(button("Resume", "play", ButtonRole::Normal, Action::new("background.resume"))),
+        _ => out.push(button("Pause", "pause", ButtonRole::Normal, Action::new("background.pause"))),
+    }
+    if face.back == Back::Runs {
+        out.push(button("Add marker", "flag", ButtonRole::Normal, Action::new("mark")));
+    }
+    let words: Vec<String> = state.map(String::from).into_iter().chain(face.kept.map(|m| format!("{} kept", long(m)))).collect();
+    if !words.is_empty() {
+        out.push(Part::Text { text: words.join(", "), role: TextRole::Caption });
+    }
+    if face.kept.is_some() {
+        out.push(button("Open timeline", "video", ButtonRole::Normal, Action::new("timeline")));
+        out.push(button("Delete all footage", "trash", ButtonRole::Danger, Action::new("footage.delete")));
+    }
+    out
+}
+
 /// What the bar gets to see.
 pub fn items(face: &Face, store: &Store) -> Items {
     let s = &face.settings;
@@ -129,10 +187,12 @@ pub fn items(face: &Face, store: &Store) -> Items {
         parts.push(Part::Note { text: "Instant replay needs a graphics card that encodes video.".into(), role: Tone::Warning });
     }
     let mut island = vec![Part::Icon { mark: Mark::Glyph("record".into()), label: Some("Recording".into()) }];
-    if face.replay {
+    island.extend(quiet(face));
+    if face.replay || face.back == Back::Runs {
         parts.push(save_replay(ButtonRole::Normal));
         island.push(save_replay(ButtonRole::Normal));
     }
+    parts.extend(background(face));
     parts.extend(store.newest().take(LAST).map(|e| row(store, e)));
     out.insert("island".into(), Item::Island(Island { label: "Recording".into(), parts: island, open: Some("panel".into()), action: None }));
     out.insert("panel".into(), Item::Panel(Panel { title: "Recording".into(), parts }));
@@ -162,10 +222,33 @@ impl Shown {
     }
 }
 
+/// How old a picture can be that is still marked. An older one only came late.
+const JUST: u64 = 60_000;
+/// The pictures that other modules have taken, by the newest one that is known of each.
+#[derive(Default)]
+struct Pictures(HashMap<String, u64>);
+impl Pictures {
+    /// Which of them have just been taken. What is there at first was there before.
+    fn fresh(&mut self, module: &str, all: &Files, now: u64) -> Vec<File> {
+        // The topic of a module that is off is empty.
+        if all.count.is_none() {
+            return vec![];
+        }
+        let newest = all.files.iter().map(|f| f.id).max().unwrap_or(0);
+        let Some(known) = self.0.insert(module.into(), newest) else { return vec![] };
+        self.0.insert(module.into(), newest.max(known));
+        all.files.iter().filter(|f| f.id > known && f.kind == FileKind::Picture && now.abs_diff(f.time) < JUST).cloned().collect()
+    }
+}
+
 struct Side {
     shown: Arc<Shown>,
     live: Sender<Ask>,
     door: Door,
+    shelf: Shelf,
+    /// Which other modules are on, and what they have taken.
+    on: Arc<Mutex<HashSet<String>>>,
+    pictures: Mutex<Pictures>,
     /// How Core calls us.
     module: String,
 }
@@ -199,6 +282,24 @@ impl Side {
             _ => self.door.ask(Window::Choose(pick, hear, answer)),
         }
     }
+    /// Listens to all other modules that make files.
+    fn modules(&self, conn: &Connection, all: &Value) {
+        let Ok(all) = serde_json::from_value::<names::Modules>(all.clone()) else { return };
+        let now: HashSet<String> = all.into_iter().filter(|(m, s)| s.state == names::ModuleState::On && *m != self.module).map(|(m, _)| m).collect();
+        let was = std::mem::replace(&mut *lock(&self.on), now.clone());
+        was.difference(&now).for_each(|m| conn.unsubscribe(&names::topic(m, files::FILES)));
+        for m in now.difference(&was) {
+            let (m, c, on) = (m.clone(), conn.clone(), self.on.clone());
+            conn.call_then(Call::new(names::CORE, names::MODULE_MANIFEST, json!({ "module": m })), move |u| {
+                let Update::Done(Outcome::Ok { value }) = u else { return };
+                let files = serde_json::from_value::<Manifest>(value).is_ok_and(|m| m.events.iter().any(|e| e.name == files::FILES));
+                // It may have ended in the meantime.
+                if files && lock(&on).contains(&m) {
+                    c.subscribe(&names::topic(&m, files::FILES));
+                }
+            });
+        }
+    }
     /// Settings are kept by Core, which tells us when they have changed.
     fn set(&self, conn: &Connection, key: &str, call: &Call, reply: Reply) {
         let input = json!({ "module": self.module, "key": key, "value": call.input["value"] });
@@ -216,13 +317,21 @@ impl Side {
 impl Handler for Side {
     fn started(&self, conn: &Connection) {
         conn.subscribe(names::LOOK);
+        conn.subscribe(names::MODULES);
         conn.subscribe(&names::settings_topic(&self.module));
     }
-    fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+    fn changed(&self, conn: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
         if topic == names::LOOK {
             self.door.ask(Window::Look(Look::read(data)));
         } else if topic == names::settings_topic(&self.module) {
-            self.ask(Ask::Set(Settings::read(data)));
+            self.ask(Ask::All(Settings::read(data), Background::read(data)));
+        } else if topic == names::MODULES {
+            self.modules(conn, data);
+        } else if let Some((module, files::FILES)) = names::split_topic(topic) {
+            for f in lock(&self.pictures).fresh(module, &Files::read(data), now()) {
+                // Without footage there is nothing to mark.
+                self.ask(Ask::Mark(Moment::new(Kind::Picture, f.time, Some(f.path)), Box::new(|_| {})));
+            }
         }
     }
     fn call(&self, conn: &Connection, call: Call, reply: Reply) {
@@ -235,7 +344,18 @@ impl Handler for Side {
             "pause" => self.ask(Ask::Pause(true, answer(reply))),
             "resume" => self.ask(Ask::Pause(false, answer(reply))),
             "replay.save" => self.ask(Ask::Save(answer(reply))),
-            key @ ("source" | "sound" | "microphone" | "replay") => self.set(conn, key, &call, reply),
+            key @ ("source" | "sound" | "microphone" | "replay" | "background") => self.set(conn, key, &call, reply),
+            "background.pause" => self.ask(Ask::Hold(true, answer(reply))),
+            "background.resume" => self.ask(Ask::Hold(false, answer(reply))),
+            "mark" => self.ask(Ask::Mark(Moment::new(Kind::Marker, now(), None), answer(reply))),
+            "timeline" => {
+                let footage = lock(&self.shelf).clone();
+                match footage {
+                    Some(f) => self.door.ask(Window::Timeline(f, self.shelf.clone(), answer(reply))),
+                    None => answer(reply)(Err("There is no footage yet.".into())),
+                }
+            }
+            "footage.delete" => self.ask(Ask::Forget(answer(reply))),
             "trim" => match self.path(&call) {
                 Some(_) => self.door.ask(Window::Trim(call.input["id"].as_u64().unwrap_or_default(), answer(reply))),
                 None => gone(reply),
@@ -310,9 +430,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             face.show();
         }),
     );
+    let live = live.with(Path::new(&launch.data));
+    let shelf = live.shelf();
     let app = App::new(store, to.clone())?;
     let door = app.door();
-    let side = Side { shown, live: to, door: door.clone(), module: launch.module.clone() };
+    let side = Side { shown, live: to, door: door.clone(), shelf, on: Arc::default(), pictures: Mutex::default(), module: launch.module.clone() };
     // When everything is written, the windows go too.
     let writes = std::thread::spawn(move || {
         live.run();
@@ -334,7 +456,6 @@ mod tests {
     use crate::read::tests::Folder;
     use crate::store::tests::video;
     use crate::tape::Hear;
-    use mantel_capture::store::now;
 
     #[test]
     fn the_items_fit_the_manifest() {
@@ -369,10 +490,57 @@ mod tests {
         assert!(serde_json::to_string(&items(&faces[2], &lock(&store))).unwrap().contains("1:01:23"));
     }
     #[test]
+    fn background_recording_can_always_be_seen() {
+        let (manifest, _) = Manifest::read(include_str!("../module.json")).unwrap();
+        let dir = Folder::new("items-back");
+        let store = Store::open(&dir.0).unwrap();
+        let on = Background { on: true, microphone: true, ..Background::default() };
+        let line = |back: Back, kept| {
+            let all = items(&Face { background: on.clone(), back, kept, ..Face::default() }, &store);
+            let found = check(&all, &manifest);
+            assert!(found.is_empty(), "{found:?}");
+            // It goes on all day. An update must not wait for it, as it does for an activity that is not of low urgency.
+            assert!(all.values().all(|i| !matches!(i, Item::Activity(a) if a.urgency != Urgency::Low)));
+            (serde_json::to_string(&all["island"]).unwrap(), serde_json::to_string(&all["panel"]).unwrap())
+        };
+        let (island, panel) = line(Back::Runs, Some(110));
+        assert!(island.contains(r#""role":"active""#) && island.contains("microphone") && island.contains("Save replay"));
+        assert!(panel.contains("1 hr 50 min kept") && panel.contains("background.pause") && panel.contains("footage.delete") && panel.contains("timeline"));
+        let (island, panel) = line(Back::Paused, Some(3));
+        assert!(!island.contains("active") && !island.contains("microphone") && panel.contains("Paused, 3 min kept") && panel.contains("background.resume"));
+        assert!(line(Back::Full, None).1.contains("nearly full") && line(Back::Broken("No folder.".into()), None).1.contains("No folder."));
+        assert!(line(Back::Broken("No card.".into()), None).0.contains(r#""role":"warning""#), "it is on and nothing is recorded");
+        assert!(!line(Back::Off, None).0.contains("dot"));
+    }
+    #[test]
+    fn only_pictures_that_were_just_taken_are_marked() {
+        let mut p = Pictures::default();
+        let all = |v: &[(u64, u64, &str)]| {
+            let files: Vec<Value> = v.iter().map(|(id, time, kind)| json!({ "id": id, "kind": kind, "path": "C:\\a.png", "name": "a", "time": time, "width": 1, "height": 1, "bytes": 1 })).collect();
+            Files::read(&json!({ "count": files.len(), "files": files }))
+        };
+        let ids = |v: Vec<File>| v.iter().map(|f| f.id).collect::<Vec<_>>();
+        let now = 10_000_000;
+        assert!(p.fresh("capture", &Files::read(&json!({})), now).is_empty());
+        assert!(p.fresh("capture", &all(&[(4, now, "picture")]), now).is_empty(), "it was there before");
+        assert_eq!(ids(p.fresh("capture", &all(&[(7, now - 500, "picture"), (6, now, "video"), (5, now - 100_000, "picture"), (4, now, "picture")]), now)), [7]);
+        assert!(p.fresh("capture", &Files::read(&json!({})), now).is_empty());
+        assert!(p.fresh("capture", &all(&[(7, now - 500, "picture")]), now).is_empty(), "the module was off for a moment");
+        // The very first one of a module that had none.
+        assert!(p.fresh("other", &all(&[]), now).is_empty());
+        assert_eq!(ids(p.fresh("other", &all(&[(1, now, "picture")]), now)), [1]);
+    }
+    #[test]
     fn the_settings_of_the_manifest_are_the_ones_that_are_read() {
         let (m, _) = Manifest::read(include_str!("../module.json")).unwrap();
         let all: serde_json::Map<String, Value> = m.settings.iter().map(|s| (s.key.clone(), s.default.clone())).collect();
-        assert_eq!(all.len(), 6);
-        assert_eq!(Settings::read(&Value::Object(all)), Settings::default());
+        assert_eq!(all.len(), 13);
+        let all = Value::Object(all);
+        assert_eq!(Settings::read(&all), Settings::default());
+        assert_eq!(Background::read(&all), Background::default());
+        assert!(!Background::default().on && !Background::default().microphone);
+        let v = json!({ "background": true, "background_hours": "0.5", "background_size": "100", "background_rate": "30", "background_fps": "144", "background_folder": "D:\\Footage" });
+        let b = Background::read(&v);
+        assert_eq!((b.on, b.long, b.bytes, b.bits, b.fps, b.folder), (true, 1800 * 90_000, 100 << 30, 30_000_000, 144, Some("D:\\Footage".into())));
     }
 }

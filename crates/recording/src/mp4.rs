@@ -19,6 +19,17 @@ impl Disk for File {
     }
 }
 
+/// A file in memory.
+impl Disk for io::Cursor<Vec<u8>> {
+    fn cut(&mut self, len: u64) -> io::Result<()> {
+        self.get_mut().truncate(len as usize);
+        Ok(())
+    }
+    fn settle(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Parts of a second in which the times of a video are counted. Sound counts its samples.
 pub const VIDEO_RATE: u32 = 90_000;
 pub const SOUND_RATE: u32 = 48_000;
@@ -116,6 +127,8 @@ impl Table {
 /// `ftyp` and the 16 bytes that become the head of all data.
 const FTYP: usize = 32;
 const HEAD: u64 = FTYP as u64;
+/// Where a mark of our own lies, see [`Writer::marked`].
+pub const MARK: u64 = HEAD + 16;
 
 pub struct Writer<D> {
     disk: D,
@@ -127,7 +140,11 @@ pub struct Writer<D> {
 }
 
 impl<D: Disk> Writer<D> {
-    pub fn new(mut disk: D, tracks: Vec<Track>) -> io::Result<Writer<D>> {
+    pub fn new(disk: D, tracks: Vec<Track>) -> io::Result<Writer<D>> {
+        Self::marked(disk, tracks, &[])
+    }
+    /// With a box that only we understand at [`MARK`]. Others pass over it, and it stays there when the file is finished.
+    pub fn marked(mut disk: D, tracks: Vec<Track>, mark: &[u8]) -> io::Result<Writer<D>> {
         let mut b = Boxes::default();
         b.put(b"ftyp", |b| {
             b.raw(b"isom");
@@ -136,6 +153,8 @@ impl<D: Disk> Writer<D> {
         });
         debug_assert_eq!(b.0.len(), FTYP);
         b.put(b"free", |b| b.raw(&[0; 8]));
+        debug_assert_eq!(b.0.len() as u64, MARK);
+        b.raw(mark);
         let tables: Vec<Table> = tracks.iter().map(|_| Table::default()).collect();
         moov(&mut b, &tracks, &tables, true);
         disk.seek(SeekFrom::Start(0))?;
@@ -209,6 +228,11 @@ impl<D: Disk> Writer<D> {
             }
         }
         Ok(())
+    }
+    /// Writes the mark again, which has to be as long as before.
+    pub fn mark(&mut self, mark: &[u8]) -> io::Result<()> {
+        self.disk.seek(SeekFrom::Start(MARK))?;
+        self.disk.write_all(mark)
     }
     /// What was written so far also survives a power cut.
     pub fn settle(&mut self) -> io::Result<()> {

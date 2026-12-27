@@ -65,6 +65,17 @@ impl<A> Ui<'_, '_, A> {
     pub fn has_focus(&self, id: impl Into<Id>) -> bool {
         !self.st.away && self.st.focus() == Some(id.into())
     }
+    /// This slider or grip is being pulled right now. Whoever wants to know when it is let go has to [`Ui::wake`].
+    pub fn holds(&self, id: impl Into<Id>) -> bool {
+        self.st.holds(id)
+    }
+    /// What a screen reader says about something that is on the view already, when a number alone says too little.
+    pub fn say(&mut self, id: impl Into<Id>, words: &str) {
+        let id = id.into();
+        if let Some(s) = self.rec.spots.iter_mut().rev().find(|s| s.id == id) {
+            s.value = Some(words.into());
+        }
+    }
     pub fn width(&self, s: &str, t: Type) -> f32 {
         let (size, weight) = self.t.font(t);
         self.p.measure(s, size, weight).ceil()

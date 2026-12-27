@@ -68,7 +68,7 @@ pub struct Tape<D: Disk> {
     count: Vec<i64>,
 }
 
-fn silence() -> &'static [u8] {
+pub fn silence() -> &'static [u8] {
     static ONE: OnceLock<Vec<u8>> = OnceLock::new();
     ONE.get_or_init(|| Aac::new().and_then(|mut a| a.put(&[0.0; PACKET as usize * 2 * 6])).ok().and_then(|p| p.into_iter().last()).map(|p| p.1).unwrap_or_default())
 }
