@@ -12,3 +12,7 @@ smooth-core.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+
+[dev-dependencies]
+# Its hook for Win+Shift+S sits in the same chain as ours. Only to test the two together.
+mantel-hub.workspace = true

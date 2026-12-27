@@ -805,6 +805,11 @@ fn shortcut_calls_its_command_while_the_module_is_on() {
     let process = bar.ok("counter", "process", json!({})).as_u64();
     assert_eq!(process, board.0.lock().unwrap().forward.map(u64::from), "it may come to the front");
 
+    // Or the bar has heard the keys, because its hook comes first.
+    let input = json!({ "module": "counter", "shortcut": "add" });
+    assert_eq!(bar.ask(names::CORE, names::SHORTCUT_PRESS, input.clone()), Outcome::ok(Value::Null));
+    bar.wait("counter/items", "one more", |v| number(v) == Some(before + 2));
+
     // It is lost with its module, and the bar hears of it because nobody else could say so.
     assert!(board.press("Ctrl+Alt+L"));
     assert!(matches!(bar.core(names::MODULE_OFF, "counter"), Outcome::Ok { .. }));
@@ -812,6 +817,7 @@ fn shortcut_calls_its_command_while_the_module_is_on() {
     assert_eq!((&ended["module"], &ended["title"]), (&json!("counter"), &json!("Count slowly")));
     shortcut(&bar, ShortcutState::Off, "Ctrl+Shift+K");
     assert!(!board.press("Ctrl+Shift+K"), "the keys are given back");
+    assert!(matches!(bar.ask(names::CORE, names::SHORTCUT_PRESS, input), Outcome::Failed { code, .. } if code == "no_shortcut"));
     assert!(matches!(bar.core(names::MODULE_ON, "counter"), Outcome::Ok { .. }));
     shortcut(&bar, ShortcutState::On, "Ctrl+Shift+K");
 }

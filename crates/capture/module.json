@@ -14,6 +14,6 @@
     { "name": "delete", "about": "Deletes a saved picture.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } }, "destructive": true }
   ],
   "events": [{ "name": "items", "about": "The camera button, and the last picture." }, { "name": "files", "about": "The latest pictures." }],
-  "shortcuts": [{ "id": "shoot", "title": "Take a picture", "command": "shoot", "keys": "Ctrl+Shift+S" }],
+  "shortcuts": [{ "id": "shoot", "title": "Take a picture", "command": "shoot", "keys": "Win+Shift+S" }],
   "needs": [{ "what": "screen", "why": "To take pictures of it." }, { "what": "clipboard", "why": "To copy them." }]
 }

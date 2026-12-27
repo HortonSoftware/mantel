@@ -4,12 +4,14 @@
 //! - [`home`]: the folder with everything in it. [`log`]: a small log that never has contents.
 //! - [`store`]: settings and what Core remembers, written so that a crash loses nothing.
 //! - [`process`]: starting a program that ends with us. [`supervisor`]: which modules run; one thread decides.
-//! - [`shortcuts`]: which module has which keys. [`keyboard`]: taking them from Windows.
+//! - [`shortcuts`]: which module has which keys. [`keyboard`]: taking them from Windows. [`hook`]: the one pair that Windows
+//!   does not give away.
 //! - [`relay`]: the conversations, each on threads of its own.
 //! - [`client`]: the command line.
 
 pub mod client;
 pub mod home;
+pub mod hook;
 pub mod keyboard;
 pub mod log;
 pub mod process;

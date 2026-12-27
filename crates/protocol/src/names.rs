@@ -29,6 +29,8 @@ pub const MODULE_MANIFEST: &str = "module.manifest";
 pub const SETTINGS_SET: &str = "settings.set";
 /// Command: a [`ShortcutInput`].
 pub const SHORTCUT_SET: &str = "shortcut.set";
+/// Command: a [`ShortcutInput`], whose `keys` say nothing here. As if the keys had been pressed, for whoever hears them before Core does.
+pub const SHORTCUT_PRESS: &str = "shortcut.press";
 /// Command without input. Tries those again that somebody else had.
 pub const SHORTCUTS_RETRY: &str = "shortcuts.retry";
 /// Command without input. Looks for modules that came or went; those that run are left alone. Answers with [`Modules`].

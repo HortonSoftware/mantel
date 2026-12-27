@@ -458,6 +458,11 @@ impl Modules {
     pub fn installed(&self) -> &BTreeMap<String, Installed> {
         &self.1.installed
     }
+    /// The module, the id and the state of the shortcut that answers these keys now.
+    pub fn with_keys(&self, keys: &str) -> Option<(&str, &str, &ShortcutStatus)> {
+        let all = self.1.installed.iter().flat_map(|(m, i)| i.shortcuts.iter().map(move |(id, s)| (m.as_str(), id.as_str(), s)));
+        all.into_iter().find(|(_, _, s)| s.state == names::ShortcutState::On && s.keys.as_deref() == Some(keys))
+    }
     fn all(&self) -> impl Iterator<Item = (ItemRef, &Item)> {
         self.0.iter().flat_map(|(module, m)| m.items.iter().map(move |(id, i)| (at(module, id), i)))
     }
@@ -933,7 +938,7 @@ mod tests {
         use mantel_protocol::json;
         let mut m = Modules::default();
         assert!(!m.core());
-        let shortcuts = json!({ "capture": { "shoot": { "title": "Take a picture", "keys": "Ctrl+Shift+S", "state": "taken" } } });
+        let shortcuts = json!({ "capture": { "shoot": { "title": "Take a picture", "keys": "Win+Shift+S", "state": "taken" } } });
         assert!(m.hear(News::Shortcuts(serde_json::from_value(shortcuts).unwrap())).settings);
         let all = json!({
             "capture": { "state": "off", "name": "Capture", "version": "1.0.0" }, "odd": { "state": "a word from later" },
@@ -942,6 +947,11 @@ mod tests {
         let c = m.hear(News::Installed(installed(&all)));
         assert_eq!(c, Changed { settings: true, ..Changed::default() });
         assert!(m.core() && m.islands().next().is_none());
+        assert!(m.with_keys("Win+Shift+S").is_none(), "somebody else has them");
+        let on = json!({ "capture": { "shoot": { "title": "Take a picture", "keys": "Win+Shift+S", "state": "on" } } });
+        m.hear(News::Shortcuts(serde_json::from_value(on).unwrap()));
+        assert_eq!(m.with_keys("Win+Shift+S").map(|s| (s.0, s.1)), Some(("capture", "shoot")));
+        assert!(m.with_keys("Ctrl+Shift+S").is_none());
         let [a, b] = [&m.installed()["capture"], &m.installed()["sync"]];
         assert_eq!((a.state(), a.wanted(), a.shortcuts.len()), ("Off", false, 1));
         assert_eq!((b.name.as_str(), b.wanted(), b.why.as_deref()), ("sync", false, Some("it ended by itself with 1")));

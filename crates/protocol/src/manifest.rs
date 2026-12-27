@@ -372,9 +372,15 @@ impl Keys {
         Ok(k)
     }
 
+    /// Win+Shift+S, the only keys with Win that a module may have. They mean "take a picture" to everybody, so a module for that
+    /// is expected to answer them. Windows has them for its Snipping Tool, and Core takes them in a way of its own.
+    pub fn is_snip(&self) -> bool {
+        self.win && self.shift && !self.ctrl && !self.alt && self.key == "S"
+    }
+
     /// Whether a module may have them at all. Whether somebody has them already only Windows knows.
     pub fn free(&self) -> Result<(), String> {
-        if self.win {
+        if self.win && !self.is_snip() {
             return Err("keys with Win belong to Windows and the bar".into());
         }
         let windows = match self.key.as_str() {
@@ -396,7 +402,7 @@ impl Keys {
 
 impl std::fmt::Display for Keys {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        for (held, name) in [(self.ctrl, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+"), (self.win, "Win+")] {
+        for (held, name) in [(self.win, "Win+"), (self.ctrl, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+")] {
             if held {
                 f.write_str(name)?;
             }
@@ -490,7 +496,7 @@ mod tests {
     #[test]
     fn keys_are_read_and_written_one_way() {
         assert_eq!(Keys::parse(" shift + CTRL+ s").unwrap().to_string(), "Ctrl+Shift+S");
-        for ok in ["F13", "PrintScreen", "Alt+Win+R", "Alt+1"] {
+        for ok in ["F13", "PrintScreen", "Win+Alt+R", "Win+Shift+S", "Alt+1"] {
             assert_eq!(Keys::parse(ok).unwrap().to_string(), ok);
         }
         for bad in ["", "S", "Shift+S", "Ctrl+", "Ctrl+Ctrl+S", "Ctrl+S+D", "F25", "Ctrl+ä", "Hyper+S"] {
@@ -500,10 +506,10 @@ mod tests {
 
     #[test]
     fn keys_that_no_module_may_have() {
-        for no in ["Win+S", "Ctrl+Alt+Delete", "Alt+Tab", "Ctrl+Shift+Escape", "Alt+F4", "Alt+Space", "Ctrl+F12"] {
+        for no in ["Win+S", "Win+Shift+A", "Win+Ctrl+Shift+S", "Win+Alt+Shift+S", "Win+Shift+PrintScreen", "Ctrl+Alt+Delete", "Alt+Tab", "Ctrl+Shift+Escape", "Alt+F4", "Alt+Space", "Ctrl+F12"] {
             assert!(Keys::parse(no).unwrap().free().is_err(), "{no}");
         }
-        for yes in ["Ctrl+Shift+S", "PrintScreen", "Ctrl+Delete", "Ctrl+F4", "Ctrl+Space"] {
+        for yes in ["Ctrl+Shift+S", "shift+win+s", "PrintScreen", "Ctrl+Delete", "Ctrl+F4", "Ctrl+Space"] {
             assert_eq!(Keys::parse(yes).unwrap().free(), Ok(()), "{yes}");
         }
         let mut m = good();

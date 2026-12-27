@@ -381,6 +381,10 @@ impl Shared {
                 Ok(input) => return self.ask(Ask::Shortcut(input, reply)),
                 Err(o) => o,
             },
+            names::SHORTCUT_PRESS => match read::<ShortcutInput>(call.input) {
+                Ok(input) => return self.ask(Ask::Press(input, reply)),
+                Err(o) => o,
+            },
             names::SHORTCUTS_RETRY => return self.ask(Ask::Shortcuts(reply)),
             names::MODULES_SCAN => return self.ask(Ask::Scan(reply)),
             names::QUIT => return self.quit(Some(reply)),

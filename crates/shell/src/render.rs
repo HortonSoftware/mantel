@@ -434,7 +434,7 @@ fn installed(st: &mut State, few: bool) {
     st.ext.hear(News::Settings("capture".into(), serde_json::from_value(settings).unwrap_or_default()));
     let shortcuts = json!({ "capture": {
         "record": { "title": "Record the screen", "keys": "Ctrl+Shift+R", "state": "on" },
-        "shoot": { "title": "Take a picture", "keys": "Ctrl+Shift+S", "state": "taken", "own": true },
+        "shoot": { "title": "Take a picture", "keys": "Win+Shift+S", "state": "taken", "own": true },
         "text": { "title": "Read the text in a picture", "state": "none" },
         "window": { "title": "Take a picture of a window", "keys": "Ctrl+Alt+W", "state": "taken", "by": "Library" }
     } });

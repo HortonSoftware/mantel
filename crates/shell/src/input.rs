@@ -9,6 +9,7 @@ use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
 use mantel_protocol::manifest::Keys;
+use mantel_protocol::{json, names};
 use smooth_core::config::{Bar, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
@@ -1136,6 +1137,12 @@ impl App {
     }
     /// What Windows does with Win and a letter. Only asked for when Windows did not get to see the keys.
     fn native(&mut self, k: VIRTUAL_KEY, shift: bool) {
+        // Our hook came before that of Core, which takes these from Windows.
+        if let (VK_S, true, Some((module, id, s))) = (k, shift, self.st.ext.with_keys("Win+Shift+S")) {
+            let press = crate::acts::core(&s.title, names::SHORTCUT_PRESS, json!({ "module": module, "shortcut": id }));
+            self.modules.ask(press, false);
+            return;
+        }
         let program = match k {
             VK_L => return util::session::lock(),
             VK_UP | VK_DOWN => return wins::resize(wins::foreground(), k == VK_UP),
@@ -1426,6 +1433,7 @@ mod tests {
             assert_eq!(keys(k, held), "Unfit", "{k:?}");
         }
         assert_eq!(heard(VK_S, [false; 3], true), Heard::Unfit);
+        assert!(matches!(heard(VK_S, [false, false, true], true), Heard::Keys(k) if k.to_string() == "Win+Shift+S"));
         // Every name is one that Core knows.
         for k in [VK_SPACE, VK_RETURN, VK_BACK, VK_INSERT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT] {
             assert!(matches!(heard(k, [true, false, true], false), Heard::Keys(_)), "{k:?}");
