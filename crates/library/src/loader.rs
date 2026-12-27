@@ -2,7 +2,7 @@
 //! every pass which ones it wants, the nearest first. What nobody wants any more is not even begun.
 use crate::lock;
 use mantel_kit::compose::Bitmap;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +36,10 @@ impl Want {
     fn place(&self) -> Place {
         (self.key, self.large)
     }
+    /// What is read for this one will also do for a place of that size.
+    fn does_for(&self, other: &Want) -> bool {
+        self.place() == other.place() && self.w >= other.w && self.h >= other.h
+    }
     /// Pixels that are at most needed for a picture of this size.
     pub fn size(&self, w: u32, h: u32) -> (u32, u32) {
         let (kw, kh) = (self.w as f64 / w.max(1) as f64, self.h as f64 / h.max(1) as f64);
@@ -66,7 +70,8 @@ pub type Read = dyn Fn(&Want) -> Got + Send + Sync;
 struct Desk {
     /// The next one is the last.
     todo: Vec<Want>,
-    busy: HashSet<Place>,
+    /// Being read, never two for the same place: the smaller one could otherwise come last and stay.
+    busy: Vec<Want>,
     done: Vec<(Want, Got)>,
     over: bool,
 }
@@ -134,7 +139,8 @@ impl Loader {
             }
         }
         let mut d = lock(&self.shared.desk);
-        new.retain(|w| !d.busy.contains(&w.place()) && !d.done.iter().any(|(x, _)| x.place() == w.place()));
+        // A place that has grown since its reading began is read again after that. The window does not ask a second time.
+        new.retain(|w| !d.busy.iter().chain(d.done.iter().map(|(x, _)| x)).any(|x| x.does_for(w)));
         new.reverse();
         d.todo = new;
         if !d.todo.is_empty() {
@@ -204,16 +210,21 @@ fn work(s: &Shared, read: &Read, tell: &(dyn Fn() + Send + Sync)) {
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let mut d = lock(&s.desk);
     while !d.over {
-        let Some(w) = d.todo.pop() else {
+        let next = d.todo.iter().rposition(|w| d.busy.iter().all(|b| b.place() != w.place()));
+        let Some(w) = next.map(|i| d.todo.remove(i)) else {
             d = s.more.wait(d).unwrap_or_else(|e| e.into_inner());
             continue;
         };
-        d.busy.insert(w.place());
+        d.busy.push(w.clone());
         drop(d);
         // A file that brings the reading down must not take the thread along.
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&w))).unwrap_or(Got::Unreadable);
         d = lock(&s.desk);
-        d.busy.remove(&w.place());
+        d.busy.retain(|b| b.place() != w.place());
+        if !matches!(got, Got::Picture(_)) {
+            // In a larger size it would be no better.
+            d.todo.retain(|t| t.place() != w.place());
+        }
         d.done.push((w, got));
         if !d.over && !s.told.swap(true, Ordering::AcqRel) {
             drop(d);
@@ -368,6 +379,37 @@ mod tests {
         all(&mut l, &told);
         assert_eq!(*lock(&count), 3);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+    #[test]
+    fn a_place_that_grows_while_its_file_is_read_gets_the_larger_picture() {
+        let read = Arc::new(Mutex::new(vec![]));
+        let (go, gate) = channel::<()>();
+        let (seen, gate) = (read.clone(), Mutex::new(gate));
+        let (mut l, told) = loader(LIMIT, move |w| {
+            lock(&seen).push((w.key, w.w));
+            let _ = lock(&gate).recv_timeout(LONG);
+            if w.key == 2 {
+                return Got::Unreadable;
+            }
+            Got::Picture(Pixels { w: w.w, h: w.h, bgra: vec![0; w.w as usize * w.h as usize * 4] })
+        });
+        let sized = |key, s| Want { w: s, h: s, ..want(key) };
+        l.want(vec![sized(1, 100), sized(2, 100)]);
+        while lock(&read).len() < 2 {
+            std::thread::yield_now();
+        }
+        // Said once, as the window does.
+        l.want(vec![sized(1, 800), sized(2, 800)]);
+        (0..4).for_each(|_| go.send(()).unwrap());
+        all(&mut l, &told);
+        assert_eq!(l.picture(1, false).unwrap().w, 800);
+        assert!(l.unreadable(2, false));
+        let mut seen = lock(&read).clone();
+        seen.sort();
+        assert_eq!(seen, [(1, 100), (1, 800), (2, 100)], "what cannot be read is not tried again");
+        // A smaller place needs nothing new.
+        l.want(vec![sized(1, 300)]);
+        assert!(l.idle());
     }
     #[test]
     fn a_picture_is_read_no_larger_than_its_place() {
