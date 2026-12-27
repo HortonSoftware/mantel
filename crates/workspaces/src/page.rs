@@ -64,6 +64,13 @@ pub struct Draft {
     sort: usize,
     path: Line,
     args: Line,
+    /// Something other than the name is different.
+    touched: bool,
+}
+impl Draft {
+    fn changed(&self) -> bool {
+        self.touched || self.name.text() != self.set.name || !self.path.text().trim().is_empty()
+    }
 }
 
 pub struct Page {
@@ -157,6 +164,7 @@ impl Page {
             sort: 0,
             path: Line::default(),
             args: Line::default(),
+            touched: false,
         });
     }
     fn came(&mut self) {
@@ -365,6 +373,15 @@ impl Page {
                 w.stop();
                 Ok(())
             }
+            // The bar can ask for another one while this one is being written.
+            Do::New | Do::Edit(_) if self.draft.as_ref().is_some_and(Draft::changed) => {
+                let id = if let Do::Edit(id) = act { id } else { 0 };
+                if self.draft.as_ref().is_some_and(|d| d.set.id == id) {
+                    Ok(())
+                } else {
+                    Err("Save or cancel this one first.".into())
+                }
+            }
             Do::New | Do::Edit(_) => {
                 self.edit(if let Do::Edit(id) = act { Some(id) } else { None });
                 return;
@@ -395,6 +412,7 @@ impl Page {
             }
             Do::Belongs(_) | Do::Remove(_) | Do::Sort | Do::Now | Do::Shortcut => {
                 let Some(d) = &mut self.draft else { return };
+                d.touched |= act != Do::Sort;
                 match (act, value) {
                     (Do::Belongs(i), v) if i < d.on.len() => d.on[i] = if let Some(Value::On(on)) = v { on } else { !d.on[i] },
                     (Do::Remove(i), _) if i < d.on.len() => {
@@ -470,7 +488,8 @@ impl Page {
                 if !path.to_lowercase().ends_with(".exe") {
                     return Err("A program ends with .exe. Add anything else as a file.".into());
                 }
-                let args = crate::desk::split(&d.args.text());
+                // The first word of a line is taken for the program, and by other rules.
+                let args = crate::desk::split(&format!("x {}", d.args.text())).split_off(1);
                 vec![by_hand(crate::desk::name_of(&path), What::Program { path: path.clone(), args, folder: None })]
             }
             _ => {
@@ -481,6 +500,7 @@ impl Page {
         };
         d.on.extend(new.iter().map(|_| true));
         d.set.items.extend(new);
+        d.touched = true;
         (d.path, d.args) = (Line::default(), Line::default());
         Ok(())
     }
@@ -604,6 +624,21 @@ mod tests {
         assert_eq!((s.items[0].place.unwrap().area.x, s.items[1].place.unwrap().screen), (-1850, 2));
     }
     #[test]
+    fn what_is_being_written_is_not_lost_to_another_one() {
+        let f = Folder::new();
+        let (mut p, _) = page(&f);
+        let id = p.work.make("Work").unwrap();
+        does(&mut p, Do::New, None);
+        does(&mut p, Do::Edit(id), None);
+        assert_eq!(p.draft.as_ref().unwrap().set.id, id, "nothing had been written yet");
+        does(&mut p, Do::Belongs(1), None);
+        does(&mut p, Do::New, None);
+        let d = p.draft.as_ref().unwrap();
+        assert!(d.set.id == id && !d.on[1] && p.trouble.is_some());
+        does(&mut p, Do::Edit(id), None);
+        assert!(!p.draft.as_ref().unwrap().on[1] && p.trouble.is_none());
+    }
+    #[test]
     fn it_asks_before_it_deletes() {
         let f = Folder::new();
         let (mut p, _) = page(&f);
@@ -634,6 +669,10 @@ mod tests {
         assert_eq!(add(0, &format!("\"{folder}\""), "").unwrap().what, What::Folder { path: folder.clone() });
         assert_eq!(add(2, "example.com/boats", "").unwrap().name, "example.com");
         assert_eq!(add(3, &me, "--one \"two words\"").unwrap().what, What::Program { path: me.clone(), args: vec!["--one".into(), "two words".into()], folder: None });
+        for (line, words) in [(" --one", vec!["--one"]), ("--name=\"two words\" x", vec!["--name=two words", "x"]), ("", vec![])] {
+            let What::Program { args, .. } = add(3, &me, line).unwrap().what else { panic!() };
+            assert_eq!(args, words, "{line}");
+        }
         assert_eq!(add(4, &folder, "").unwrap().name, "Harbour \u{b7} Editor");
         for (sort, path) in [(0, &*me), (0, r"\\there\share"), (1, &*folder), (2, "file:///c:/a"), (3, &*folder), (4, "Harbour")] {
             assert!(add(sort, path, "").is_none(), "{path}");
@@ -642,6 +681,6 @@ mod tests {
         does(&mut p, Do::Remove(n - 1), None);
         does(&mut p, Do::Name, text("Code"));
         does(&mut p, Do::Save, None);
-        assert_eq!(saved(&p)[0].items.iter().filter(|i| i.hand).count(), 3);
+        assert_eq!(saved(&p)[0].items.iter().filter(|i| i.hand).count(), 6);
     }
 }

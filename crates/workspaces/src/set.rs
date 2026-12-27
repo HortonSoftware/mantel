@@ -124,7 +124,7 @@ pub fn stem(path: &str) -> String {
 }
 pub fn kind(path: &str) -> Kind {
     match stem(path).as_str() {
-        "chrome" | "msedge" | "firefox" | "brave" | "vivaldi" | "opera" | "chromium" | "librewolf" | "zen" | "arc" => Kind::Browser,
+        "chrome" | "msedge" | "firefox" | "brave" | "vivaldi" | "opera" | "chromium" | "librewolf" | "zen" | "arc" | "chrome_proxy" | "msedge_proxy" | "brave_proxy" | "vivaldi_proxy" => Kind::Browser,
         "code" | "code - insiders" | "vscodium" | "cursor" | "windsurf" | "zed" | "sublime_text" => Kind::Restores,
         "windowsterminal" | "mintty" | "cmd" | "powershell" | "pwsh" | "alacritty" | "wezterm-gui" => Kind::Terminal,
         "java" | "javaw" | "python" | "pythonw" | "py" | "pyw" | "node" | "electron" | "dotnet" | "wscript" | "cscript" | "mshta" | "rundll32" | "msiexec" | "applicationframehost" | "conhost" => {
@@ -174,13 +174,21 @@ impl Item {
         match &self.what {
             What::File { path } => named(path).map(|n| n.rsplit_once('.').map_or(n.clone(), |(a, _)| a.to_string())),
             What::Program { path, args, .. } if kind(path) != Kind::Terminal => {
-                let p = args.iter().find(|a| is_path(a))?;
+                // What follows a switch may be anything, such as a folder for settings. Only of editors we know that it is not.
+                let switch = |a: &str| kind(path) != Kind::Restores && a.starts_with(['-', '/']) && !a.contains(['=', ':']);
+                let p = args.iter().enumerate().find(|(i, a)| is_path(a) && !(*i > 0 && switch(&args[i - 1])))?.1;
                 // Many programs show the name of a document without its end.
                 named(p).map(|n| n.rsplit_once('.').filter(|(a, _)| !a.is_empty()).map_or(n.clone(), |(a, _)| a.to_string()))
             }
             _ => None,
         }
     }
+}
+
+/// Whether a title has this name in it, and not only as a part of a longer word. Both in small letters.
+pub fn says(title: &str, name: &str) -> bool {
+    let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    !name.is_empty() && title.match_indices(name).any(|(i, _)| !letter(title[..i].chars().next_back()) && !letter(title[i + name.len()..].chars().next()))
 }
 
 /// On a drive of this computer. One in the network is not even looked at, because Windows would sign in there.
@@ -251,6 +259,8 @@ mod tests {
         assert_eq!(item(run("Code.exe", &["-n", r"C:\Work\Harbour\"])).wants().as_deref(), Some("harbour"));
         assert_eq!(item(run("notepad.exe", &[r"C:\Work\List.final.txt"])).wants().as_deref(), Some("list.final"));
         assert_eq!(item(run("cmd.exe", &[r"C:\Work"])).wants(), None);
+        assert_eq!(item(run("boat.exe", &["--data", r"C:\Work\Data"])).wants(), None, "its title would never say so");
+        assert!(says("plan.pdf - reader", "plan") && says("* plan", "plan") && !says("planet - reader", "plan") && !says("webapp", "app"));
         assert_eq!(item(What::File { path: "C:/a/Plan.PDF".into() }).wants().as_deref(), Some("plan"));
         assert!(!item(run("java.exe", &[])).can_start() && item(run("boat.exe", &[])).can_start());
         assert!(Item { hand: true, ..item(run("python.exe", &[r"C:\a.py"])) }.can_start());

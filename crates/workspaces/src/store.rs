@@ -4,15 +4,17 @@ use crate::desk::{seal, unseal};
 use crate::set::{Set, KEYS, LONGEST};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const SETS: &str = "sets.bin";
 const DAYS: &str = "days.bin";
 const MOST: usize = 50;
+/// A sign-in shorter than this, in milliseconds, may only be one of several restarts.
+const LIVED: i64 = 10 * 60_000;
 pub const GONE: &str = "It is not there any more.";
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Kept {
     next: u64,
     sets: Vec<Set>,
@@ -25,6 +27,10 @@ pub struct Snap {
     pub signed: i64,
     pub time: u64,
     pub set: Set,
+}
+/// Whether that sign-in had lasted for a while at this time. It counts from 1601, in ten millionths of a second.
+pub fn lived(signed: i64, at: u64) -> bool {
+    at as i64 > signed / 10_000 - 11_644_473_600_000 + LIVED
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Days {
@@ -63,7 +69,11 @@ fn read<T: DeserializeOwned + Default>(folder: &Path, name: &str) -> io::Result<
 fn write<T: Serialize>(folder: &Path, name: &str, v: &T) -> Result<(), String> {
     let (file, new) = (folder.join(name), folder.join(format!("{name}.new")));
     let put = || -> io::Result<()> {
-        std::fs::write(&new, seal(&serde_json::to_vec(v)?).map_err(io::Error::other)?)?;
+        let mut f = std::fs::File::create(&new)?;
+        f.write_all(&seal(&serde_json::to_vec(v)?).map_err(io::Error::other)?)?;
+        // Or after a power cut the new name could stand for a file with nothing in it.
+        f.sync_all()?;
+        drop(f);
         std::fs::rename(&new, &file)
     };
     put().map_err(|e| format!("It could not be saved: {}", e.kind()))
@@ -76,8 +86,9 @@ impl Store {
         kept.next = kept.next.max(kept.sets.iter().map(|s| s.id + 1).max().unwrap_or(1));
         Ok(Store { folder: folder.into(), kept, days: read(folder, DAYS)? })
     }
-    fn write(&self) -> Result<(), String> {
-        write(&self.folder, SETS, &self.kept)
+    /// What could not be written does not count, or trying again would keep it twice.
+    fn write(&mut self, old: Kept) -> Result<(), String> {
+        write(&self.folder, SETS, &self.kept).inspect_err(|_| self.kept = old)
     }
 
     pub fn sets(&self) -> &[Set] {
@@ -108,6 +119,7 @@ impl Store {
         if at.is_none() && self.kept.sets.len() >= MOST {
             return Err(format!("There are {MOST} already."));
         }
+        let old = self.kept.clone();
         for s in &mut self.kept.sets {
             s.key.take_if(|k| Some(*k) == set.key);
         }
@@ -124,15 +136,15 @@ impl Store {
                 self.kept.next - 1
             }
         };
-        self.write().map(|()| id)
+        self.write(old).map(|()| id)
     }
     pub fn delete(&mut self, id: u64) -> Result<(), String> {
-        let n = self.kept.sets.len();
+        let old = self.kept.clone();
         self.kept.sets.retain(|s| s.id != id);
-        if self.kept.sets.len() == n {
+        if self.kept.sets.len() == old.sets.len() {
             return Err(GONE.into());
         }
-        self.write()
+        self.write(old)
     }
 
     fn write_days(&self) -> Result<(), String> {
@@ -140,8 +152,11 @@ impl Store {
     }
     /// Once at the start. What was open at the sign-in before is now what can be offered.
     pub fn sign_in(&mut self, signed: i64) {
-        if self.days.today.as_ref().is_some_and(|t| t.signed != signed) {
-            self.days = Days { before: self.days.today.take(), ..Days::default() };
+        if let Some(today) = self.days.today.take_if(|t| t.signed != signed) {
+            // After an update Windows may start twice. The few windows of the time between are not what was open yesterday.
+            let fuller = |b: &Snap| !lived(today.signed, today.time) && today.set.items.len() < b.set.items.len();
+            let before = self.days.before.take().filter(fuller).unwrap_or(today);
+            self.days = Days { before: Some(before), ..Days::default() };
             // If the disk is full it is done again at the next start, and offered again.
             let _ = self.write_days();
         }
@@ -216,6 +231,40 @@ pub(crate) mod tests {
         assert!(again.save(new("New", None)).unwrap() > b, "no number is given twice");
         std::fs::write(f.0.join(SETS), "{").unwrap();
         assert!(Store::open(&f.0).unwrap().sets().is_empty() && f.0.join("sets.bin.broken").exists());
+    }
+    #[test]
+    fn what_could_not_be_written_is_not_there_twice_later() {
+        let f = Folder::new();
+        let mut s = Store::open(&f.0).unwrap();
+        let a = s.save(new("Work", Some(1))).unwrap();
+        // Nothing can be written where a folder stands.
+        let way = f.0.join("sets.bin.new");
+        std::fs::create_dir(&way).unwrap();
+        assert!(s.save(new("Code", Some(1))).is_err() && s.delete(a).is_err());
+        assert_eq!((s.sets().len(), s.with_key(1).map(|s| s.id)), (1, Some(a)));
+        std::fs::remove_dir(&way).unwrap();
+        s.save(new("Code", None)).unwrap();
+        assert_eq!(Store::open(&f.0).unwrap().sets().len(), 2);
+    }
+    #[test]
+    fn a_restart_in_between_does_not_take_the_place_of_yesterday() {
+        let f = Folder::new();
+        // Signed in at this time, in the way of Windows.
+        let day = |d: i64| (11_644_473_600_000 + 1_790_000_000_000 + d * 86_400_000) * 10_000;
+        let at = |d: i64, minutes: u64| 1_790_000_000_000 + d as u64 * 86_400_000 + minutes * 60_000;
+        let snap = |d: i64, minutes, n: usize| Snap { signed: day(d), time: at(d, minutes), set: Set { items: vec![item("boat.exe", "", area(0, 0, 900, 600)); n], ..new("x", None) } };
+        let many = |s: &Store| s.before().unwrap().set.items.len();
+        let mut s = Store::open(&f.0).unwrap();
+        s.today(snap(0, 300, 5));
+        s.sign_in(day(1));
+        s.offer(Some(9));
+        s.today(snap(1, 1, 1));
+        s.sign_in(day(2));
+        assert_eq!((many(&s), s.unasked(), s.offered()), (5, true, None));
+        // Whoever has worked with one window all day had one window.
+        s.today(snap(2, 300, 1));
+        s.sign_in(day(3));
+        assert_eq!(many(&s), 1);
     }
     #[test]
     fn the_day_before_is_offered_once() {

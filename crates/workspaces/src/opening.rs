@@ -14,6 +14,8 @@ pub const LIMIT: u64 = 60_000;
 const APART: u64 = 300;
 /// So long a new window has to be there before it counts.
 const SETTLE: u64 = 700;
+/// The same for one without a frame that is not like any that is waited for. Many programs show such a picture while they start.
+const BARE: u64 = 12_000;
 /// So long a new window may show something else than what it was opened for.
 const LOADING: u64 = 5_000;
 /// So long a window that has just come is watched, in case it places itself.
@@ -76,6 +78,8 @@ struct Group {
     came: Option<u64>,
     /// How many had come before the last start.
     before: usize,
+    /// It was started shortly before this opening began, and until then its window may still come.
+    hold: u64,
 }
 
 pub struct Opening {
@@ -103,11 +107,25 @@ impl Opening {
         Opening { targets: targets(&set, screens), phases: vec![Phase::Wait; set.items.len()], groups, begun: now, first: HashMap::new(), started: None, looked: false, set }
     }
 
+    /// The same was started a moment ago, by an opening that was ended. It is not started again before `until`.
+    pub fn wait_for(&mut self, what: &What, until: u64) {
+        for g in &mut self.groups {
+            if self.set.items[g.items[0]].what == *what {
+                g.hold = until;
+            }
+        }
+    }
+    /// What has been started without a window so far.
+    pub fn pending(&self) -> Vec<(What, u64)> {
+        let none = |g: &&Group| g.starts > 0 && g.items.iter().any(|i| self.phases[*i] == Phase::Wait);
+        self.groups.iter().filter(none).map(|g| (self.set.items[g.items[0]].what.clone(), g.started)).collect()
+    }
+
     /// It could not be started.
     pub fn failed(&mut self, item: usize, why: Why) {
         let what = self.set.items[item].what.clone();
         for (i, p) in self.phases.iter_mut().enumerate() {
-            if self.set.items[i].what == what && *p == Phase::Wait {
+            if self.set.items[i].what == what && matches!(p, Phase::Wait | Phase::Done(None)) {
                 *p = Phase::Gone(why);
             }
         }
@@ -132,14 +150,20 @@ impl Opening {
             self.first.entry(s.window).or_insert(if old { now } else { 0 });
         }
         self.looked = true;
-        // A window that has gone was not the one, or it is being made anew.
+        // A window that has gone was not the one, or it is being made anew. That also goes for one that stayed long enough to be done
+        // with, if it came because we started it.
         for (i, p) in self.phases.iter_mut().enumerate() {
-            if matches!(p, Phase::Put { window, .. } if !seen.iter().any(|s| s.window == *window)) {
-                *p = Phase::Wait;
-                if let Some(g) = self.groups.iter_mut().find(|g| g.items.contains(&i)) {
-                    g.came = Some(now);
-                }
+            let (window, done) = match p {
+                Phase::Put { window, .. } => (*window, false),
+                Phase::Done(Some(window)) => (*window, true),
+                _ => continue,
+            };
+            let Some(g) = self.groups.iter_mut().find(|g| g.items.contains(&i)) else { continue };
+            if seen.iter().any(|s| s.window == window) || (done && (g.starts == 0 || self.first.get(&window) == Some(&0))) {
+                continue;
             }
+            *p = Phase::Wait;
+            g.came = Some(now);
         }
         let mut next = self.begun + LIMIT;
         self.match_up(now, seen, &mut orders, &mut next);
@@ -156,8 +180,10 @@ impl Opening {
         let mut free = vec![];
         for (j, s) in seen.iter().enumerate().filter(|(_, s)| !self.claimed(s.window)) {
             let since = self.first[&s.window];
-            if since > 0 && now < since + SETTLE {
-                *next = (*next).min(since + SETTLE);
+            let like = |i: usize| self.phases[i] == Phase::Wait && self.set.items[i].class == s.class && same_program(&self.set.items[i].program, &s.program);
+            let settle = if s.bare && !(0..self.phases.len()).any(like) { BARE } else { SETTLE };
+            if since > 0 && now < since + settle {
+                *next = (*next).min(since + settle);
                 continue;
             }
             if since > 0 && now < since + LOADING {
@@ -211,7 +237,14 @@ impl Opening {
         let browsing = (0..self.phases.len()).any(|i| self.phases[i] == Phase::Wait && self.set.items[i].kind() == Kind::Browser);
         for g in 0..self.groups.len() {
             let missing: Vec<usize> = self.groups[g].items.iter().copied().filter(|i| self.phases[*i] == Phase::Wait).collect();
-            let Some(first) = missing.first().copied() else { continue };
+            if missing.is_empty() {
+                continue;
+            }
+            // Another start brings another window like the first. One of another kind, such as a dialog, only the program itself opens.
+            let class = |i: usize| self.set.items[i].class.split('[').next().unwrap_or_default();
+            let here: Vec<&str> = self.groups[g].items.iter().filter(|i| !missing.contains(i)).map(|i| class(*i)).collect();
+            let like = missing.iter().copied().find(|i| here.is_empty() || here.contains(&class(*i)));
+            let first = like.unwrap_or(missing[0]);
             let item = &self.set.items[first];
             let gone = |all: &mut Vec<Phase>, why| missing.iter().for_each(|i| all[*i] = Phase::Gone(why));
             let web = matches!(item.what, What::Web { .. });
@@ -223,10 +256,30 @@ impl Opening {
                     gone(&mut self.phases, why);
                     continue;
                 }
-                // It is running and has fewer windows than then. Another start would only bring an empty one.
-                let itself = matches!(item.kind(), Kind::Browser | Kind::Restores) && item.wants().is_none();
-                if itself && seen.iter().any(|s| same_program(&item.program, &s.program)) {
+                if like.is_none() {
                     gone(&mut self.phases, Why::Fewer);
+                    continue;
+                }
+                // It is running and has fewer windows than then. Another start would only bring an empty one.
+                if matches!(item.kind(), Kind::Browser | Kind::Restores) && item.wants().is_none() {
+                    // Another item may just have started it. Then it is given the time to bring back the rest.
+                    let started = self.groups.iter().filter(|o| o.starts > 0 && running(item, &owner(&self.set.items[o.items[0]]))).map(|o| o.started).max();
+                    let newest = seen.iter().filter(|s| running(item, &s.program)).map(|s| self.first[&s.window]).max();
+                    match (started, newest) {
+                        (None, None) => {}
+                        (Some(_), None) => continue,
+                        (Some(a), Some(b)) if now < a.max(b) + QUIET_OWN => {
+                            *next = (*next).min(a.max(b) + QUIET_OWN);
+                            continue;
+                        }
+                        _ => {
+                            gone(&mut self.phases, Why::Fewer);
+                            continue;
+                        }
+                    }
+                }
+                if now < group.hold {
+                    *next = (*next).min(group.hold);
                     continue;
                 }
                 if web && browsing && now < self.begun + BROWSER {
@@ -245,7 +298,7 @@ impl Opening {
                     *next = (*next).min(quiet);
                     continue;
                 }
-                if !some || !again {
+                if !some || !again || like.is_none() {
                     gone(&mut self.phases, Why::Fewer);
                     continue;
                 }
@@ -258,7 +311,9 @@ impl Opening {
             let group = &mut self.groups[g];
             (group.started, group.starts, group.before) = (now, group.starts + 1, have);
             orders.push(Order::Start(first));
-            if web {
+            // What has no place is only opened. Whether its window shows it cannot always be told, so nobody waits for it, except pages
+            // for their browser.
+            if web || (self.targets[first].is_none() && self.set.items[first].kind() != Kind::Browser) {
                 self.phases[first] = Phase::Done(None);
             }
             *next = (*next).min(now + APART);
@@ -288,6 +343,20 @@ impl Opening {
     pub fn gone(&self) -> Vec<(&Item, Why)> {
         self.phases.iter().enumerate().filter_map(|(i, p)| if let Phase::Gone(w) = p { Some((&self.set.items[i], *w)) } else { None }).collect()
     }
+}
+
+/// The program of an item, also of one that was added by hand.
+fn owner(i: &Item) -> Program {
+    match &i.what {
+        What::Program { path, .. } if i.program == Program::default() => Program { path: path.clone(), ..Program::default() },
+        _ => i.program.clone(),
+    }
+}
+/// Whether this is the program of the item. Each profile of a browser is one of its own.
+fn running(i: &Item, p: &Program) -> bool {
+    let own = owner(i);
+    let profile = matches!(&i.what, What::Program { args, .. } if args.iter().any(|a| a.starts_with("--profile-directory=")));
+    same_program(&own, p) && !(profile && own.group.is_some() && p.group.is_some() && own.group != p.group)
 }
 
 /// What is said once it is over, or nothing if all went well.
@@ -407,6 +476,71 @@ mod tests {
         });
         assert!(l.puts.iter().all(|p| p.0 != 1), "it is not even touched");
         assert_eq!((l.at(3), l.starts.len(), l.why()), (L, 1, vec![]));
+    }
+    #[test]
+    fn a_long_picture_while_it_starts_does_not_end_it() {
+        // Without a frame and unlike the window: not touched at all.
+        let mut l = Lab::new(vec![item("a.exe", "A", L)], vec![]);
+        l.run(|l, _, now| {
+            l.coming.extend([(now + 100, Seen { bare: true, class: "Picture".into(), ..seen(1, "a.exe", "Loading") }), (now + 9000, seen(2, "a.exe", "A"))]);
+            l.going.push((now + 9000, 1));
+        });
+        assert_eq!((l.puts.iter().filter(|p| p.0 == 1).count(), l.at(2), l.why()), (0, L, vec![]));
+        // One that looks like a window, and goes after it was done with. Something else is still being waited for.
+        let mut l = Lab::new(vec![item("a.exe", "A", L), item("b.exe", "B", R)], vec![]);
+        l.run(|l, i, now| match i {
+            0 => {
+                l.coming.extend([(now + 100, seen(1, "a.exe", "Signing in")), (now + 9000, seen(2, "a.exe", "A"))]);
+                l.going.push((now + 8000, 1));
+            }
+            _ => l.coming.push((now + 9000, seen(3, "b.exe", "B"))),
+        });
+        assert_eq!((l.at(2), l.starts.len(), l.why()), (L, 2, vec![]));
+    }
+    #[test]
+    fn a_dialog_does_not_start_its_program_a_second_time() {
+        let both = || vec![item("a.exe", "A", L), Item { class: "Dialog".into(), ..item("a.exe", "Find", R) }];
+        let mut l = Lab::new(both(), vec![]);
+        l.run(|l, _, now| l.coming.push((now + 300, seen(1, "a.exe", "A"))));
+        assert_eq!((l.starts.len(), l.at(1), l.why()), (1, L, vec![Why::Fewer]));
+        let mut l = Lab::new(both(), vec![seen(1, "a.exe", "A")]);
+        l.run(|_, _, _| panic!("it is there"));
+        assert_eq!(l.why(), [Why::Fewer]);
+    }
+    #[test]
+    fn an_editor_that_was_started_with_a_project_brings_the_rest_itself() {
+        let mut p = item("code.exe", "a - Harbour - Code", L);
+        p.what = What::Program { path: "code.exe".into(), args: vec![r"C:\Work\Harbour".into()], folder: None };
+        let mut l = Lab::new(vec![p, item("code.exe", "b - Boat - Code", R)], vec![]);
+        l.run(|l, i, now| {
+            assert_eq!(i, 0);
+            l.coming.extend([(now + 2000, seen(1, "code.exe", "a - Harbour - Code")), (now + 4000, seen(2, "code.exe", "b - Boat - Code"))]);
+        });
+        assert_eq!((l.starts.len(), l.at(1), l.at(2), l.why()), (1, L, R, vec![]));
+        // Another profile of a browser is not there because the first one is.
+        let of = |n: &str, a| {
+            let mut i = item("chrome.exe", n, a);
+            i.what = What::Program { path: "chrome.exe".into(), args: vec![format!("--profile-directory={n}")], folder: None };
+            i.program.group = Some(format!("Chrome.{n}"));
+            i
+        };
+        let window = |w, n: &str| Seen { program: of(n, L).program, ..seen(w, "chrome.exe", n) };
+        let mut l = Lab::new(vec![of("One", L), of("Two", R)], vec![window(1, "One")]);
+        l.run(|l, _, now| l.coming.push((now + 500, window(2, "Two"))));
+        assert_eq!((l.starts.len(), l.at(2), l.why()), (1, R, vec![]));
+    }
+    #[test]
+    fn what_has_no_place_is_opened_and_not_waited_for() {
+        let mut file = item("", "", L);
+        (file.name, file.what, file.program, file.place, file.hand) = ("Song.mp3".into(), What::File { path: r"C:\Work\Song.mp3".into() }, Program::default(), None, true);
+        let mut l = Lab::new(vec![file.clone()], vec![]);
+        // The player does not say what it plays.
+        let t = l.run(|l, _, now| l.coming.push((now + 500, seen(1, "play.exe", "Player"))));
+        assert!(t < 1000 && l.starts.len() == 1 && l.why().is_empty());
+        let mut o = Opening::new(set(vec![file]), &three(), 0);
+        assert_eq!(o.step(1, &[]).orders, [Order::Start(0)]);
+        o.failed(0, Why::Failed);
+        assert_eq!(o.gone().len(), 1, "but if it is not there any more, that is said");
     }
     #[test]
     fn one_that_places_itself_is_put_back_but_not_for_ever() {

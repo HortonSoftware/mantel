@@ -49,6 +49,7 @@ impl World for Made {
             area: *a,
             state: *state,
             hidden: i > 3,
+            bare: false,
             lofty: i == 5,
             away: false,
             held: false,

@@ -18,6 +18,8 @@ pub struct Seen {
     pub area: Area,
     pub state: State,
     pub hidden: bool,
+    /// Without a frame and a title bar.
+    pub bare: bool,
     /// It runs as administrator and we do not.
     pub lofty: bool,
     /// On another virtual desktop.
@@ -38,8 +40,17 @@ pub fn same_program(a: &Program, b: &Program) -> bool {
         _ => false,
     };
     // A page that is an app of its own is neither the browser nor another such page.
-    let page = |p: &Program| p.group.as_deref().filter(|g| g.contains("_crx_")).map(str::to_string);
     same && page(a) == page(b)
+}
+fn page(p: &Program) -> Option<&str> {
+    p.group.as_deref().filter(|g| g.contains("_crx_"))
+}
+/// Of a program that is started through a small one, the name of the one that has the window.
+fn shows(path: &str) -> String {
+    match stem(path).as_str() {
+        "wt" => "windowsterminal".into(),
+        s => s.strip_suffix("_proxy").unwrap_or(s).into(),
+    }
 }
 
 fn words(s: &str) -> Vec<String> {
@@ -66,7 +77,7 @@ pub fn score(item: &Item, seen: &Seen, near: Option<&Area>, strict: bool) -> Opt
         _ => {}
     }
     match item.wants() {
-        Some(w) if title.contains(&w) => n += 60,
+        Some(w) if says(&title, &w) => n += 60,
         Some(_) if strict => return None,
         _ => {}
     }
@@ -77,10 +88,10 @@ pub fn score(item: &Item, seen: &Seen, near: Option<&Area>, strict: bool) -> Opt
                 return None;
             }
         }
-        (What::Program { path, .. }, true) => {
-            let own = Program { path: path.clone(), ..seen.program.clone() };
+        (What::Program { path, args, .. }, true) => {
+            let app = args.iter().any(|a| a.starts_with("--app-id="));
             // Packaged programs are often started through a small one with another path.
-            if !(same_program(&own, &seen.program) || stem(path) == stem(&seen.program.path)) {
+            if app != page(&seen.program).is_some() || !(steady(path) == steady(&seen.program.path) || shows(path) == shows(&seen.program.path)) {
                 return None;
             }
         }
@@ -247,6 +258,11 @@ pub(crate) mod tests {
         assert!(score(&project, &code("a.rs - Harbour - Code"), None, true).is_some());
         assert!(score(&project, &code("a.rs - Boat - Code"), None, true).is_none(), "another project is not this one");
         assert!(score(&project, &code("Starting"), None, false).is_some(), "but what has just come up may still be");
+        assert!(score(&project, &code("a.rs - Harbourmaster - Code"), None, true).is_none(), "nor one whose name only begins like it");
+        let run = |path: &str| by_hand(What::Program { path: path.into(), args: vec![], folder: None });
+        let store = |path: &str| Seen { program: Program { path: path.into(), app: Some("Any!App".into()), group: None }, ..seen(1, path, "Any") };
+        assert!(score(&run(r"C:\X\boat.exe"), &store(r"C:\Y\calc.exe"), None, true).is_none(), "an app from the Store is not just any program");
+        assert!(score(&run(r"C:\X\wt.exe"), &store(r"C:\Y\WindowsTerminal.exe"), None, true).is_some());
         assert!(score(&by_hand(What::Web { address: "https://example.com".into() }), &seen(1, "chrome.exe", "example.com"), None, false).is_none());
     }
     #[test]

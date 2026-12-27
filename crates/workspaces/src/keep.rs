@@ -87,6 +87,11 @@ mod tests {
             kept(&["chrome.exe", "--profile-directory=Profile 1", "--proxy-server=me:secret", "--app-id=abc", "--app-id=a;b", r"C:\Work\a.html"]),
             ["--profile-directory=Profile 1", "--app-id=abc"]
         );
+        assert_eq!(
+            kept(&["chrome_proxy.exe", "--profile-directory=Default", "--app-id=abc", "--x=y"]),
+            ["--profile-directory=Default", "--app-id=abc"],
+            "a page that is an app starts through this one"
+        );
         assert!(kept(&["cmd.exe", "/c", r"C:\Work\run.bat"]).is_empty() && kept(&["java.exe", "-jar", r"C:\Work\a.jar"]).is_empty());
     }
     #[test]

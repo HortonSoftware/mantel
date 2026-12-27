@@ -6,7 +6,7 @@ use crate::lock;
 use crate::matching::*;
 use crate::opening::{words, Opening, Order};
 use crate::set::*;
-use crate::store::{Snap, Store, GONE};
+use crate::store::{lived, Snap, Store, GONE};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -63,6 +63,8 @@ pub struct Work {
 const BREATH: Duration = Duration::from_millis(120);
 /// When the windows are brought up, or earlier if all is done. Later the person is at work again.
 const UP: u64 = 2_500;
+/// So long after a start a window may still come, also if the opening has been ended and another one goes on.
+const COMING: Duration = Duration::from_secs(20);
 
 impl Work {
     pub fn start(store: Store, world: Arc<dyn World>) -> Arc<Work> {
@@ -101,11 +103,13 @@ impl Work {
     }
 
     pub fn set(&self, s: Settings) {
-        if s.forgetful {
+        let forgetful = s.forgetful;
+        // First, so that nothing is written after it has been deleted.
+        *lock(&self.settings) = s;
+        if forgetful {
             lock(&self.store).forget();
             lock(&self.last).clear();
         }
-        *lock(&self.settings) = s;
         self.changed();
     }
     pub fn settings(&self) -> Settings {
@@ -151,8 +155,15 @@ impl Work {
         Ok(())
     }
     fn go(&self, set: Set) {
-        // Shown at once, or a second press of the button would seem to be needed.
-        *lock(&self.going) = Some(Going { id: set.id, name: set.name.clone(), share: 0.0 });
+        {
+            let mut going = lock(&self.going);
+            // Pressed twice.
+            if going.as_ref().is_some_and(|g| g.id == set.id) {
+                return;
+            }
+            // Shown at once, or a second press of the button would seem to be needed.
+            *going = Some(Going { id: set.id, name: set.name.clone(), share: 0.0 });
+        }
         *lock(&self.note) = None;
         self.changed();
         self.send(Word::Open(set));
@@ -218,13 +229,21 @@ impl Work {
         // Titles change all the time, and which one is in front does too.
         let mut all: Vec<String> = seen.iter().map(|s| format!("{:?}", (&s.program, &s.folder, s.area, s.state, s.hidden))).collect();
         all.sort();
-        let like = format!("{screens:?}{}", all.concat());
+        // Once more after a while, because only then it counts for more than a restart in between.
+        let like = format!("{}{screens:?}{}", lived(signed, now()), all.concat());
         if *lock(&self.last) == like {
             return;
         }
         let items = items_of(&seen, self.world.starts(&seen), &screens);
         let set = Set { name: "Last windows".into(), screens, items, ..Set::default() };
-        lock(&self.store).today(Snap { signed, time: now(), set });
+        {
+            let mut store = lock(&self.store);
+            // It took a moment to ask for all of it.
+            if self.settings().forgetful {
+                return;
+            }
+            store.today(Snap { signed, time: now(), set });
+        }
         *lock(&self.last) = like;
     }
     /// Once after a sign-in, and only if something is missing.
@@ -243,10 +262,10 @@ impl Work {
     // The thread.
 
     fn serve(&self, from: Receiver<Word>) {
-        let mut next = None;
+        let (mut next, mut coming) = (None, vec![]);
         loop {
             match next.take().map_or_else(|| from.recv(), Ok) {
-                Ok(Word::Open(set)) => next = self.run(set, &from),
+                Ok(Word::Open(set)) => next = self.run(set, &from, &mut coming),
                 Ok(Word::Moved) => self.moved.store(false, Ordering::SeqCst),
                 Ok(Word::Stop) => {}
                 Ok(Word::End) | Err(_) => return,
@@ -256,14 +275,18 @@ impl Work {
     fn tell_busy(&self, on: bool) {
         lock(&self.busy).iter().for_each(|f| f(on));
     }
-    /// Until it is over. Returns what was asked for meanwhile and ends it.
-    fn run(&self, set: Set, from: &Receiver<Word>) -> Option<Word> {
+    /// Until it is over. Returns what was asked for meanwhile and ends it. `coming`: what was started a moment ago and has no window yet.
+    fn run(&self, set: Set, from: &Receiver<Word>, coming: &mut Vec<(What, Instant)>) -> Option<Word> {
         self.tell_busy(true);
         let begun = Instant::now();
         // Begins at 1, because 0 is what was there before.
         let time = || begun.elapsed().as_millis() as u64 + 1;
         let (id, name) = (set.id, set.name.clone());
         let mut o = Opening::new(set, &self.world.screens(), time());
+        coming.retain(|c| c.1.elapsed() < COMING);
+        for (what, at) in coming.iter() {
+            o.wait_for(what, time() + (COMING - at.elapsed().min(COMING)).as_millis() as u64);
+        }
         let (mut other, mut up) = (None, false);
         while other.is_none() {
             self.moved.store(false, Ordering::SeqCst);
@@ -290,7 +313,11 @@ impl Work {
                 break;
             }
             let going = Some(Going { id, name: name.clone(), share: o.share() });
-            let new = std::mem::replace(&mut *lock(&self.going), going.clone()) != going;
+            let new = {
+                // Another one may have been asked for just now.
+                let mut shown = lock(&self.going);
+                shown.as_ref().is_none_or(|g| g.id == id) && std::mem::replace(&mut *shown, going.clone()) != going
+            };
             if new {
                 self.changed();
             }
@@ -305,8 +332,9 @@ impl Work {
         self.tell_busy(false);
         let ours = !matches!(other, Some(Word::Open(_)));
         if ours {
-            *lock(&self.going) = None;
+            lock(&self.going).take_if(|g| g.id == id);
         }
+        coming.extend(o.pending().into_iter().map(|(what, at)| (what, begun + Duration::from_millis(at.saturating_sub(1)))));
         if other.is_none() {
             *lock(&self.note) = words(&o.gone());
         }
@@ -461,11 +489,13 @@ pub(crate) mod tests {
         m.dead.store(true, Ordering::SeqCst);
         w.open(a).unwrap();
         wait("a start", || lock(&m.starts).len() == 2);
+        w.open(a).unwrap();
         w.stop();
         wait("the end", || w.going().is_none());
         assert_eq!(w.note(), None, "whoever stops it knows that it is not all there");
         w.open(a).unwrap();
-        wait("a start", || lock(&m.starts).len() == 4);
+        std::thread::sleep(Duration::from_millis(900));
+        assert_eq!(lock(&m.starts).len(), 2, "what was started a moment ago may still come");
         lock(&m.windows).push(seen(5, "a.exe", "A"));
         let b = w.make("Other").unwrap();
         w.open(b).unwrap();

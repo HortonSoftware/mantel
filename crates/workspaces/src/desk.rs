@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -81,9 +82,12 @@ pub struct Real {
     /// What stays the same about a window. A handle may be given again, so the program belongs to it.
     owners: Mutex<HashMap<(isize, u32), Option<Owner>>>,
     /// What windows of File Explorer show. The title changes with it.
-    folders: Mutex<HashMap<(isize, String), Option<String>>>,
+    folders: Mutex<HashMap<(isize, String), (String, Instant)>>,
     names: Mutex<HashMap<String, String>>,
 }
+
+/// Another folder may have the same name, so a title is not believed for longer.
+const FRESH: Duration = Duration::from_secs(2);
 
 /// Any thread may ask.
 fn com() {
@@ -244,7 +248,10 @@ impl Real {
             return o.clone();
         }
         let o = self.find_owner(w, pid);
-        lock(&self.owners).insert(key, o.clone());
+        // A window that has just come up may not say yet what it belongs to. Then it is asked again.
+        if o.is_some() {
+            lock(&self.owners).insert(key, o.clone());
+        }
         o
     }
     fn find_owner(&self, w: HWND, pid: u32) -> Option<Owner> {
@@ -283,15 +290,12 @@ impl Real {
     }
     fn folder(&self, w: HWND, title: &str) -> Option<String> {
         let key = (w.0 as isize, title.to_string());
-        if let Some(f) = lock(&self.folders).get(&key) {
-            return f.clone();
+        if let Some((f, _)) = lock(&self.folders).get(&key).filter(|f| f.1.elapsed() < FRESH) {
+            return Some(f.clone());
         }
-        let f = folder_of(w).ok();
-        // A window that has just come up may not be ready to say. Then it is asked again.
-        if f.is_some() {
-            lock(&self.folders).insert(key, f.clone());
-        }
-        f
+        let f = folder_of(w).ok()?;
+        lock(&self.folders).insert(key, (f.clone(), Instant::now()));
+        Some(f)
     }
 
     fn look(&self, w: HWND, screens: &[Screen], desks: &mut Option<Option<IVirtualDesktopManager>>) -> Option<Seen> {
@@ -359,7 +363,21 @@ impl Real {
             let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
             let held = GetGUIThreadInfo(thread, &mut g).is_ok() && g.flags.contains(GUI_INMOVESIZE);
             let folder = if class == "CabinetWClass" { self.folder(w, &title) } else { None };
-            Some(Seen { window: w.0 as isize, program: owner.program, name: owner.name, class, title, folder, area, state, hidden, lofty: owner.lofty, away, held })
+            Some(Seen {
+                window: w.0 as isize,
+                program: owner.program,
+                name: owner.name,
+                class,
+                title,
+                folder,
+                area,
+                state,
+                hidden,
+                bare: style & (WS_CAPTION | WS_THICKFRAME).0 == 0,
+                lofty: owner.lofty,
+                away,
+                held,
+            })
         }
     }
 }
@@ -579,7 +597,7 @@ impl World for Real {
             // One program with several windows was started with the document of only one of them.
             let about = Item { name: String::new(), what: with.clone(), program: Program::default(), class: String::new(), title: String::new(), place: None, hand: false, lofty: false };
             match about.wants() {
-                Some(w) if !s.title.to_lowercase().contains(&w) => Some(What::Program { path: path.clone(), args: vec![], folder: None }),
+                Some(w) if !says(&s.title.to_lowercase(), &w) => Some(What::Program { path: path.clone(), args: vec![], folder: None }),
                 _ => Some(with),
             }
         };
@@ -676,6 +694,10 @@ impl World for Real {
         for w in windows {
             // SAFETY: no pointers.
             unsafe {
+                // One that always is on top is there already. Whatever is put right under it would stay on top too, even over the bar.
+                if GetWindowLongPtrW(hwnd(*w), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
+                    continue;
+                }
                 let _ = SetWindowPos(hwnd(*w), Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             }
             above = hwnd(*w);

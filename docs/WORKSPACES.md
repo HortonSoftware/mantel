@@ -25,7 +25,10 @@ What cannot come back: what was inside a program, other tabs of File Explorer, a
 
 Each step looks at all windows, matches them to the set, and says what to start or move. Between steps the thread sleeps until Windows reports a new window or title. A match goes by app id or path, then window class, document or folder, and the parts of the title that stay the same; position decides the rest.
 
-- A small window without a frame that goes away is a splash screen, and is not placed.
+- A window without a frame that is not like the one that was saved may be a splash screen, and is left alone for 12 seconds. If a window that was placed goes away again, the next one takes its place.
+- What has no place, such as a file or page added by hand, is opened and not waited for.
+- Another start is only asked for a window of the same class. A dialog that was open as well does not start its program a second time.
+- If a workspace is opened again while its programs are still coming up, they get 20 seconds before they are started once more.
 - A program that moves itself afterwards is put back, up to four times, within four seconds.
 - A program that opens its second window in the first process is asked again, but not more often than it has windows in the set.
 - Programs that run as administrator cannot be moved by one that does not. They are left alone, and the note in the panel says so.
@@ -38,7 +41,7 @@ Each step looks at all windows, matches them to the set, and says what to start 
 
 Three rare events are listened to: another window in front, one that was moved, one that was minimised. The first one starts a timer of three minutes, and only then is it looked and, if programs or places differ, written. When Windows is shut down nothing more is written, so what closes on the way stays in it.
 
-After the next sign-in it is offered in one card, once, and only if something is missing. The row stays in the panel until the next day. Nothing opens unasked. The setting switches it off and deletes what was kept.
+After the next sign-in it is offered in one card, once, and only if something is missing. The row stays in the panel until the next sign-in. If a sign-in lasted less than ten minutes and had fewer windows, as when Windows starts twice for an update, the windows from before it are offered again. Nothing opens unasked. The setting switches it off and deletes what was kept.
 
 ## Shortcuts
 
