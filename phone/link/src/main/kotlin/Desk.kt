@@ -43,10 +43,10 @@ class Desk(private val phone: Phone, private val record: Record) {
     private val asked = LinkedHashMap<String, Asked>()
     private var ping: Pair<Long, Long>? = null
     /** Whether Android tells us about notifications. */
-    var access = false
+    @Volatile var access = false
         private set
     /** The name of the PC, while it is there. */
-    var pc: String? = null
+    @Volatile var pc: String? = null
         private set
 
     private fun message(kind: String) = JSONObject().put("kind", kind)

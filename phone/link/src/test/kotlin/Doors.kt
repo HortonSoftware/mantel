@@ -66,7 +66,7 @@ class Doors {
 
     @Test fun pairedWhenBothSaySo() = each { phone, port ->
         val (p, code) = phone.pairing(port)
-        until { phone.door.pairing is Pairing.Compare }
+        until { (phone.door.pairing as? Pairing.Compare)?.code?.isNotEmpty() == true }
         assertEquals(code, assertIs<Pairing.Compare>(phone.door.pairing).code)
         p.say("""{"kind":"same"}""")
         Thread.sleep(50)
@@ -97,12 +97,12 @@ class Doors {
 
     @Test fun notPairedWhenOneSaysNo() = each { phone, port ->
         val (p, _) = phone.pairing(port)
-        until { phone.door.pairing is Pairing.Compare }
+        until { (phone.door.pairing as? Pairing.Compare)?.code?.isNotEmpty() == true }
         phone.door.say(false)
         assertEquals("different", p.hear()!!.getString("kind"))
         until { "pairing off" in phone.lines }
         val (q, _) = phone.pairing(port)
-        until { phone.door.pairing is Pairing.Compare }
+        until { (phone.door.pairing as? Pairing.Compare)?.code?.isNotEmpty() == true }
         q.say("""{"kind":"different"}""")
         until { phone.door.pairing == Pairing.Failed }
         assertNull(phone.pin)
