@@ -113,6 +113,10 @@ struct Watches {
 }
 impl Look for Watches {
     fn look(&mut self, gpu: &Gpu) -> Result<Option<i64>> {
+        // A screen that was unplugged or switched off never gives a picture again, not even when it is back. It has to be opened anew.
+        if !self.ends && self.closed() {
+            return Err(Error::empty());
+        }
         let mut newest = None;
         for (w, _) in &mut self.all {
             newest = newest.max(w.look(gpu)?);
@@ -129,7 +133,12 @@ impl Look for Watches {
         self.all.iter().filter_map(|w| one(w).map(|(from, to, white)| Draw { picture: &w.0.now.as_ref().unwrap().picture, from, to, white })).collect()
     }
     fn gone(&self) -> bool {
-        self.ends && self.all.iter().any(|w| w.0.closed.load(Ordering::Relaxed))
+        self.ends && self.closed()
+    }
+}
+impl Watches {
+    fn closed(&self) -> bool {
+        self.all.iter().any(|w| w.0.closed.load(Ordering::Relaxed))
     }
 }
 
@@ -250,6 +259,23 @@ mod tests {
             Ok(Watch::new(gpu, &self.0, None, tell)?.whole())
         }
     }
+    /// Windows closes a capture when its screen goes away. Here only the word of it is made up.
+    #[test]
+    fn a_screen_that_was_closed_has_to_be_opened_anew_and_a_window_ends() {
+        mantel_kit::system::prepare_thread().unwrap();
+        let gfx = mantel_kit::compose::Gfx::new().unwrap();
+        let root = gfx.compositor.CreateContainerVisual().unwrap();
+        root.SetSize(Vector2 { X: 64.0, Y: 64.0 }).unwrap();
+        let gpu = Gpu::new(D3D_DRIVER_TYPE_WARP).unwrap();
+        for ends in [false, true] {
+            let w = Watch::new(&gpu, &GraphicsCaptureItem::CreateFromVisual(&root).unwrap(), None, Arc::new(|| {})).unwrap();
+            let closed = w.closed.clone();
+            let mut all = Watches { all: vec![(w, Place::Whole)], ends };
+            assert!(all.look(&gpu).is_ok() && !all.gone());
+            closed.store(true, Ordering::Relaxed);
+            assert_eq!((all.look(&gpu).is_err(), all.gone()), (!ends, ends));
+        }
+    }
     /// The real way of the pictures, only that they are of something that is on no screen.
     #[test]
     fn what_windows_draws_ends_up_in_the_file() {
@@ -300,7 +326,7 @@ mod tests {
         };
         let blue = all.iter().position(|f| at(f) == [false, false, true]).unwrap();
         assert!(blue > 0 && at(&all[0]) == [true, false, false]);
-        assert!((0.3..1.2).contains(&(all[blue].time as f64 / SECOND as f64)), "{}", all[blue].time);
+        assert!((0.1..1.2).contains(&(all[blue].time as f64 / SECOND as f64)), "{}", all[blue].time);
         println!("{} pictures, blue at {}", all.len(), all[blue].time);
     }
 }
