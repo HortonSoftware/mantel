@@ -113,7 +113,7 @@ fn main() {
 
     let _drawing = prepare_thread().expect("it can draw");
     let gfx = Gfx::new().expect("it can draw");
-    let sides: [(&str, At); 4] = [("above", |r| (r.centre().0, r.y + 90)), ("below", |r| (r.centre().0, r.bottom() - 90)), ("beside", |r| (r.x + 60, r.centre().1)), ("edge", |_| (3425, 700))];
+    let sides: [(&str, At); 4] = [("above", |r| (r.centre().0, r.y + 40)), ("below", |r| (r.centre().0, r.bottom() - r.h / 4)), ("beside", |r| (r.x + 60, r.centre().1)), ("edge", |_| (3425, 700))];
     for (name, dark, contrast) in [("dark", true, false), ("light", false, false), ("contrast", true, true)] {
         for (side, at) in sides {
             save(to.join(format!("tiling-preview-{side}-{name}.bmp")), &preview(&gfx, dark, contrast, at), 1720, 720);

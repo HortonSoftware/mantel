@@ -78,6 +78,23 @@ impl Tree {
         }
     }
 
+    /// Both beside each other, each part as large as before compared with those of its own.
+    pub fn join(self, other: Tree, across: bool) -> Tree {
+        let size = |t: &Tree| {
+            if let Split { across: a, parts } = t {
+                if *a == across {
+                    parts.len() as f64
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            }
+        };
+        let parts = [self, other].into_iter().map(|t| (size(&t), t)).collect();
+        Tree::of(across, parts).unwrap_or(Split { across, parts: vec![] })
+    }
+
     /// As one reads them: from left to right, from top to bottom.
     pub fn ids(&self) -> Vec<Id> {
         match self {

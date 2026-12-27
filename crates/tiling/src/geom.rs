@@ -40,6 +40,16 @@ impl Rect {
     fn over(a: (i32, i32), b: (i32, i32)) -> i32 {
         a.1.min(b.1) - a.0.max(b.0)
     }
+    /// Whether two others on one side of this one, the first of which is its neighbour, are both right beside it.
+    pub fn as_near(&self, a: &Rect, b: &Rect, way: Way) -> bool {
+        let (d, common) = match way {
+            Way::Left => (a.right() - b.right(), Rect::over((self.y, self.bottom()), (b.y, b.bottom()))),
+            Way::Right => (a.x - b.x, Rect::over((self.y, self.bottom()), (b.y, b.bottom()))),
+            Way::Up => (a.bottom() - b.bottom(), Rect::over((self.x, self.right()), (b.x, b.right()))),
+            Way::Down => (a.y - b.y, Rect::over((self.x, self.right()), (b.x, b.right()))),
+        };
+        d.abs() <= 2 && common > 0
+    }
     /// Whether the person could still get hold of its title.
     pub fn reachable(&self, work: &Rect) -> bool {
         Rect::over((self.x, self.right()), (work.x, work.right())) >= self.w.min(100) && self.y >= work.y - 12 && self.y <= work.bottom() - 40

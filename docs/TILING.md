@@ -8,7 +8,7 @@ Layouts: columns, main and stack, main in the middle, grid, spiral. On a screen 
 
 Windows can be put above and below each other, more than two, and beside and stacked in each other as deep as there is room. As long as the layout of the screen can say the same, such as one more column, it stays. If not, the screen is "By hand" from then on, and that is one more choice among its layouts for as long as it exists.
 
-- Every window keeps its place in it while it is minimised, floats, or is on another virtual desktop, and the others have its room meanwhile. If its screen goes, all of it is there again when the screen is back.
+- Every window keeps its place in it while it is minimised, floats, or is on another virtual desktop, and the others have its room meanwhile. Each virtual desktop has its own windows in it, and a stack made on one leaves the others as they were. If its screen goes, all of it is there again when the screen is back.
 - A window that closes leaves its room to its neighbours in the stack. The last one left in a stack has all of it.
 - A window that is arranged without being dropped somewhere stands behind the others, as a column of its own.
 - Another layout can be chosen, and By hand again: it is as it was, also with the windows that came and went. A new one made by hand takes the place of the old one. Once fewer than two of its windows are left, the screen has the layout from before.
@@ -26,7 +26,7 @@ Windows can be put above and below each other, more than two, and beside and sta
 | Ctrl+Alt+Shift+S | Under the window beside it, the one on the left if there is one. From a stack: out of it, and beside it. On a high screen a stack lies across |
 | Ctrl+Alt+Shift+Page Up, Page Down | Wider, narrower |
 | Ctrl+Alt+Shift+F | Float, or arrange again |
-| Win+Left, Right | An arranged window changes places with the next one; at the edge it goes on to the next screen. By hand it comes in there with the full height |
+| Win+Left, Right | An arranged window changes places with the next one; at the edge it goes on to the next screen. By hand it comes in there with the full height. Of several beside it, it goes to the one it changed places with last, so the way back is one |
 | Win+Shift+Left, Right | An arranged window goes to the other screen |
 | Win+Up, Down | An arranged window: as large as the screen, and back into its place; from its place, minimised |
 
@@ -38,7 +38,7 @@ Win and the arrows are as always for a window that floats.
 
 While a window is dragged by its title, a tinted shape shows the place it will get. No shape: it stays where it is dropped, and floats.
 
-- Near an edge of a window it goes to that side of it: beside it, above it or below it. The nearest edge counts. Near is a quarter of the shorter side of the window, and 240 pixels at most.
+- Near an edge of a window it goes to that side of it: beside it, above it or below it. The nearest edge counts. Near is the upper quarter, the lower third, and at the sides a quarter of the width, 240 pixels at most. Below there is more room because a window hangs from the pointer by its title. For a floating window the upper part is only 56 pixels high, so that it can be moved about with its title high up.
 - In the middle an arranged window changes places with the one that is there. A floating one can be moved about freely there: nothing happens. One that is arranged on another screen goes to that side of it where the pointer is.
 - Within 32 pixels of the left or right edge of a screen it becomes a column with the full height, also where there is a stack. On a high screen that is the upper and lower edge, and a row.
 - The zone from before still counts for 12 pixels beyond its border, so that the shape does not flicker.
@@ -53,7 +53,7 @@ The snap areas of Windows can still show up. On an arranged screen our place cou
 
 ## Which windows
 
-Ordinary ones that can change their size. Never: dialogs, tool windows, those that stay in front (the mini player), those with a fixed size, those of programs with more rights than ours. While a program covers a whole screen, nothing on that screen is touched; switched off meanwhile, the windows go back once it is gone. One that the person maximises stays so, and its place is kept.
+Ordinary ones that can change their size. Never: dialogs, tool windows, those that stay in front (the mini player), those with a fixed size, those of programs with more rights than ours. While a program covers a whole screen, nothing on that screen is touched; switched off meanwhile, the windows go back once it is gone. One that the person maximises stays so, and its place is kept. So does one that another module names while it is maximised.
 
 A window that needs more than its share gets it, also if that only shows once it does not get smaller. If there is no room for all, a late one goes back to where it was and floats until there is. It is listed with those that float; whoever asks for it is told that there is no room, and then it goes on floating. One that does not go where it is told is asked three times and then let be. One that is busy is waited for, also on its way to another screen.
 

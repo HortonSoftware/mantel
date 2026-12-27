@@ -218,11 +218,11 @@ fn hidden_windows_are_stacked_where_they_are_dropped() {
         said
     };
     let two = b.seen();
-    let above = drop_at(c, &|r| (r.centre().0, r.y + 60));
+    let above = drop_at(c, &|r| (r.centre().0, r.y + 30));
     assert_eq!((above.x, above.y, above.w), (two.x, two.y, two.w));
     wait("the other one below it", || b.seen().y == above.bottom() + gap && b.seen().bottom() == two.bottom());
     assert_eq!(l.order(), [a, c, b]);
-    let below = drop_at(c, &|r| (r.centre().0, r.bottom() - 60));
+    let below = drop_at(c, &|r| (r.centre().0, r.bottom() - r.h / 4));
     assert_eq!((below.x, below.bottom()), (two.x, two.bottom()));
     wait("and above it", || b.seen().y == two.y && b.seen().bottom() == below.y - gap);
     // The edge between them, and the keys.
