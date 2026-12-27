@@ -1,0 +1,26 @@
+[package]
+name = "mantel-pointers"
+description = "Module: mouse pointers that belong to the bar, for as long as it runs and never longer"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_pointers"
+
+[[bin]]
+name = "mantel-pointers"
+path = "src/main.rs"
+
+[dependencies]
+mantel-protocol.workspace = true
+mantel-kit.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+# Runs the program as Core would.
+mantel-check = { path = "../check" }
+# Writes PNG files for the pictures.
+mantel-capture = { path = "../capture" }

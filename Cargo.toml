@@ -73,3 +73,7 @@ incremental = true
 # Its tests stretch hours of sound, which takes minutes without this.
 [profile.dev.package.mantel-recording]
 opt-level = 2
+
+# Draws every pointer at every size.
+[profile.dev.package.mantel-pointers]
+opt-level = 2

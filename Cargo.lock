@@ -442,6 +442,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantel-pointers"
+version = "0.1.0"
+dependencies = [
+ "mantel-capture",
+ "mantel-check",
+ "mantel-kit",
+ "mantel-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "mantel-protocol"
 version = "0.1.0"
 dependencies = [
