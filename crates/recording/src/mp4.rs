@@ -597,7 +597,10 @@ impl Movie {
                 b"soun" => {
                     entry.take(28)?;
                     let esds = entry.find(b"esds")?.0;
-                    // Ours always has it here, with sizes of one byte.
+                    // Ours always has it here, with sizes of one byte. Other programs write them longer.
+                    if esds.get(24) != Some(&5) {
+                        return Err(broken("the sound is described in another way"));
+                    }
                     let n = *esds.get(25).ok_or_else(|| broken("the sound is not described"))? as usize;
                     (Kind::Sound, esds.get(26..26 + n).ok_or_else(|| broken("the sound is not described"))?.to_vec())
                 }

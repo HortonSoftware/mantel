@@ -1,7 +1,7 @@
 //! The recordings: MP4 files in a folder, a small list of them, and a small picture of each. The files are what counts. If the list is
 //! lost or broken it is made again from them, and a recording that was cut off is finished when the folder is opened.
 use crate::mp4::{repair, Movie};
-use crate::read::{Form, Reader};
+use crate::read::{about, Form, Reader};
 use crate::tape::{create, PART};
 use mantel_capture::png;
 use mantel_capture::shots::Picture;
@@ -103,15 +103,16 @@ pub struct Read {
 impl Read {
     pub fn new(path: &Path) -> io::Result<Read> {
         let mut f = fs::File::open(path)?;
-        let m = Movie::read(&mut f)?;
+        let m = Movie::read(&mut f).ok().filter(|m| m.video().is_some_and(|v| !m.samples[v].is_empty()));
         let data = f.metadata()?;
         let time = data.modified()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        let (w, h) = m.size();
-        if m.video().is_none_or(|v| m.samples[v].is_empty()) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "there is no picture in it"));
-        }
+        let ((w, h), seconds) = match m {
+            Some(m) => (m.size(), m.seconds()),
+            // Of another program. It can be played and shown, but not cut.
+            None => about(path).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "there is no picture in it"))?,
+        };
         let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        Ok(Read { file, w, h, time, seconds: m.seconds(), bytes: data.len(), small: small(path, 0.0).and_then(|p| png::encode(&p).ok()) })
+        Ok(Read { file, w, h, time, seconds, bytes: data.len(), small: small(path, 0.0).and_then(|p| png::encode(&p).ok()) })
     }
 }
 /// What is seen at a moment, not wider than [`WIDE`].
@@ -318,6 +319,23 @@ pub(crate) mod tests {
         }
     }
 
+    /// `samples/other.mp4` is a made-up one from ffmpeg, whose pictures do not lie in the order they are shown in.
+    #[test]
+    fn a_video_of_another_program_is_listed_but_not_cut() {
+        let dir = Folder::new("other");
+        let folder = dir.0.join("videos");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Clip.mp4");
+        fs::write(&path, include_bytes!("../samples/other.mp4")).unwrap();
+        assert!(Movie::read(&mut fs::File::open(&path).unwrap()).is_err());
+        let s = Store::open(&folder).unwrap();
+        let e = s.newest().next().unwrap().clone();
+        assert_eq!((e.file.as_str(), e.w, e.h, e.seconds.round()), ("Clip.mp4", 320, 180, 2.0));
+        assert!(s.small(&e).is_file());
+        let room = Room::new(&folder, "Clip cut").unwrap();
+        assert_eq!(crate::trim::trim(&path, room, crate::trim::Cut::near(0.5, 1.5, 2.0)).err().unwrap().to_string(), "Mantel did not record it");
+        assert_eq!(fs::read_dir(&folder).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "mp4")).count(), 1);
+    }
     #[test]
     fn recordings_are_found_again_and_cut_off_ones_finished() {
         let dir = Folder::new("store");

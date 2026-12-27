@@ -122,7 +122,7 @@ pub fn trim(path: &Path, room: Room, cut: Cut) -> io::Result<Done> {
 }
 fn make(path: &Path, file: File, cut: Cut) -> io::Result<Done> {
     let mut old = File::open(path)?;
-    let m = Movie::read(&mut old)?;
+    let m = Movie::read(&mut old).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Mantel did not record it"))?;
     let v = m.video().ok_or(io::ErrorKind::InvalidData)?;
     let video = &m.samples[v];
     let plan = Plan::new(video, cut).ok_or_else(|| io::Error::other("there is no picture in this part"))?;

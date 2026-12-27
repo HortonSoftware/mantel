@@ -40,6 +40,10 @@ Both ends fall on the edge of a packet of sound. These are 21.3 milliseconds apa
 
 The end needs no encoding. A video can only begin at a key picture, of which there is one every two seconds, or five on a still screen. If the start is on one, or up to 10.7 milliseconds before it, everything is copied. If not, only the pictures from there to the next key are encoded again. That needs an encoder with the same description as the one that made the file; otherwise all of the part is encoded again. Nothing of what was cut away is in the new file.
 
+## Videos of other programs
+
+An MP4 that lies in the folder is listed when the module starts, and can be played, copied, shown and deleted. Cutting is only for what Mantel recorded.
+
 ## How it is made
 
 - `flow.rs` is the engine: one thread with one encoder that feeds a file, the replay, or both. It knows its sources only as traits, so tests run it with made-up pictures, sound and time.

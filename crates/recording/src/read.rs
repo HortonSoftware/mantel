@@ -19,6 +19,13 @@ pub struct Frame {
     pub px: Vec<u8>,
 }
 
+/// Width, height and seconds of a video, whoever made it.
+pub fn about(path: &Path) -> Result<((u32, u32), f64)> {
+    let mut r = Reader::video(path, Form::Colours)?;
+    let f = r.frame()?.ok_or(MF_E_INVALIDREQUEST)?;
+    Ok(((f.w, f.h), r.seconds()?))
+}
+
 pub struct Reader {
     r: IMFSourceReader,
     form: Form,
@@ -48,6 +55,10 @@ fn halves(v: u64) -> (u32, u32) {
 }
 
 impl Reader {
+    pub fn seconds(&self) -> Result<f64> {
+        let v = unsafe { self.r.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION)? };
+        Ok(u64::try_from(&v)? as f64 / SECOND as f64)
+    }
     pub fn video(path: &Path, form: Form) -> Result<Reader> {
         unsafe {
             let r = open(path, form == Form::Colours)?;
