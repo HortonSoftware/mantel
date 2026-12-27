@@ -6,7 +6,7 @@ use crate::shots::{Picture, Shots};
 use crate::store::{self, Made, Store};
 use crate::{clip, freeze, pin, png};
 use mantel_kit::compose::Gfx;
-use mantel_kit::system::{prepare_thread, Looks, System};
+use mantel_kit::system::{prepare_thread, Drawing, Looks, System};
 use mantel_protocol::look::Look;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -86,12 +86,14 @@ pub struct App {
     quitting: bool,
     /// End with the last capture, pin and file.
     once: bool,
+    /// The last one, because all the others may draw.
+    _drawing: Drawing,
 }
 
 impl App {
     /// On the thread that will have the windows.
     pub fn new(store: Arc<Mutex<Store>>, ear: Arc<dyn Ear + Send + Sync>, once: bool) -> Result<App> {
-        prepare_thread()?;
+        let drawing = prepare_thread()?;
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
             let class = WNDCLASSW { lpfnWndProc: Some(knocked), hInstance: instance, lpszClassName: w!("Mantel.Capture.Door"), ..Default::default() };
@@ -102,7 +104,7 @@ impl App {
             let door = Door { to, window: w.0 as isize };
             let bell = door.clone();
             pin::on_gone(Rc::new(move || bell.ask(Ask::Unpinned)));
-            Ok(App { door, asks, store, ear, gfx: None, system: System::new()?, look: None, capturing: false, writing: 0, next: None, quitting: false, once })
+            Ok(App { door, asks, store, ear, gfx: None, system: System::new()?, look: None, capturing: false, writing: 0, next: None, quitting: false, once, _drawing: drawing })
         }
     }
     pub fn door(&self) -> Door {

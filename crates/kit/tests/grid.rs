@@ -16,11 +16,12 @@ struct Desk {
     keys: Vec<u64>,
     asked: usize,
     rec: Record<Do>,
+    _drawing: system::Drawing,
 }
 impl Desk {
     fn new(n: u64) -> Self {
-        system::prepare_thread().unwrap();
-        let mut d = Self { gfx: Gfx::new().unwrap(), st: State::default(), keys: (0..n).collect(), asked: 0, rec: Record::default() };
+        let drawing = system::prepare_thread().unwrap();
+        let mut d = Self { gfx: Gfx::new().unwrap(), st: State::default(), keys: (0..n).collect(), asked: 0, rec: Record::default(), _drawing: drawing };
         d.pass();
         d
     }

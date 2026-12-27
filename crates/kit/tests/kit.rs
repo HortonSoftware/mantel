@@ -66,11 +66,12 @@ struct Desk {
     st: State,
     page: Page,
     rec: Record<Do>,
+    _drawing: system::Drawing,
 }
 impl Desk {
     fn new(n: u64) -> Self {
-        system::prepare_thread().unwrap();
-        let mut d = Self { gfx: Gfx::new().unwrap(), t: Tokens::new(true, rgb(0x8b7cff)), st: State::default(), page: Page::new(n), rec: Record::default() };
+        let drawing = system::prepare_thread().unwrap();
+        let mut d = Self { gfx: Gfx::new().unwrap(), t: Tokens::new(true, rgb(0x8b7cff)), st: State::default(), page: Page::new(n), rec: Record::default(), _drawing: drawing };
         d.pass();
         d
     }

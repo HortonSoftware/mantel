@@ -26,7 +26,7 @@ const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, repeat: false }
 
 fn main() -> Result<()> {
     let arg = std::env::args().nth(1);
-    system::prepare_thread()?;
+    let _drawing = system::prepare_thread()?;
     if arg.as_deref() == Some("--measure") {
         return [(2560, 1440, 1.25), (3840, 2160, 1.5)].into_iter().try_for_each(|(w, h, s)| measure(w, h, s));
     }

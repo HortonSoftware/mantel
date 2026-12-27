@@ -21,7 +21,7 @@ struct Do(usize);
 fn main() -> Result<()> {
     let to = std::env::args().nth(1).map_or_else(|| PathBuf::from("target/gallery"), PathBuf::from);
     std::fs::create_dir_all(&to).expect("the folder can be made");
-    system::prepare_thread()?;
+    let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
     let accent = rgb(0x8b7cff);
     let (dark, light) = (Tokens::new(true, accent), Tokens::new(false, accent));

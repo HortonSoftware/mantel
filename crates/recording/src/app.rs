@@ -12,7 +12,7 @@ use mantel_capture::session::{self, Mode};
 use mantel_capture::shots::Shots;
 use mantel_capture::{clip, freeze};
 use mantel_kit::compose::Gfx;
-use mantel_kit::system::{prepare_thread, Looks, System};
+use mantel_kit::system::{prepare_thread, Drawing, Looks, System};
 use mantel_kit::window::{Options, Window};
 use mantel_protocol::look::Look;
 use std::path::PathBuf;
@@ -74,12 +74,14 @@ pub struct App {
     /// Recorded as soon as nothing of the choosing is left on the screen.
     chosen: Option<(Source, Hear)>,
     trims: Vec<(u64, Window<Page>)>,
+    /// The last one, because all the others may draw.
+    _drawing: Drawing,
 }
 
 impl App {
     /// On the thread that will have the windows.
     pub fn new(store: Arc<Mutex<Store>>, live: Sender<live::Ask>) -> Result<App> {
-        prepare_thread()?;
+        let drawing = prepare_thread()?;
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
             let class = WNDCLASSW { lpfnWndProc: Some(knocked), hInstance: instance, lpszClassName: w!("Mantel.Recording.Door"), ..Default::default() };
@@ -88,7 +90,7 @@ impl App {
             let w = CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(instance), None)?;
             let (to, asks) = channel();
             let door = Door { to, window: w.0 as isize };
-            Ok(App { door, asks, store, live, gfx: None, system: System::new()?, look: None, choosing: false, windows: vec![], chosen: None, trims: vec![] })
+            Ok(App { door, asks, store, live, gfx: None, system: System::new()?, look: None, choosing: false, windows: vec![], chosen: None, trims: vec![], _drawing: drawing })
         }
     }
     pub fn door(&self) -> Door {

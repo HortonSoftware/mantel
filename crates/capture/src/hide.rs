@@ -127,7 +127,7 @@ mod tests {
     }
     #[test]
     fn large_digits_leave_no_shape_behind() {
-        mantel_kit::system::prepare_thread().unwrap();
+        let _drawing = mantel_kit::system::prepare_thread().unwrap();
         let gfx = mantel_kit::compose::Gfx::new().unwrap();
         for size in [48.0f32, 72.0, 110.0, 200.0] {
             let a = area(0, 0, (size * 4.4) as i32, (size * 1.3) as i32);
