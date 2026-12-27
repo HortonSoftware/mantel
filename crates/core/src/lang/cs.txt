@@ -28,6 +28,7 @@ day|days = den|dny|dní
 account with limits|accounts with limits = účet s limity|účty s limity|účtů s limity
 reset left to use|resets left to use = reset k využití|resety k využití|resetů k využití
 Windows did not allow it = Windows to nepovolil
+Send = Odeslat
 Copied = Zkopírováno
 That did not work = Nepodařilo se to
 Connected. The limits appear after its next answer. = Připojeno. Limity se zobrazí po další odpovědi.

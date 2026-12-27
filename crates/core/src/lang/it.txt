@@ -27,6 +27,7 @@ day|days = giorno|giorni
 account with limits|accounts with limits = account con limiti|account con limiti
 reset left to use|resets left to use = ripristino disponibile|ripristini disponibili
 Windows did not allow it = Windows non ha consentito questa azione
+Send = Invia
 Copied = Copiato
 That did not work = Operazione non riuscita
 Connected. The limits appear after its next answer. = Connesso. I limiti appariranno dopo la prossima risposta.

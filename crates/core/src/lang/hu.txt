@@ -28,6 +28,7 @@ day|days = nap
 account with limits|accounts with limits = fiók korlátokkal
 reset left to use|resets left to use = felhasználható visszaállítás
 Windows did not allow it = A Windows nem engedélyezte
+Send = Küldés
 Copied = Másolva
 That did not work = Ez nem sikerült
 Connected. The limits appear after its next answer. = Csatlakozva. A korlátok a következő válasza után jelennek meg.

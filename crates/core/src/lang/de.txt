@@ -28,6 +28,7 @@ day|days = Tag|Tage
 account with limits|accounts with limits = Konto mit Limits|Konten mit Limits
 reset left to use|resets left to use = Zurücksetzung verfügbar|Zurücksetzungen verfügbar
 Windows did not allow it = Windows hat dies nicht zugelassen
+Send = Senden
 Copied = Kopiert
 That did not work = Das hat nicht geklappt
 Connected. The limits appear after its next answer. = Verbunden. Die Limits erscheinen nach der nächsten Antwort.

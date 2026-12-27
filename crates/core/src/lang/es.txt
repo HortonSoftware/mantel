@@ -30,6 +30,7 @@ day|days = día|días
 account with limits|accounts with limits = cuenta con límites|cuentas con límites
 reset left to use|resets left to use = restablecimiento disponible|restablecimientos disponibles
 Windows did not allow it = Windows no lo permitió
+Send = Enviar
 Copied = Copiado
 That did not work = No se pudo
 Connected. The limits appear after its next answer. = Conectado. Los límites aparecerán tras su próxima respuesta.

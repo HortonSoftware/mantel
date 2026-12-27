@@ -1182,7 +1182,20 @@ impl App {
                 }
             }
             Msg::Module(Told::Ended(a, o)) => {
-                if let Some(why) = smooth_core::ext::said(&o) {
+                let why = smooth_core::ext::said(&o);
+                let typed = st.typed_ended(&a, &o);
+                if let Some(f) = typed {
+                    if st.field == Some(f) && !st.drafts.contains_key(&f) {
+                        st.field = None;
+                    }
+                    // What went wrong stands below it.
+                    self.reveal |= st.field == Some(f);
+                    self.dirty |= topic::EDIT;
+                }
+                // Next to the text, if that is in sight.
+                let there = typed.is_some() && self.panel() == Some(&What::Home) && self.st.tab == Tab::Notes;
+                let st = &mut self.st;
+                if let Some(why) = why.filter(|_| !there) {
                     let name = st.ext.name(&a.module);
                     // Core itself is no name that anybody knows.
                     let what = if a.module == CORE { a.label.clone() } else { format!("{name}: {}", a.label) };

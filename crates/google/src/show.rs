@@ -194,7 +194,7 @@ fn notices(s: &State, all: &mut Items, mails: &[&crate::mail::Mail], now: u64, z
     for m in mails.iter().filter(|m| s.kept.noticed.contains(&m.id)) {
         let id = mail_notice(&m.id);
         let which = json!({ "id": m.id });
-        let small = |label: &str, g: &str, command: &str| NoticeButton { label: label.into(), icon: glyph(g), role: ButtonRole::Normal, action: Action::with(command, which.clone()) };
+        let small = |label: &str, g: &str, command: &str| NoticeButton { label: label.into(), icon: glyph(g), role: ButtonRole::Normal, action: Action::with(command, which.clone()), field: None };
         let notice = Notice {
             source: "Gmail".into(),
             title: m.from.clone(),

@@ -116,6 +116,11 @@ fn tidy(i: &mut Item) -> bool {
             n.text.take_if(|t| !words_only(t, MAX_TEXT, true));
             n.buttons.retain_mut(|b| {
                 b.icon.take_if(|i| !mark(i));
+                if let Some(f) = &mut b.field {
+                    f.lines.retain_mut(|l| words_only(l, MAX_TEXT, true));
+                    f.lines.drain(..f.lines.len().saturating_sub(MAX_FIELD_LINES));
+                    line(&mut f.label);
+                }
                 line(&mut b.label)
             });
             n.buttons.truncate(MAX_NOTICE_BUTTONS);

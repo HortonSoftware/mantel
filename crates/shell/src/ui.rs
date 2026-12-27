@@ -28,6 +28,7 @@ pub mod g {
     pub const PREV: char = '\u{F8AC}';
     pub const BELL: char = '\u{EA8F}';
     pub const CALENDAR: char = '\u{E787}';
+    pub const SEND: char = '\u{E724}';
     pub const ADD: char = '\u{E710}';
     pub const DELETE: char = '\u{E74D}';
     pub const PIN: char = '\u{E718}';

@@ -681,6 +681,7 @@ impl App {
         self.cancel_ime();
         self.commit_field();
         self.st.field = f;
+        self.st.forget_typed();
         if let Some(f) = f {
             self.st.drafts.entry(f).or_default();
         }

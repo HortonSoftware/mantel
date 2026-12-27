@@ -109,12 +109,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Notes;
             What::Home
         }
-        "notices" | "notices-more" => {
+        "notices" | "notices-more" | "notices-reply" | "notices-kept" => {
             notices(st);
             st.tab = Tab::Notes;
             if name == "notices-more" {
                 // What the list has further down.
                 st.history.drain(..5);
+            }
+            if let Some(f) = Some(name).filter(|n| n.ends_with("reply") || n.ends_with("kept")).and_then(|_| {
+                let at = smooth_core::ext::at("phone", "p3");
+                st.notice(&at).and_then(|n| Some(typed(&at, n.buttons[0].field.as_ref()?)))
+            }) {
+                // Where the list scrolls to.
+                st.history.drain(..1);
+                st.drafts.insert(f, TextBox::new("I am on my way"));
+                st.field = Some(f);
+                if name.ends_with("kept") {
+                    st.sent.insert(f, Sent { ask: None, why: Some("The phone is not there.".into()) });
+                }
             }
             What::Home
         }
@@ -464,7 +476,10 @@ fn notices(st: &mut State) {
             "icon": { "picture": "C:\\Windows\\Web\\Screen\\img100.jpg" }, "time": now - 7_300_000, "dismiss": hide,
             "buttons": [button("Open the conversation on this computer", "open", "primary"), button("Mark read", "check", "normal"), button("Delete for good", "trash", "danger")]
         },
-        "p3": { "item": "notice", "source": "Messages", "title": "Ola", "text": "Where are you?", "time": now - 60_000, "group": "ola", "dismiss": hide }
+        "p3": { "item": "notice", "source": "Messages", "title": "Ola", "text": "Where are you?\nWe start at 4:00 PM", "time": now - 60_000, "group": "ola", "dismiss": hide, "buttons": [
+            { "label": "Reply", "icon": { "glyph": "reply" }, "action": { "command": "do" }, "field": { "id": "ola", "label": "Reply to Ola", "lines": ["The boat leaves from the second pier, not from the first one as I told you.", "You: Fine, I have the keys", "Where are you?", "We start at 4:00 PM"] } },
+            button("Mark as read", "check", "normal")
+        ] }
     });
     st.ext.hear(News::On([("mail", "Mail"), ("phone", "Phone")].map(|(i, n)| (i.to_string(), n.to_string())).into()));
     st.ext.hear(News::Items("mail".into(), read(&mail)));

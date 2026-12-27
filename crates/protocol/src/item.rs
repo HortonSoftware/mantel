@@ -5,7 +5,7 @@ use crate::glyph;
 use crate::manifest::{Finding, Manifest};
 use crate::names::ITEMS;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// The data of the topic `<module>/items`: every item by its id. The id is what the bar names in `visible`.
@@ -19,6 +19,7 @@ pub const MAX_TEXT: usize = 4000;
 /// Notices of one module. The bar keeps the newest.
 pub const MAX_NOTICES: usize = 100;
 pub const MAX_NOTICE_BUTTONS: usize = 3;
+pub const MAX_FIELD_LINES: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "snake_case")]
@@ -149,6 +150,20 @@ pub struct NoticeButton {
     #[serde(default)]
     pub role: ButtonRole,
     pub action: Action,
+    /// The button asks for a line of text first, which then is the `value` in the input of its action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<NoticeField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NoticeField {
+    /// What the text is for, such as a conversation. Text that was begun belongs to this id: when the button gets
+    /// another one, it is not sent there.
+    pub id: String,
+    pub label: String,
+    /// What was said before, oldest first. The bar shows it while somebody types.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
 }
 
 /// Search results are not in the topic: they are the answer to the command that the manifest marks with `search`.
@@ -481,7 +496,19 @@ impl Checker<'_> {
             let at = format!("{at}.buttons[{i}]");
             self.label(&at, &b.label);
             b.icon.iter().for_each(|i| self.mark(&at, i));
-            self.action(&at, &b.action, None);
+            let Some(f) = &b.field else {
+                self.action(&at, &b.action, None);
+                continue;
+            };
+            self.label(&at, &f.label);
+            if f.id.trim().is_empty() {
+                self.error(&at, "a field needs an id that says what its text is for");
+            }
+            f.lines.iter().for_each(|l| self.text(&at, l));
+            if f.lines.len() > MAX_FIELD_LINES {
+                self.error(&at, format!("a field has at most {MAX_FIELD_LINES} lines above it"));
+            }
+            self.action(&at, &b.action, Some(json!("Some text")));
         }
         n.action.iter().for_each(|a| self.action(at, a, None));
         self.action(&format!("{at}.dismiss"), &n.dismiss, None);
@@ -586,7 +613,6 @@ impl Checker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn manifest() -> Manifest {
         serde_json::from_value(json!({
@@ -677,6 +703,24 @@ mod tests {
         let items: Items = serde_json::from_value(notices()).unwrap();
         assert_eq!(serde_json::to_value(&items).unwrap(), notices());
         assert_eq!(check(&items, &manifest()), []);
+    }
+
+    #[test]
+    fn a_button_of_a_notice_can_ask_for_text() {
+        let mut m = manifest();
+        m.commands.push(serde_json::from_value(json!({ "name": "answer", "about": "Answers.", "input": { "type": "object", "required": ["to", "value"], "properties": { "to": { "type": "integer" }, "value": { "type": "string" } } } })).unwrap());
+        let mut n = notices();
+        n["m7"]["buttons"] = json!([{ "label": "Reply", "role": "normal", "action": { "command": "answer", "input": { "to": 7 } }, "field": { "id": "harbour", "label": "Reply to Ola", "lines": ["Where are you?"] } }]);
+        let items: Items = serde_json::from_value(n.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&items).unwrap(), n);
+        assert_eq!(check(&items, &m), []);
+        // The text takes the place of nothing else, and there has to be one.
+        let mut bare = n.clone();
+        bare["m7"]["buttons"][0].as_object_mut().unwrap().remove("field");
+        assert!(check(&serde_json::from_value(bare).unwrap(), &m)[0].text.contains("does not fit"));
+        n["m7"]["buttons"][0]["field"] = json!({ "id": "", "label": " ", "lines": vec!["x"; 11] });
+        let found = check(&serde_json::from_value(n).unwrap(), &m);
+        assert_eq!(found.len(), 3, "{found:?}");
     }
 
     #[test]

@@ -27,6 +27,7 @@ day|days = день|дня|дней
 account with limits|accounts with limits = аккаунт с лимитами|аккаунта с лимитами|аккаунтов с лимитами
 reset left to use|resets left to use = сброс в запасе|сброса в запасе|сбросов в запасе
 Windows did not allow it = Windows не разрешила это действие
+Send = Отправить
 Copied = Скопировано
 That did not work = Не удалось выполнить действие
 Connected. The limits appear after its next answer. = Подключено, лимиты появятся после следующего ответа

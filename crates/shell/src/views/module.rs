@@ -864,6 +864,58 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_opens_a_field_for_what_its_button_asks() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let lines: Vec<String> = (0..9).map(|i| format!("Line {i} has so many words in it that it needs more than one line of the list to be read")).collect();
+        let notice = |time: u64, lines: &[String]| json!({ "item": "notice", "source": "Messages", "title": "Ola", "text": "x", "time": time, "dismiss": { "command": "hide" },
+            "buttons": [{ "label": "Reply", "action": { "command": "answer" }, "field": { "id": "ola", "label": "Reply to Ola", "lines": lines } }] });
+        let mut st = state(json!({ "a": notice(3000, &lines), "b": notice(2000, &[]) }));
+        st.gather();
+        st.tab = crate::state::Tab::Notes;
+        let spots = |st: &State| {
+            let (list, h) = out(&gfx, st, &What::Home).body.unwrap();
+            let mut o = Out::default();
+            gfx.offscreen(list.w as u32, h as u32, 1.0, |p| {
+                let mut ui = Ui::new(p, st, Ctx { apps: 4, monitor: 0, w: 1000.0, h: 900.0 });
+                crate::views::body(&mut ui, &What::Home);
+                o = ui.out;
+            })
+            .unwrap();
+            assert!(o.spots.last().unwrap().r.bottom() <= h);
+            (o, h)
+        };
+        let (shut, low) = spots(&st);
+        assert!(!shut.spots.iter().any(|s| s.role == Role::Field));
+        for id in ["a", "b"] {
+            let at = at("demo", id);
+            let f = {
+                let b = &st.notice(&at).unwrap().buttons[0];
+                st.asks_first(&at, &Ask::new("demo", &b.label, &b.action)).unwrap()
+            };
+            st.field = Some(f);
+            let (o, open) = spots(&st);
+            let field = o.spots.iter().find(|s| s.role == Role::Field).unwrap();
+            assert!(field.label == "Reply to Ola" && o.caret.is_some() && open > low + 40.0 && open < low + 140.0, "{open} {low}");
+            assert!(!o.spots.iter().any(|s| matches!(s.act, Act::Submit(_))), "there is nothing to send");
+            st.drafts.insert(f, smooth_core::edit::TextBox::new("On my way"));
+            st.field = None;
+            let row = |o: &Out| o.spots.iter().filter(|s| s.r.w > 400.0).map(|s| s.r).collect::<Vec<_>>();
+            let (o, _) = spots(&st);
+            let send = o.spots.iter().find(|s| matches!(s.act, Act::Submit(g) if g == f)).unwrap();
+            assert!(row(&o).iter().any(|r| send.r.y >= r.y && send.r.bottom() <= r.bottom()));
+            st.sent.insert(f, Sent { ask: None, why: Some("The phone is not there.".into()) });
+            assert_eq!(spots(&st).1, open + 20.0);
+            st.sent.insert(f, Sent { ask: Some(Ask::new("demo", "Reply", &Action::new("answer"))), why: None });
+            assert!(!spots(&st).0.spots.iter().any(|s| matches!(s.act, Act::Submit(_))), "it is on its way");
+            (st.sent, st.drafts) = Default::default();
+        }
+    }
+
+    #[test]
     fn the_pill_shows_an_activity_by_its_urgency() {
         let a = |u: &str| state(json!({ "a": { "item": "activity", "label": "A", "urgency": u, "parts": [{ "part": "text", "text": "x" }] } }));
         let soon = std::time::Instant::now() + std::time::Duration::from_secs(60);
