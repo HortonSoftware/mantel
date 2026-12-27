@@ -384,7 +384,7 @@ pub fn body(ui: &mut Ui) {
                 if notice.is_some() && !body.is_empty() {
                     let end = r.right() - 4.0 - ui.p.measure(&when, 11.5, 400).ceil() - 2.0;
                     let from = (ui.p.measure(app, 11.5, 400).ceil() + 2.0).min(120.0);
-                    ui.right("·", rect(end - 12.0, r.y + 8.0, 8.0, 16.0), 11.5, 400, c.faint);
+                    ui.right("·", rect(end - 10.5, r.y + 8.0, 8.0, 16.0), 11.5, 400, c.faint);
                     ui.right(app, rect(end - 10.0 - from, r.y + 8.0, from, 16.0), 11.5, 400, c.faint);
                     w = w.max(r.right() - 4.0 - (end - 10.0 - from));
                 }
