@@ -1,9 +1,10 @@
 //! Made-up folders, places and pictures, for tests and for pictures of the window. No disk is touched.
 use crate::lock;
 use crate::seen::*;
-use crate::work::{Job, State, Task, Work};
+use crate::work::{Job, State, Tally, Task, Work};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 /// Something in a folder. Where it ends in a backslash it is a folder.
@@ -133,11 +134,23 @@ impl Pictures for Blind {
 #[derive(Default)]
 struct Asked {
     jobs: Vec<Job>,
-    /// With whether it was stopped, and what it can be taken back as.
-    all: Vec<(State, bool, Option<String>, Told, Option<u64>)>,
+    all: Vec<Begun>,
     last: Vec<(u64, String)>,
     undone: Vec<String>,
+    remembered: Vec<PathBuf>,
+    /// The one that is being taken back now, with what it was.
+    busy: Option<(usize, (u64, String))>,
     count: u64,
+}
+struct Begun {
+    state: State,
+    stopped: bool,
+    /// What it can be taken back as.
+    words: Option<String>,
+    told: Told,
+    which: Option<u64>,
+    tally: Option<Tally>,
+    ends: Vec<Arc<AtomicBool>>,
 }
 /// Does nothing to any file. It writes down what it was asked for, and a test says what becomes of it.
 #[derive(Clone, Default)]
@@ -151,10 +164,14 @@ impl Works {
     pub fn undone(&self) -> Vec<String> {
         std::mem::take(&mut lock(&self.0).undone)
     }
+    /// What the person was asked about.
+    pub fn remembered(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut lock(&self.0).remembered)
+    }
     /// How many were begun, and how many of them were stopped by the person.
     pub fn count(&self) -> (usize, usize) {
         let a = lock(&self.0);
-        (a.all.len(), a.all.iter().filter(|o| o.1).count())
+        (a.all.len(), a.all.iter().filter(|o| o.stopped).count())
     }
     /// Of the one that was begun last.
     pub fn say(&self, state: State) {
@@ -164,18 +181,33 @@ impl Works {
     pub fn say_of(&self, i: usize, state: State) {
         let told = {
             let mut a = lock(&self.0);
-            if matches!(state, State::Done(_) | State::Stopped(_)) {
-                if let Some(words) = a.all[i].2.take() {
+            if matches!(state, State::Done(_) | State::Stopped(_)) && a.all[i].tally.is_none_or(|t| t.done > 0) {
+                if let Some(words) = a.all[i].words.take() {
                     a.count += 1;
                     let n = a.count;
                     a.last.push((n, words));
-                    a.all[i].4 = Some(n);
+                    a.all[i].which = Some(n);
                 }
             }
-            a.all[i].0 = state;
-            a.all[i].3.clone()
+            if !matches!(state, State::Going(_)) {
+                // What could not be taken back stays on the list.
+                if let Some((_, was)) = a.busy.take_if(|b| b.0 == i).filter(|_| matches!(state, State::Failed(_))) {
+                    a.last.push(was);
+                    a.last.sort_by_key(|l| l.0);
+                }
+                a.all[i].ends.drain(..).for_each(|f| f.store(true, SeqCst));
+            }
+            a.all[i].state = state;
+            a.all[i].told.clone()
         };
         told();
+    }
+    /// Only a part of it was done.
+    pub fn partly(&self, new: &[&str], tally: Tally) {
+        if let Some(b) = lock(&self.0).all.last_mut() {
+            b.tally = Some(tally);
+        }
+        self.done(new);
     }
     /// It is done, and this is new.
     pub fn done(&self, new: &[&str]) {
@@ -183,7 +215,7 @@ impl Works {
     }
     fn new(&self, words: Option<String>, told: Told) -> Box<dyn Task> {
         let mut a = lock(&self.0);
-        a.all.push((State::Going(None), false, words, told, None));
+        a.all.push(Begun { state: State::Going(None), stopped: false, words, told, which: None, tally: None, ends: vec![] });
         Box::new(One(self.clone(), a.all.len() - 1))
     }
 }
@@ -204,29 +236,50 @@ impl Work for Works {
         lock(&self.0).jobs.push(job);
         self.new(words, told)
     }
+    fn remember(&self, what: &[PathBuf]) {
+        lock(&self.0).remembered = what.to_vec();
+    }
     fn last(&self) -> Option<String> {
-        lock(&self.0).last.last().map(|l| l.1.clone())
+        let a = lock(&self.0);
+        a.last.last().filter(|_| a.busy.is_none()).map(|l| l.1.clone())
     }
     fn which(&self) -> Option<u64> {
-        lock(&self.0).last.last().map(|l| l.0)
+        let a = lock(&self.0);
+        a.last.last().filter(|_| a.busy.is_none()).map(|l| l.0)
     }
     fn undo(&self, which: Option<u64>, _: isize, told: Told) -> Option<Box<dyn Task>> {
         {
             let mut a = lock(&self.0);
-            let (_, words) = a.last.pop_if(|l| which.is_none_or(|n| n == l.0))?;
-            a.undone.push(words);
+            if a.busy.is_some() {
+                return None;
+            }
+            let was = a.last.pop_if(|l| which.is_none_or(|n| n == l.0))?;
+            a.undone.push(was.1.clone());
+            a.busy = Some((a.all.len(), was));
         }
         Some(self.new(None, told))
     }
 }
 impl Task for One {
     fn state(&self) -> State {
-        lock(&self.0 .0).all[self.1].0.clone()
+        lock(&self.0 .0).all[self.1].state.clone()
     }
     fn stop(&self) {
-        lock(&self.0 .0).all[self.1].1 = true;
+        lock(&self.0 .0).all[self.1].stopped = true;
     }
     fn which(&self) -> Option<u64> {
-        lock(&self.0 .0).all[self.1].4
+        lock(&self.0 .0).all[self.1].which
+    }
+    fn tally(&self) -> Option<Tally> {
+        lock(&self.0 .0).all[self.1].tally
+    }
+    fn at_end(&self, flag: Arc<AtomicBool>) {
+        let mut a = lock(&self.0 .0);
+        let b = &mut a.all[self.1];
+        if matches!(b.state, State::Going(_)) {
+            b.ends.push(flag);
+        } else {
+            flag.store(true, SeqCst);
+        }
     }
 }

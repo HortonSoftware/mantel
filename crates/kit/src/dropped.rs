@@ -238,8 +238,42 @@ fn say(d: &IDataObject, a: Option<&Answer>) {
         }
     }
 }
-/// Handles the messages of this thread until it is done.
+/// Tells a program that works on by itself after the drop when its files are not needed any more. It then may take them away, so it has to
+/// hear of the end and not before. `None`: it does not go this way, and is kept waiting like any other.
+fn later(d: &IDataObject, done: &Arc<AtomicBool>, effect: DROPEFFECT) -> Option<()> {
+    // SAFETY: an object of COM, called in the thread it belongs to; the other thread gets its own way to it.
+    unsafe {
+        let own: IDataObjectAsyncCapability = d.cast().ok()?;
+        if !own.GetAsyncMode().ok()?.as_bool() {
+            return None;
+        }
+        let far = AgileReference::new(&own).ok()?;
+        own.StartOperation(None::<&IBindCtx>).ok()?;
+        let flag = done.clone();
+        // Not tied to the window, which may close before the work is done.
+        let thread = std::thread::Builder::new().name("files lent".into()).spawn(move || {
+            let init = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            while !flag.load(SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            // It has gone away by itself if this fails.
+            let _ = far.resolve().and_then(|own| own.EndOperation(S_OK, None::<&IBindCtx>, effect.0));
+            drop(far);
+            if init {
+                CoUninitialize();
+            }
+        });
+        if thread.is_err() {
+            wait(done);
+            let _ = own.EndOperation(S_OK, None::<&IBindCtx>, effect.0);
+        }
+    }
+    Some(())
+}
+/// Handles the messages of this thread until it is done. If the program is to end meanwhile, it does so afterwards: the other one takes its
+/// files away as soon as this comes back.
 fn wait(done: &AtomicBool) {
+    let mut quit = None;
     // SAFETY: the loop of this thread, as in `window::run`.
     unsafe {
         while !done.load(SeqCst) {
@@ -247,12 +281,16 @@ fn wait(done: &AtomicBool) {
             let mut m = MSG::default();
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == WM_QUIT {
-                    // For the loop outside.
-                    return PostQuitMessage(m.wParam.0 as i32);
+                    quit = Some(m.wParam.0 as i32);
+                    continue;
                 }
                 let _ = TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
+        }
+        // For the loop outside.
+        if let Some(code) = quit {
+            PostQuitMessage(code);
         }
     }
 }
@@ -315,10 +353,8 @@ impl IDropTarget_Impl for Target_Impl {
             let held = self.held(keys, pt);
             self.over();
             let until = self.to.dropped(&held);
-            // One that knows of others who work on after this does not take its files away.
-            let patient = d.cast::<IDataObjectAsyncCapability>().and_then(|a| a.GetAsyncMode()).is_ok_and(|a| a.as_bool());
-            if let Some(u) = until.filter(|_| !patient) {
-                wait(&u);
+            if let Some(u) = until {
+                later(d, &u, *out).unwrap_or_else(|| wait(&u));
             }
         }
         Ok(())
@@ -330,6 +366,7 @@ mod tests {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
     use std::sync::Mutex;
+    use windows::Win32::Foundation::DV_E_FORMATETC;
 
     /// What Explorer hands over when files are dragged.
     fn dragged(names: &[&str]) -> IDataObject {
@@ -373,6 +410,104 @@ mod tests {
             t.Drop(&none, keys, at, &mut effect).unwrap();
         }
         assert_eq!(got.lock().unwrap().len(), 2);
+    }
+
+    /// Files of a program that lends them for longer than the drop takes. It counts what it hears.
+    #[implement(IDataObject, IDataObjectAsyncCapability)]
+    struct Lent {
+        files: IDataObject,
+        at_work: Arc<AtomicBool>,
+        ended: Arc<Mutex<Vec<(u32, bool)>>>,
+        done: Arc<AtomicBool>,
+    }
+    impl IDataObject_Impl for Lent_Impl {
+        fn GetData(&self, f: *const FORMATETC) -> Result<STGMEDIUM> {
+            unsafe { self.files.GetData(f) }
+        }
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> Result<()> {
+            Err(DV_E_FORMATETC.into())
+        }
+        fn QueryGetData(&self, f: *const FORMATETC) -> HRESULT {
+            unsafe { self.files.QueryGetData(f) }
+        }
+        fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
+            DV_E_FORMATETC
+        }
+        fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> Result<()> {
+            Err(DV_E_FORMATETC.into())
+        }
+        fn EnumFormatEtc(&self, _: u32) -> Result<IEnumFORMATETC> {
+            Err(DV_E_FORMATETC.into())
+        }
+        fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> Result<u32> {
+            Err(DV_E_FORMATETC.into())
+        }
+        fn DUnadvise(&self, _: u32) -> Result<()> {
+            Err(DV_E_FORMATETC.into())
+        }
+        fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
+            Err(DV_E_FORMATETC.into())
+        }
+    }
+    impl IDataObjectAsyncCapability_Impl for Lent_Impl {
+        fn SetAsyncMode(&self, _: BOOL) -> Result<()> {
+            Ok(())
+        }
+        fn GetAsyncMode(&self) -> Result<BOOL> {
+            Ok(true.into())
+        }
+        fn StartOperation(&self, _: Ref<IBindCtx>) -> Result<()> {
+            self.at_work.store(true, SeqCst);
+            Ok(())
+        }
+        fn InOperation(&self) -> Result<BOOL> {
+            Ok(self.at_work.load(SeqCst).into())
+        }
+        fn EndOperation(&self, _: HRESULT, _: Ref<IBindCtx>, effect: u32) -> Result<()> {
+            self.at_work.store(false, SeqCst);
+            self.ended.lock().unwrap().push((effect, self.done.load(SeqCst)));
+            Ok(())
+        }
+    }
+    #[test]
+    fn whoever_lends_files_hears_when_they_are_not_needed_any_more() {
+        unsafe { OleInitialize(None).unwrap() };
+        for (keys, effect) in [(MODIFIERKEYS_FLAGS(0), DROPEFFECT_NONE), (MK_CONTROL, DROPEFFECT_COPY)] {
+            let heard = Heard::default();
+            let done = heard.done.clone();
+            let t = IDropTarget::from(Target::new(Handle::default(), None, Box::new(heard), true));
+            let (at_work, ended) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
+            let files: IDataObject = Lent { files: dragged(&[r"C:\made up\one.txt"]), at_work: at_work.clone(), ended: ended.clone(), done: done.clone() }.into();
+            unsafe {
+                let mut said = DROPEFFECT_COPY | DROPEFFECT_MOVE;
+                t.DragEnter(&files, keys, POINTL::default(), &mut said).unwrap();
+                t.Drop(&files, keys, POINTL::default(), &mut said).unwrap();
+                assert_eq!(said, effect);
+            }
+            assert!(at_work.load(SeqCst) && !done.load(SeqCst), "it was not kept waiting, and knows that it has to keep the files");
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while ended.lock().unwrap().is_empty() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(*ended.lock().unwrap(), [(effect.0, true)], "once, after the work, and never as moved");
+        }
+    }
+    #[test]
+    fn whoever_waits_for_files_waits_also_if_the_program_is_to_end() {
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            flag.store(true, SeqCst);
+        });
+        unsafe {
+            PostQuitMessage(7);
+            wait(&done);
+            assert!(done.load(SeqCst), "not before the files were used");
+            let mut m = MSG::default();
+            assert!(PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool());
+            assert_eq!((m.message, m.wParam.0), (WM_QUIT, 7), "the loop outside hears it afterwards");
+        }
     }
 
     #[derive(Default)]

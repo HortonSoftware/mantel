@@ -8,7 +8,7 @@ use super::*;
 use crate::path::ending;
 use crate::window::Cut;
 use crate::words::{called, items};
-use crate::work::{self, wrong_name, Job, Task};
+use crate::work::{self, wrong_name, Job, Tally, Task};
 use mantel_kit::dropped::May;
 use std::path::{Component, Prefix};
 use std::sync::atomic::Ordering::SeqCst;
@@ -25,6 +25,10 @@ const LATE: Duration = Duration::from_secs(5);
 const SPRING: Duration = Duration::from_millis(900);
 /// So near to an edge they make the list scroll.
 const EDGE: f32 = 36.0;
+/// So far the pointer has to move after a folder has opened under it before what lies there now is meant.
+const STILL: f32 = 6.0;
+/// More than a name can have.
+const EARLY: usize = 255;
 
 /// A question in the window. Until it is answered nothing has happened.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,7 +40,7 @@ pub(crate) enum Ask {
 }
 /// A name that is being written. It belongs to this file, wherever its row is by now.
 pub(crate) struct Naming {
-    visit: u64,
+    pub visit: u64,
     folder: PathBuf,
     old: OsString,
     pub key: u64,
@@ -66,9 +70,9 @@ pub(crate) struct Doing {
     visit: u64,
     touched: u64,
     after: After,
-    /// Somebody waits for the end of it.
-    over: Option<Arc<AtomicBool>>,
     paste: Option<Paste>,
+    /// What was chosen for it. If it does not come to that, it is chosen again.
+    kept: Keys,
 }
 pub(crate) struct Notice {
     pub words: String,
@@ -104,6 +108,10 @@ pub(crate) struct Deeds {
     pub notice: Option<Notice>,
     fresh: Option<Fresh>,
     hover: Option<Hover>,
+    /// Where the pointer was when a folder opened under it. Until it moves, nothing in there is meant.
+    landed: Option<(f32, f32)>,
+    /// Keys that came before the field for the name of a new folder. They were meant for it.
+    pub early: Vec<(Key, Mods)>,
     pull: Option<(PathBuf, Vec<Item>)>,
     /// What was chosen before the frame, if that adds to it.
     band: Option<Keys>,
@@ -145,6 +153,14 @@ fn one_or(what: &[PathBuf]) -> String {
     match what {
         [p] => called(p.file_name().unwrap_or(p.as_os_str())),
         _ => items(what.len()),
+    }
+}
+/// What was done, if it was less than what was asked for. `some`: something was done all the same, such as a part of a folder.
+fn part(verb: &str, what: &[PathBuf], t: Tally, some: bool) -> String {
+    match t.done {
+        0 if some => format!("{verb} a part of {}", one_or(what)),
+        0 => format!("Nothing was {}", small(verb)),
+        n => format!("{verb} {n} of {}", items(t.of as usize)),
     }
 }
 /// What is under way, in a few words.
@@ -234,15 +250,15 @@ impl Page {
     fn owner(&self) -> isize {
         self.window.hwnd().0 as isize
     }
-    fn begin(&mut self, job: Job, after: After, over: Option<Arc<AtomicBool>>, paste: Option<Paste>) {
+    fn begin(&mut self, job: Job, after: After, paste: Option<Paste>) {
         let task = self.shared.parts.work.begin(job.clone(), self.owner(), self.told());
-        self.follow(task, Some(job), after, over, paste);
+        self.follow(task, Some(job), after, paste);
     }
-    fn follow(&mut self, task: Box<dyn Task>, job: Option<Job>, after: After, over: Option<Arc<AtomicBool>>, paste: Option<Paste>) {
+    fn follow(&mut self, task: Box<dyn Task>, job: Option<Job>, after: After, paste: Option<Paste>) {
         self.deeds.notice = None;
         self.deeds.changes += 1;
         let (visit, touched) = (self.visit, self.deeds.touched);
-        self.deeds.doing.push(Doing { task, job, so_far: None, since: Instant::now(), visit, touched, after, over, paste });
+        self.deeds.doing.push(Doing { task, job, so_far: None, since: Instant::now(), visit, touched, after, paste, kept: Keys::default() });
     }
     /// Once before each painting: what has become of all that was begun.
     pub(crate) fn watch(&mut self, st: &mut State) {
@@ -267,8 +283,20 @@ impl Page {
         self.fade();
     }
     fn ended(&mut self, d: Doing, end: work::State) {
-        if let Some(o) = &d.over {
-            o.store(true, SeqCst);
+        let tally = d.task.tally();
+        let less = tally.filter(|t| t.done < t.of);
+        let still = d.visit == self.visit && d.touched == self.deeds.touched;
+        if still && !d.kept.is_empty() && (less.is_some() || !matches!(end, work::State::Done(_))) {
+            // What it was for is mostly still there, and the next key is about that.
+            self.chosen = d.kept.clone();
+            self.pick(true);
+            self.strayed &= self.chosen.is_empty();
+        }
+        if let Some(n) = tally.map(|t| t.over).filter(|n| *n > 0) {
+            self.trouble = Some(if n == 1 { "The file it had replaced is not back.".into() } else { format!("The {n} files they had replaced are not back.") });
+        }
+        if matches!(d.after, After::Name) && !matches!(end, work::State::Done(_)) {
+            self.deeds.early.clear();
         }
         let (new, whole) = match end {
             work::State::Done(p) => (p, true),
@@ -276,18 +304,22 @@ impl Page {
             work::State::Failed(why) => return self.deeds.failed.push(why),
             work::State::Going(_) => return,
         };
-        if let Some(p) = d.paste.as_ref().filter(|p| whole && p.cut) {
+        if let Some(p) = d.paste.as_ref().filter(|p| whole && less.is_none() && p.cut) {
             self.hands.cut_done(self.window, p);
         }
         // Only what is in the folder that is still open, and only if the person has chosen nothing else since.
-        if let (true, Place::Folder(at)) = (d.visit == self.visit && d.touched == self.deeds.touched, &self.at) {
+        if let (true, Place::Folder(at)) = (still, &self.at) {
             let names: Vec<OsString> = new.iter().filter(|p| is_in(p, at)).filter_map(|p| p.file_name().map(OsStr::to_owned)).collect();
             if !names.is_empty() {
                 self.deeds.fresh = Some(Fresh { visit: d.visit, touched: d.touched, names, since: Instant::now(), name: matches!(d.after, After::Name) });
             }
         }
+        let some = d.task.which().is_some();
         let words = match (&d.job, &d.after) {
             _ if !whole => "Stopped".into(),
+            (Some(Job::Copy { what, .. }), _) if less.is_some() => part("Copied", what, less.unwrap_or_default(), some),
+            (Some(Job::Move { what, .. }), _) if less.is_some() => part("Moved", what, less.unwrap_or_default(), some),
+            (Some(Job::Recycle(what) | Job::Erase(what)), _) if less.is_some() => part("Deleted", what, less.unwrap_or_default(), some),
             (_, After::Undone(what)) => format!("Undone: {}", small(what)),
             (Some(Job::Copy { what, to }), _) => format!("Copied {}{}", one_or(what), self.whither(to)),
             (Some(Job::Move { what, to }), _) => format!("Moved {}{}", one_or(what), self.whither(to)),
@@ -312,12 +344,17 @@ impl Page {
     /// Chooses what is new, once all of it is there.
     fn freshen(&mut self, st: &mut State) {
         let Some(f) = self.deeds.fresh.take() else { return };
+        let early = std::mem::take(&mut self.deeds.early);
+        // Somebody writes in another field by now, and that stays as it is.
+        if self.in_field(st) {
+            return;
+        }
         // Never under a menu or a question: what those are for must not change.
         if f.visit != self.visit || f.touched != self.deeds.touched || self.menu.is_some() || self.asked.is_some() || self.deeds.naming.is_some() {
             return;
         }
         if !self.settled() {
-            self.deeds.fresh = Some(f);
+            (self.deeds.fresh, self.deeds.early) = (Some(f), early);
             return;
         }
         let keys: Keys = f.names.iter().map(|n| key(n)).collect();
@@ -330,7 +367,7 @@ impl Page {
             rows = find(self);
         }
         if rows.len() < keys.len() && f.since.elapsed() < LATE {
-            self.deeds.fresh = Some(f);
+            (self.deeds.fresh, self.deeds.early) = (Some(f), early);
             return;
         }
         let Some(&first) = rows.first() else { return };
@@ -341,9 +378,46 @@ impl Page {
             self.chosen = rows.iter().map(|i| self.shown.key(*i)).collect();
             self.pick(false);
         }
-        if f.name {
-            self.name_it(st);
+        if f.name && self.name_it(st) {
+            for (k, m) in early {
+                if self.deeds.naming.is_some() && self.asked.is_none() {
+                    self.name_key(k, m, st);
+                }
+            }
         }
+    }
+    /// One writes a path, or what is searched for.
+    fn in_field(&self, st: &State) -> bool {
+        [PATH, SEARCH].iter().any(|f| st.focus() == Some((*f).into()))
+    }
+    /// One of the places at the left has the focus, so the keys are not about the list.
+    pub(crate) fn on_place(&self, st: &State) -> bool {
+        let of = |s: &Shortcut| Id::from("places").with(key(s.path.as_os_str()));
+        self.known().iter().any(|s| st.focus() == Some(of(s)))
+    }
+    /// A key that comes while a new folder is on its way, whose name one will write next. True: it is kept for that.
+    pub(crate) fn early(&mut self, k: Key, m: Mods, st: &State) -> bool {
+        let now = (self.visit, self.deeds.touched);
+        let job = |d: &Doing| (d.visit, d.touched) == now && matches!(d.after, After::Name);
+        let soon = self.deeds.doing.iter().any(job) || self.deeds.fresh.as_ref().is_some_and(|f| f.name && (f.visit, f.touched) == now);
+        if !soon || self.deeds.naming.is_some() || self.in_field(st) || m.ctrl || m.alt {
+            return false;
+        }
+        match k {
+            Key::Escape => {
+                // The folder comes, but nobody wants to write its name.
+                self.deeds.early.clear();
+                self.deeds.doing.iter_mut().filter(|d| job(d)).for_each(|d| d.after = After::Show);
+                self.deeds.fresh.iter_mut().for_each(|f| f.name = false);
+            }
+            Key::Char(_) | Key::Space | Key::Backspace | Key::Delete | Key::Enter => {
+                if self.deeds.early.len() < EARLY {
+                    self.deeds.early.push((if k == Key::Space { Key::Char(' ') } else { k }, m));
+                }
+            }
+            _ => return false,
+        }
+        true
     }
     /// Which names are paler than the others.
     fn fade(&mut self) {
@@ -443,7 +517,7 @@ impl Page {
         if (n.by_key || n.sure) && here {
             self.go_home(st);
         }
-        self.begin(Job::Rename { what: n.folder.join(&n.old), name: text.into() }, After::Show, None, None);
+        self.begin(Job::Rename { what: n.folder.join(&n.old), name: text.into() }, After::Show, None);
         // By a click elsewhere something else is chosen now, and that stays.
         if !n.by_key {
             if let Some(d) = self.deeds.doing.last_mut() {
@@ -481,12 +555,24 @@ impl Page {
     pub(crate) fn new_folder(&mut self, st: &mut State) -> bool {
         let made = self.deeds.doing.iter().any(|d| d.visit == self.visit && matches!(d.job, Some(Job::Folder { .. })));
         let (true, false, Some(inside)) = (self.can_change(), made, self.shown.folder().map(Path::to_path_buf)) else { return false };
-        // It would not be found by what is searched for.
-        if self.shown.filtered() {
-            self.search = Line::default();
+        // First the name that is being written, as after a click elsewhere.
+        if let Some(n) = &mut self.deeds.naming {
+            n.by_key = false;
+            self.name_done(st);
+            if self.deeds.naming.is_some() || self.asked.is_some() {
+                return true;
+            }
             self.go_home(st);
         }
-        self.begin(Job::Folder { inside, name: NEW.into() }, After::Name, None, None);
+        // It would not be found by what is searched for, and its name could not be written in a field that keeps the focus.
+        if self.shown.filtered() || self.in_field(st) {
+            if self.shown.filtered() {
+                self.search = Line::default();
+            }
+            self.leave_field(st);
+        }
+        self.deeds.early.clear();
+        self.begin(Job::Folder { inside, name: NEW.into() }, After::Name, None);
         true
     }
 
@@ -519,12 +605,12 @@ impl Page {
             return true;
         }
         if !p.cut {
-            self.begin(Job::Copy { what: p.paths, to }, After::Show, None, None);
+            self.begin(Job::Copy { what: p.paths, to }, After::Show, None);
             return true;
         }
         let what: Vec<PathBuf> = p.paths.iter().filter(|f| !is_in(f, &to)).cloned().collect();
         if !what.is_empty() {
-            self.begin(Job::Move { what, to }, After::Show, None, Some(p));
+            self.begin(Job::Move { what, to }, After::Show, Some(p));
         }
         true
     }
@@ -534,11 +620,13 @@ impl Page {
     /// What is chosen, and only that. The key that is still down, or pressed once more, finds nothing chosen.
     pub(crate) fn delete(&mut self, for_good: bool, st: &mut State) -> bool {
         let rows = self.picked_rows();
-        if rows.is_empty() || !self.can_change() {
+        if rows.is_empty() || !self.can_change() || self.on_place(st) {
             return false;
         }
         let paths = self.paths(&rows);
         if for_good {
+            // The answer is about these, also if there are others of the same names by then.
+            self.shared.parts.work.remember(&paths);
             self.asked = Some(Ask::Erase(paths));
             // So the first button has the focus, which is the safe one.
             st.set_focus(st.focus().unwrap_or(self.list()), true);
@@ -548,21 +636,24 @@ impl Page {
         true
     }
     fn away(&mut self, job: Job) {
-        self.begin(job, After::Show, None, None);
+        self.begin(job, After::Show, None);
+        if let Some(d) = self.deeds.doing.last_mut() {
+            d.kept = self.chosen.clone();
+        }
         self.unpick();
         self.strayed = true;
     }
     /// The last thing, whatever it is, or only the one with this number.
     pub(crate) fn undo(&mut self, which: Option<u64>) -> bool {
         // The last thing is still under way, and before it was another one.
-        if !self.deeds.doing.is_empty() || !self.settled() || self.shown.folder().is_none() {
+        if !self.deeds.doing.is_empty() || !self.settled() {
             return false;
         }
         let work = self.shared.parts.work.clone();
         let Some((now, words)) = self.can_undo() else { return false };
         // What is said about it has to be about the same one.
         let Some(task) = work.undo(Some(which.unwrap_or(now)), self.owner(), self.told()) else { return false };
-        self.follow(task, None, After::Undone(words), None, None);
+        self.follow(task, None, After::Undone(words), None);
         true
     }
     /// The number and the words of what would be taken back.
@@ -580,7 +671,7 @@ impl Page {
         }
     }
     pub(crate) fn undoable(&self) -> bool {
-        self.deeds.notice.as_ref().is_some_and(|n| n.undo.is_some()) && self.settled() && self.shown.folder().is_some() && self.deeds.doing.is_empty()
+        self.deeds.notice.as_ref().is_some_and(|n| n.undo.is_some()) && self.settled() && self.deeds.doing.is_empty()
     }
     pub(crate) fn stop(&mut self) {
         self.deeds.doing.iter().for_each(|d| d.task.stop());
@@ -684,6 +775,9 @@ impl Page {
     /// Where it would go, and what would become of it.
     fn aim(&self, held: &Held, over: Option<Do>) -> (Option<Do>, Option<PathBuf>, Effect) {
         let open = self.shown.folder().filter(|_| self.can_change()).map(Path::to_path_buf);
+        // The one that lies there was not there when they were brought here.
+        let still = self.deeds.landed.is_some_and(|(x, y)| (held.at.0 - x).hypot(held.at.1 - y) < STILL);
+        let over = if still && matches!(over, Some(Do::Item(_))) { Some(Do::List) } else { over };
         let (over, to) = match over {
             Some(Do::Item(k)) if self.settled() => match self.shown.row(k).filter(|i| self.shown.item(*i).folder) {
                 Some(i) => (over, self.paths(&[i]).pop()),
@@ -702,6 +796,7 @@ impl Page {
     }
     pub(crate) fn held_over(&mut self, held: &Held, over: Option<Do>, st: &State) -> Answer {
         let (over, to, effect) = self.aim(held, over);
+        self.deeds.landed = self.deeds.landed.filter(|(x, y)| (held.at.0 - x).hypot(held.at.1 - y) < STILL);
         let was = self.deeds.hover.take().filter(|h| h.over == over);
         let mut h = Hover { over, effect, at: held.at, since: was.as_ref().map_or_else(Instant::now, |h| h.since), sprung: was.is_some_and(|h| h.sprung) };
         let words = to.as_ref().and_then(|t| match effect {
@@ -717,29 +812,34 @@ impl Page {
         self.deeds.hover = Some(h);
         if let Some(t) = open.filter(|t| !matches!(&self.at, Place::Folder(p) if same_path(p, t))) {
             self.go(Place::Folder(t), Jump::Top, st);
+            self.deeds.landed = Some(held.at);
         }
         Answer { effect, words }
     }
     pub(crate) fn held_away(&mut self) {
-        (self.deeds.hover, self.deeds.rolled) = (None, None);
+        (self.deeds.hover, self.deeds.rolled, self.deeds.landed) = (None, None, None);
     }
     pub(crate) fn let_go_over(&mut self, held: &Held, over: Option<Do>) -> Option<Arc<AtomicBool>> {
-        self.held_away();
         let (_, to, effect) = self.aim(held, over);
+        self.held_away();
         let to = to?;
-        let done = Arc::new(AtomicBool::new(false));
-        // One of our own windows does not take its files away, and it should not stand still for as long as this lasts.
-        let wait = (!self.shared.pulling.load(SeqCst)).then(|| done.clone());
         let what = held.files.to_vec();
         match effect {
             Effect::None => return None,
-            Effect::Copy => self.begin(Job::Copy { what, to }, After::Show, wait.clone(), None),
+            Effect::Copy => self.begin(Job::Copy { what, to }, After::Show, None),
             Effect::Move => {
                 let what = what.into_iter().filter(|f| !is_in(f, &to)).collect();
-                self.begin(Job::Move { what, to }, After::Show, wait.clone(), None)
+                self.begin(Job::Move { what, to }, After::Show, None)
             }
         }
-        wait
+        // One of our own windows does not take its files away, and it should not stand still for as long as this lasts.
+        if self.shared.pulling.load(SeqCst) {
+            return None;
+        }
+        // Set by the work itself. A window that is hidden or closed would not see the end of it.
+        let done = Arc::new(AtomicBool::new(false));
+        self.deeds.doing.last()?.task.at_end(done.clone());
+        Some(done)
     }
     /// The question that is open: its words, and what the button that does it says.
     pub(crate) fn question(&self) -> Option<(String, &'static str, bool)> {

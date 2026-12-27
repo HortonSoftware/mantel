@@ -801,3 +801,273 @@ fn a_folder_that_cannot_be_read_is_not_changed() {
     d.took(s);
     assert!(d.rec.popup.is_some() && !d.says("New folder") && !d.says("Paste"));
 }
+#[test]
+fn a_new_folder_leaves_the_field_that_one_writes_in() {
+    let new = Mods { shift: true, ..CTRL };
+    for (k, field) in [('f', SEARCH), ('l', PATH)] {
+        let mut d = Desk::new(HARBOUR);
+        d.press(Key::Char('n'), new);
+        d.work.asked();
+        d.press(Key::Char(k), CTRL);
+        d.types("bo");
+        d.with_new(&["New folder\\"]);
+        d.work.done(&[r"C:\Harbour\New folder"]);
+        d.paint();
+        d.types("a");
+        d.press(Key::Backspace, NONE);
+        assert_eq!((d.field(), d.st.focus(), d.chosen(), d.work.asked()), (None, Some(field.into()), vec![], vec![]), "{field}");
+        let text = if k == 'f' { d.page.search.text() } else { d.page.path.as_ref().unwrap().text() };
+        assert_eq!(text, "bo");
+        // Asked for from in there, its name is what one writes next.
+        let mut d = Desk::new(HARBOUR);
+        d.press(Key::Char(k), CTRL);
+        d.press(Key::Char('n'), new);
+        d.with_new(&["New folder\\"]);
+        d.work.done(&[r"C:\Harbour\New folder"]);
+        d.paint();
+        assert_eq!(d.field().as_deref(), Some("New folder"), "{field}");
+    }
+}
+#[test]
+fn a_name_that_was_left_behind_is_done_with_after_no() {
+    let mut d = Desk::new(HARBOUR);
+    d.click("boat.txt", NONE);
+    d.press(Key::F(2), NONE);
+    d.press(Key::End, NONE);
+    d.types("x");
+    d.press(Key::Up, ALT);
+    assert!(d.here() == r"C:\" && d.says("Change the ending from .txt to .txtx?"));
+    d.click("Cancel", NONE);
+    d.paint();
+    assert_eq!((d.rec.popup.is_some(), d.field(), d.work.asked()), (false, None, vec![]));
+    d.press(Key::Down, NONE);
+    assert_eq!((d.chosen().len(), d.work.asked()), (1, vec![]), "the keys are for the list again");
+    // Where one still is, the field stays.
+    let mut d = Desk::new(HARBOUR);
+    d.click("boat.txt", NONE);
+    d.press(Key::F(2), NONE);
+    d.press(Key::End, NONE);
+    d.types("x");
+    d.press(Key::Enter, NONE);
+    d.click("Cancel", NONE);
+    assert_eq!((d.field().as_deref(), d.focus().as_str()), (Some("boat.txtx"), "Name"));
+}
+#[test]
+fn whoever_lends_files_hears_of_the_end_also_if_nothing_is_painted() {
+    for end in [work::State::Done(vec![]), work::State::Stopped(vec![]), work::State::Failed("No room.".into())] {
+        let mut d = Desk::new(HARBOUR);
+        let done = d.lets_go(&held(&[r"D:\Temp\new.txt"], NONE), "").unwrap();
+        d.work.say(work::State::Going(Some(3)));
+        assert!(!done.load(std::sync::atomic::Ordering::SeqCst));
+        d.work.say(end);
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}
+#[test]
+fn letters_for_the_name_of_a_new_folder_may_come_early() {
+    let new = Mods { shift: true, ..CTRL };
+    let begun = |enter: bool| {
+        let mut d = Desk::new(HARBOUR);
+        d.click("boat.txt", NONE);
+        d.press(Key::Char('n'), new);
+        d.work.asked();
+        d.press(Key::Delete, NONE);
+        d.types("Red sea");
+        d.press(Key::Backspace, NONE);
+        if enter {
+            d.press(Key::Enter, NONE);
+        }
+        assert_eq!((d.here().as_str(), d.chosen(), d.work.asked(), d.told.all().len()), (HARBOUR, vec!["boat.txt".into()], vec![], 0));
+        d
+    };
+    let comes = |d: &mut Desk| {
+        d.work.done(&[r"C:\Harbour\New folder"]);
+        d.paint();
+        d.with_new(&["New folder\\"]);
+        d.paint();
+    };
+    let mut d = begun(false);
+    comes(&mut d);
+    assert_eq!(d.field().as_deref(), Some("Red se"));
+    let mut d = begun(true);
+    comes(&mut d);
+    assert_eq!((d.field(), d.work.asked()), (None, rename("New folder", "Red se")));
+    // Esc, or something else that one does, is the end of that.
+    let mut d = begun(false);
+    d.press(Key::Escape, NONE);
+    comes(&mut d);
+    assert_eq!((d.field(), d.chosen()), (None, vec!["New folder".into()]));
+    let mut d = begun(false);
+    d.click("dock.txt", NONE);
+    comes(&mut d);
+    assert_eq!((d.field(), d.chosen(), d.work.asked()), (None, vec!["dock.txt".into()], vec![]));
+    d.press(Key::Delete, NONE);
+    assert_eq!(d.work.asked(), [Job::Recycle(at_home(&["dock.txt"]))]);
+    // It could not be made, so they were for nothing.
+    let mut d = begun(true);
+    d.work.say(work::State::Failed("Not allowed.".into()));
+    d.paint();
+    d.press(Key::Delete, NONE);
+    assert_eq!((d.field(), d.work.asked()), (None, vec![Job::Recycle(at_home(&["boat.txt"]))]));
+}
+#[test]
+fn only_what_was_done_is_said() {
+    let mut d = Desk::new(HARBOUR);
+    let of = |done, over| work::Tally { done, of: 3, over };
+    d.told.board(&[r"D:\a.txt", r"D:\b.txt", r"D:\c.txt"], true);
+    d.press(Key::Char('v'), CTRL);
+    d.work.partly(&[], of(0, 0));
+    d.paint();
+    assert!(d.says("Nothing was moved") && !d.says("Undo"));
+    assert_eq!(d.told.all(), [""; 0], "it is still cut");
+    d.press(Key::Char('v'), CTRL);
+    d.with_new(&["a.txt"]);
+    d.work.partly(&[r"C:\Harbour\a.txt"], of(1, 0));
+    d.paint();
+    assert!(d.says("Moved 1 of 3 items") && d.says("Undo"));
+    assert_eq!((d.told.all(), d.chosen()), (vec![], vec!["a.txt".into()]));
+    d.press(Key::Char('v'), CTRL);
+    d.work.partly(&[], of(3, 0));
+    d.paint();
+    assert!(d.says("Moved 3 items"));
+    // What was replaced on the way there does not come back.
+    d.press(Key::Char('z'), CTRL);
+    d.work.partly(&[], of(3, 1));
+    d.paint();
+    assert!(d.says("Undone: move of 3 items") && d.says("The file it had replaced is not back."));
+}
+#[test]
+fn nothing_goes_into_what_has_just_come_under_the_pointer() {
+    for moves in [false, true] {
+        let mut d = Desk::new(HARBOUR);
+        d.disk.put(r"C:\Harbour\Sails", (0..30).map(|i| item(&format!("sail {i:02}\\"), 0, 1)).collect());
+        let h = held(&[r"C:\Else\new.txt"], NONE);
+        let (x, y) = d.at("Sails");
+        let on = |d: &mut Desk, y: f32, go: bool| {
+            let (over, h) = (d.rec.hit(x, y, &d.st).and_then(|s| s.action), Held { at: (x, y), ..h.clone() });
+            if go {
+                d.page.let_go(&h, over, &mut d.st, Handle::default());
+            } else {
+                d.page.held(&h, over, &mut d.st);
+            }
+            d.paint();
+            over
+        };
+        on(&mut d, y, false);
+        d.page.deeds.rested(Duration::from_millis(950));
+        on(&mut d, y, false);
+        assert_eq!(d.here(), r"C:\Harbour\Sails");
+        let over = on(&mut d, y, false);
+        assert!(matches!(over, Some(Do::Item(_))) && d.page.deeds.marked(Do::List), "another folder lies there now");
+        let y = if moves { y + 9.0 } else { y + 2.0 };
+        on(&mut d, y, false);
+        on(&mut d, y, true);
+        let Some(Job::Move { to, .. }) = d.work.asked().pop() else { panic!() };
+        assert_eq!(to != Path::new(r"C:\Harbour\Sails"), moves, "{to:?}");
+    }
+}
+#[test]
+fn what_was_not_deleted_is_chosen_again() {
+    let mut d = Desk::new(HARBOUR);
+    d.click("boat.txt", NONE);
+    d.click("dock.txt", CTRL);
+    d.press(Key::Delete, NONE);
+    assert_eq!(d.chosen(), [""; 0]);
+    d.work.say(work::State::Failed("In use.".into()));
+    d.paint();
+    assert_eq!(d.chosen(), ["boat.txt", "dock.txt"]);
+    d.press(Key::Delete, NONE);
+    d.without(&["boat.txt"]);
+    d.paint();
+    d.work.say(work::State::Stopped(vec![]));
+    d.paint();
+    assert_eq!(d.chosen(), ["dock.txt"]);
+    d.press(Key::Delete, NONE);
+    d.work.partly(&[], work::Tally { done: 0, of: 1, over: 0 });
+    d.paint();
+    assert!(d.says("Nothing was deleted"));
+    assert_eq!(d.chosen(), ["dock.txt"]);
+    // Not if one has chosen something else since.
+    d.press(Key::Delete, NONE);
+    d.click("echo.txt", NONE);
+    d.work.say(work::State::Failed("In use.".into()));
+    d.paint();
+    assert_eq!(d.chosen(), ["echo.txt"]);
+}
+#[test]
+fn keys_at_the_left_do_nothing_to_what_is_chosen() {
+    let mut d = Desk::new(HARBOUR);
+    d.click("boat.txt", NONE);
+    d.st.set_focus(Id::from("places").with(key(r"C:\Users\someone\Music".as_ref())), true);
+    d.paint();
+    assert_eq!(d.focus(), "Music");
+    for (k, m) in [(Key::Delete, NONE), (Key::Delete, SHIFT), (Key::F(2), NONE), (Key::Char('x'), CTRL)] {
+        d.press(k, m);
+    }
+    assert_eq!((d.work.asked(), d.told.all().len(), d.field(), d.rec.popup.is_some()), (vec![], 0, None, false));
+    // Whoever chooses all of them means the list.
+    d.press(Key::Char('a'), CTRL);
+    d.press(Key::Delete, NONE);
+    assert_eq!(d.work.asked().len(), 1);
+}
+#[test]
+fn undo_works_where_no_folder_is_open() {
+    let mut d = Desk::new("");
+    for by_key in [false, true] {
+        d.lets_go(&held(&[r"C:\Else\new.txt"], NONE), "Music");
+        d.work.done(&[r"C:\Users\someone\Music\new.txt"]);
+        d.paint();
+        if by_key {
+            d.press(Key::Char('z'), CTRL);
+        } else {
+            d.click("Undo", NONE);
+        }
+        assert_eq!(d.work.undone(), ["Move of \u{201c}new.txt\u{201d}"], "{by_key}");
+        d.work.done(&[]);
+        d.paint();
+    }
+}
+#[test]
+fn an_undo_that_failed_can_be_tried_again() {
+    let mut d = Desk::new(HARBOUR);
+    d.click("boat.txt", NONE);
+    d.press(Key::Delete, NONE);
+    d.work.done(&[]);
+    d.paint();
+    d.press(Key::Char('z'), CTRL);
+    assert!(d.page.shared.parts.work.last().is_none(), "one after the other");
+    d.work.say(work::State::Failed("There is already another one here.".into()));
+    d.paint();
+    d.press(Key::Char('z'), CTRL);
+    assert_eq!(d.work.undone().len(), 2);
+}
+#[test]
+fn a_new_folder_first_ends_the_name_that_is_written() {
+    let new = Mods { shift: true, ..CTRL };
+    let mut d = Desk::new(HARBOUR);
+    d.click("boat.txt", NONE);
+    d.press(Key::F(2), NONE);
+    d.types("a:");
+    d.press(Key::Char('n'), new);
+    assert_eq!((d.field().as_deref(), d.work.asked()), (Some("a:.txt"), vec![]), "first this one has to be right");
+    d.press(Key::Backspace, NONE);
+    d.press(Key::Char('n'), new);
+    let folder = Job::Folder { inside: HARBOUR.into(), name: "New folder".into() };
+    assert_eq!((d.field(), d.work.asked()), (None, [rename("boat.txt", "a.txt"), vec![folder]].concat()));
+    d.swap("boat.txt", "a.txt");
+    d.work.say_of(0, work::State::Done(paths(&[r"C:\Harbour\a.txt"])));
+    d.with_new(&["New folder\\"]);
+    d.work.say_of(1, work::State::Done(paths(&[r"C:\Harbour\New folder"])));
+    d.paint();
+    assert_eq!((d.field().as_deref(), d.chosen()), (Some("New folder"), vec!["New folder".into()]));
+}
+#[test]
+fn deleting_for_good_is_about_the_files_of_the_question() {
+    let mut d = Desk::new(HARBOUR);
+    d.click("boat.txt", NONE);
+    d.press(Key::Delete, NONE);
+    assert_eq!(d.work.remembered(), paths(&[]));
+    d.click("dock.txt", NONE);
+    d.press(Key::Delete, SHIFT);
+    assert_eq!(d.work.remembered(), at_home(&["dock.txt"]));
+}

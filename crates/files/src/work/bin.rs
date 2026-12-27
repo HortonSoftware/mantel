@@ -115,6 +115,7 @@ fn for_good(owner: isize, what: &[&Path], cloud: bool) -> bool {
 /// `past_bin` afterwards.
 pub(super) fn into_bin(ctx: &Rc<Ctx>, owner: isize, all: &[(&IShellItem, &Path)], ask: bool) -> std::result::Result<Result<bool>, String> {
     let (mut parts, mut never): (Vec<(Vec<usize>, bool)>, Vec<PathBuf>) = (vec![], vec![]);
+    ctx.asks.set(ask);
     let (cloud, here): (Vec<usize>, Vec<usize>) = (0..all.len()).partition(|i| far(all[*i].1));
     for mut drive in drives(all, here) {
         let (at, one) = (all[drive[0]].1, drive.len() == 1);
@@ -152,12 +153,26 @@ pub(super) fn into_bin(ctx: &Rc<Ctx>, owner: isize, all: &[(&IShellItem, &Path)]
         let cloud = n == last;
         let (mut left, mut past) = if cloud { (vec![], part) } else { (part, vec![]) };
         while !left.is_empty() {
+            let before = ctx.let_go.borrow().len();
             ctx.only_bin.set(true);
             done = go(&left, BIN);
             ctx.only_bin.set(false);
+            ctx.note_gone();
             let Some(one) = ctx.past_bin.borrow_mut().pop() else { break };
             // It ended there, so the others are still to be done.
             left.retain(|i| !ctx.went.borrow().contains_key(all[*i].1));
+            // Once somebody has said yes to one, Windows takes everything after it past the bin as well, without asking. That is not what
+            // was said yes to: the one is brought to its end, and the others begin anew.
+            if ctx.let_go.borrow().len() > before {
+                let (yes, others): (Vec<usize>, Vec<usize>) = left.into_iter().partition(|i| ctx.let_go.borrow().contains(all[*i].1));
+                left = others;
+                done = if yes.is_empty() { Ok(true) } else { go(&yes, FOF_NOCONFIRMATION) };
+                ctx.note_gone();
+                if !matches!(done, Ok(true)) {
+                    break;
+                }
+                continue;
+            }
             let (with, others): (Vec<usize>, Vec<usize>) = left.into_iter().partition(|i| bare || all[*i].1 == one);
             if with.is_empty() {
                 break;

@@ -1,7 +1,7 @@
 //! How the program and the process of a job talk: one order on its input, then a letter if it has to stop; what happens on its output.
 use super::deed::{Deed, Did};
 use super::exact::Mark;
-use super::Job;
+use super::{Job, Tally};
 use std::ffi::OsString;
 use std::io::{Error, ErrorKind, Read, Result, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -35,6 +35,7 @@ pub enum Note {
         says: String,
         /// What can be taken back after this. After an undo: what can still be.
         deeds: Vec<Deed>,
+        tally: Tally,
     },
 }
 
@@ -184,12 +185,13 @@ pub fn write_note(to: &mut impl Write, note: &Note) -> Result<()> {
             o.n(1);
             o.deed(d);
         }
-        Note::End { how, new, says, deeds } => {
+        Note::End { how, new, says, deeds, tally } => {
             o.n(2);
             o.n(*how as u64);
             o.paths(new);
             o.text(says.as_ref());
             o.deeds(deeds);
+            [tally.done, tally.of, tally.over].iter().for_each(|n| o.n(u64::from(*n)));
         }
     }
     o.send(to)
@@ -202,7 +204,7 @@ pub fn read_note(from: &mut impl Read) -> Result<Note> {
         1 => Note::Did(i.deed()?),
         2 => {
             let how = *[How::Done, How::Stopped, How::Failed].get(i.n()? as usize).ok_or_else(odd)?;
-            Note::End { how, new: i.paths()?, says: i.text()?.to_string_lossy().into_owned(), deeds: i.deeds()? }
+            Note::End { how, new: i.paths()?, says: i.text()?.to_string_lossy().into_owned(), deeds: i.deeds()?, tally: Tally { done: i.n()? as u32, of: i.n()? as u32, over: i.n()? as u32 } }
         }
         _ => return Err(odd()),
     })
@@ -240,7 +242,12 @@ mod tests {
             assert!(read_order(&mut &b[..b.len() - 1]).is_err(), "half an order is none");
         }
         let mut b = vec![];
-        let notes = [Note::Going(None), Note::Going(Some(1000)), Note::Did(deeds[1].clone()), Note::End { how: How::Failed, new: what, says: "\u{201c}x\u{201d}".into(), deeds }];
+        let notes = [
+            Note::Going(None),
+            Note::Going(Some(1000)),
+            Note::Did(deeds[1].clone()),
+            Note::End { how: How::Failed, new: what, says: "\u{201c}x\u{201d}".into(), deeds, tally: Tally { done: 1, of: 3, over: 2 } },
+        ];
         notes.iter().for_each(|n| write_note(&mut b, n).unwrap());
         let mut from = &b[..];
         notes.iter().for_each(|n| assert_eq!(&read_note(&mut from).unwrap(), n));

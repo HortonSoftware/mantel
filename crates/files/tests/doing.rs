@@ -48,6 +48,9 @@ impl Work for Guarded {
         self.asked.lock().unwrap().push(job.clone());
         self.real.begin(job, owner, told)
     }
+    fn remember(&self, what: &[PathBuf]) {
+        self.real.remember(what)
+    }
     fn last(&self) -> Option<String> {
         self.real.last()
     }
@@ -323,7 +326,9 @@ fn doing_cut_and_paste() {
         d.go(&p.s.at("b"));
         d.press(Key::Char('v'), CTRL);
         d.chooses(&["boat.txt", "dock.txt"]);
-        assert_eq!((p.s.all(), pasted()), (vec!["a\\".into(), "b\\".into(), "b\\boat.txt=1".into(), "b\\dock.txt=2".to_string()], None));
+        assert_eq!(p.s.all(), ["a\\", "b\\", "b\\boat.txt=1", "b\\dock.txt=2"]);
+        // Whoever has cut them hears of it first.
+        d.until("nothing to paste", |_| pasted().is_none());
         d.press(Key::Char('v'), CTRL);
         assert_eq!(p.asked(), 1, "it can be pasted once");
         d.undoes("move of 2 items");
@@ -414,6 +419,57 @@ fn doing_moves_by_letting_go() {
         assert_eq!(d.drops(&[p.s.at("a\\boat.txt")], NONE, "").0, Effect::None);
         assert_eq!(d.drops(&[p.s.at("a\\Sails")], NONE, "Sails").0, Effect::None);
         assert_eq!((p.asked(), p.s.all()), (n, before));
+    });
+}
+
+/// Another program writes into the open folder all the time. Whoever wants to rename or delete a folder above it is not held up by us.
+#[test]
+fn doing_above_a_folder_that_is_written_to() {
+    on_a_desk("doing_above_a_folder_that_is_written_to", real, |p| {
+        p.s.make(&["up\\above\\shown\\a=1"]);
+        let mut d = p.window("up\\above\\shown");
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|t| {
+            let at = |n: &str| p.s.at(n);
+            let (both, stop) = ([at("up\\above\\shown"), at("up\\other\\shown")], &stop);
+            t.spawn(move || {
+                let mut n = 0;
+                while !stop.load(SeqCst) {
+                    n += 1;
+                    // Under either name; between them it is nowhere.
+                    for f in &both {
+                        if f.is_dir() {
+                            let _ = std::fs::write(f.join("log"), n.to_string());
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+            });
+            for i in 0..12 {
+                let (from, to) = if i % 2 == 0 { ("above", "other") } else { ("other", "above") };
+                (0..20).for_each(|_| {
+                    d.paint();
+                    std::thread::sleep(Duration::from_millis(15));
+                });
+                let end = Instant::now() + Duration::from_secs(5);
+                // The other program has it open for a moment now and then, which is not our doing.
+                while let Err(e) = std::fs::rename(at("up").join(from), at("up").join(to)) {
+                    assert!(Instant::now() < end, "{i}: {e}");
+                    std::thread::sleep(Duration::from_millis(7));
+                }
+                d.go(&at("up").join(to).join("shown"));
+            }
+            stop.store(true, SeqCst);
+        });
+        // And by our own engine, which would ask if something had it open.
+        for n in ["b", "c", "d"] {
+            std::fs::write(p.s.at("up\\above\\shown").join(n), n).unwrap();
+        }
+        let job = Job::Recycle(vec![p.s.at("up\\above")]);
+        assert_eq!(p.s.run(&p.work.real, job), done(&[]));
+        assert_eq!(p.s.all(), ["up\\"]);
+        // Once we look again. Nothing but this brings the window to it.
+        d.paint();
     });
 }
 

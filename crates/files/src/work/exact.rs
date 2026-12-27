@@ -4,7 +4,7 @@
 //! looked at here by a form of the path that nothing changes, and remembered by the number that the disk gives it. Windows' own object for
 //! it is only used if that leads to the same number. Paths that would be changed are refused.
 use crate::path::{changed, whole};
-use crate::words::plain;
+use crate::words::called;
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io;
@@ -42,11 +42,8 @@ impl Mark {
     }
 }
 
-pub fn quoted(name: &OsStr) -> String {
-    format!("\u{201c}{}\u{201d}", plain(name))
-}
 pub fn named(path: &Path) -> String {
-    quoted(path.file_name().unwrap_or(path.as_os_str()))
+    called(path.file_name().unwrap_or(path.as_os_str()))
 }
 /// What Windows says, without a full stop too many.
 pub fn says(e: &io::Error) -> String {
@@ -89,14 +86,14 @@ pub fn normal(path: &Path) -> Result<PathBuf, String> {
     // Of a drive or a computer, and not of a device.
     let known = matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::UNC(..)));
     if !whole(&path) || !known || units.contains(&0) {
-        return Err(format!("{} is not the full path of a file.", quoted(path.as_os_str())));
+        return Err(format!("{} is not the full path of a file.", called(path.as_os_str())));
     }
     if let Some(name) = changed(&path) {
-        return Err(format!("Windows would take {} for another name, so nothing was done with it.", quoted(&name)));
+        return Err(format!("Windows would take {} for another name, so nothing was done with it.", called(&name)));
     }
     // A colon leads to a part of a file.
     if let Some(n) = path.components().find_map(|c| if let Component::Normal(n) = c { Some(n).filter(|n| n.as_encoded_bytes().contains(&b':')) } else { None }) {
-        return Err(format!("{} is not a file of its own.", quoted(n)));
+        return Err(format!("{} is not a file of its own.", called(n)));
     }
     Ok(path)
 }
@@ -152,7 +149,7 @@ pub fn thing(path: &Path) -> Result<(PathBuf, Mark), String> {
     let path = if folder { path.components().collect() } else { path.to_path_buf() };
     let path = normal(&path)?;
     if path.file_name().is_none() {
-        return Err(format!("{} is a whole drive.", quoted(path.as_os_str())));
+        return Err(format!("{} is a whole drive.", called(path.as_os_str())));
     }
     match look(&path) {
         Ok(Some(m)) if folder && !m.folder => Err(format!("{} is no folder any more.", named(&path))),
@@ -223,7 +220,7 @@ pub fn wrong_name(name: &OsStr) -> Option<String> {
     let first = text.split('.').next().unwrap_or_default().trim_end();
     let port = |p: &str| first.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| "123456789\u{b9}\u{b2}\u{b3}".contains(c)));
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&first) || port("COM") || port("LPT") {
-        return Some(format!("Windows keeps the name {} for itself.", quoted(OsStr::new(first))));
+        return Some(format!("Windows keeps the name {} for itself.", called(OsStr::new(first))));
     }
     None
 }

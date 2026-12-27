@@ -2,7 +2,7 @@
 #[allow(dead_code)]
 mod lab;
 use lab::*;
-use mantel_files::work::{Job, State, Work};
+use mantel_files::work::{Job, State, Tally, Work};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
@@ -182,6 +182,13 @@ fn work_renames() {
     s.make(&["boat.txt=other"]);
     assert_eq!(failed(undo(&r, &[])), "There is already another \u{201c}boat.txt\u{201d} here.");
     assert_eq!(s.all(), ["Harbour\\", "Harbour\\pier.txt=3", "boat.txt=other", "ship.txt=1", "taken.txt=2"]);
+    // That can change, so it can be tried again, and it is still the last thing.
+    let n = r.which();
+    assert_eq!(r.last().as_deref(), Some("Rename of \u{201c}boat.txt\u{201d}"));
+    failed(undo(&r, &[]));
+    assert_eq!(r.which(), n);
+    std::fs::remove_file(s.at("boat.txt")).unwrap();
+    assert_eq!((undo(&r, &[]), s.all(), r.last()), (done(&[s.at("boat.txt")]), ["Harbour\\", "Harbour\\pier.txt=3", "boat.txt=1", "taken.txt=2"].map(String::from).to_vec(), None));
 }
 
 #[test]
@@ -196,14 +203,15 @@ fn work_makes_folders() {
     assert_eq!(make("New folder"), done(&[s.at("New folder (3)")]));
     assert_eq!(r.last().as_deref(), Some("New folder \u{201c}New folder (3)\u{201d}"));
     failed(make("a:b"));
-    s.make(&["New folder\\x=1"]);
+    let n = r.which();
     assert_eq!(undo(&r, &[]), done(&[]));
     std::fs::remove_dir(s.at("New folder (2)")).unwrap();
     assert_eq!(failed(undo(&r, &[])), "\u{201c}New folder (2)\u{201d} is not there any more.");
-    assert_eq!(s.bin(), [] as [String; 0]);
-    // There is something in it, so that is kept.
-    assert_eq!(undo(&r, &[]), done(&[]));
-    assert_eq!((s.all(), s.bin()), (vec![], vec!["New folder".to_string()]));
+    assert!(r.which().is_some() && r.which() < n, "what is gone for good is not in the way of what was before it");
+    // There is something in it, and that was nobody's undo.
+    s.make(&["New folder\\x=1"]);
+    assert_eq!(failed(undo(&r, &[])), "\u{201c}New folder\u{201d} has something in it by now, so it was left.");
+    assert_eq!((s.all(), s.bin(), r.last()), (vec!["New folder\\".into(), "New folder\\x=1".to_string()], vec![], None));
 }
 
 #[test]
@@ -239,7 +247,90 @@ fn work_deletes() {
     // For good. What is behind a link stays, also from within a folder.
     assert_eq!(s.run(&r, Job::Erase(vec![s.at("way"), s.at("Harbour"), s.at("boat.txt")])), done(&[]));
     assert_eq!(s.all(), ["far\\", "far\\kept=6", "page.htm=4", "page_files\\", "page_files\\p.png=5"]);
-    assert_eq!((s.bin(), r.last()), (vec!["boat.txt".to_string()], None));
+    assert_eq!((s.bin(), r.last().as_deref()), (vec!["boat.txt".to_string()], Some("Delete of \u{201c}boat.txt\u{201d}")));
+}
+
+#[test]
+fn work_says_how_much_was_done() {
+    if !hidden("work_says_how_much_was_done") {
+        return;
+    }
+    let (s, r) = (Scratch::new("work_says_how_much_was_done"), real());
+    s.make(&["a\\x.txt=new", "a\\y.txt=y", "a\\H\\p=new p", "a\\H\\q=q", "b\\x.txt=old", "b\\H\\p=old p"]);
+    let go = |job: Job, answers: &[&str]| {
+        let t = s.begin(&r, job, 0);
+        assert!(matches!(wait(&*t, answers), State::Done(_)));
+        t.tally().unwrap()
+    };
+    let back = || {
+        let t = r.undo(None, 0, std::sync::Arc::new(|| {})).unwrap();
+        // One after the other: until this is over there is nothing else to take back.
+        assert!(r.last().is_none() && r.which().is_none() && r.undo(None, 0, std::sync::Arc::new(|| {})).is_none());
+        wait(&*t, &[]);
+        t.tally().unwrap()
+    };
+    let of = |done, of, over| Tally { done, of, over };
+    let xy = [s.at("a\\x.txt"), s.at("a\\y.txt")];
+    assert_eq!(go(copy(&xy, s.at("b")), &["Don't"]), of(1, 2, 0));
+    assert_eq!(back(), of(1, 1, 0));
+    assert_eq!(go(moves(&xy[..1], s.at("b")), &["Don't"]), of(0, 1, 0));
+    assert_eq!(r.last(), None);
+    // Of a folder only a part went.
+    assert_eq!(go(moves(&[s.at("a\\H")], s.at("b")), &["Yes", "Don't"]), of(0, 1, 0));
+    assert_eq!(back(), of(1, 1, 0));
+    // The other one is gone for good, and that is known.
+    assert_eq!(go(moves(&xy, s.at("b")), &["Move and Replace"]), of(2, 2, 0));
+    assert_eq!(back(), of(2, 2, 1));
+    assert_eq!(go(Job::Recycle(xy.to_vec()), &[]), of(2, 2, 0));
+    assert_eq!(back(), of(2, 2, 0));
+    assert_eq!(go(rename(xy[1].clone(), "y.txt"), &[]), of(1, 1, 0));
+    assert_eq!(go(Job::Folder { inside: s.at("a"), name: "New".into() }, &[]), of(1, 1, 0));
+    assert_eq!(go(Job::Erase([&xy[..], &[s.at("a\\H")]].concat()), &[]), of(3, 3, 0));
+}
+
+/// While somebody reads the question, another program puts a file of the same name in its place.
+#[test]
+fn work_is_done_with_the_file_that_was_asked_about() {
+    if !hidden("work_is_done_with_the_file_that_was_asked_about") {
+        return;
+    }
+    let (s, r) = (Scratch::new("work_is_done_with_the_file_that_was_asked_about"), real());
+    s.make(&["a\\x.txt=mine", "a\\y.txt=2", "b\\x.txt=old", "else\\"]);
+    let (x, y) = (s.at("a\\x.txt"), s.at("a\\y.txt"));
+    let swap = || {
+        std::fs::rename(&x, s.at("else\\x.txt")).unwrap();
+        s.make(&["a\\x.txt=another"]);
+    };
+    let both = [y.clone(), x.clone()];
+    r.remember(&both);
+    std::thread::sleep(Duration::from_millis(200));
+    swap();
+    let all = s.all();
+    assert_eq!(failed(s.run(&r, Job::Erase(both.to_vec()))), "\u{201c}x.txt\u{201d} is another one by now, so nothing was done with it.");
+    assert_eq!(s.all(), all, "nor with the other");
+    // The question of Windows, in the middle of its work.
+    let t = s.begin(&r, moves(std::slice::from_ref(&x), s.at("b")), 0);
+    let end = Instant::now() + Duration::from_secs(30);
+    let q = loop {
+        if let Some(q) = question() {
+            break q;
+        }
+        assert!(Instant::now() < end && matches!(t.state(), State::Going(_)), "{:?}", t.state());
+    };
+    std::fs::rename(&x, s.at("else\\second")).unwrap();
+    s.make(&["a\\x.txt=a third"]);
+    q.answer("Move and Replace");
+    let says = failed(wait(&*t, &[]));
+    assert!(says.contains("another one"), "{says}");
+    // Whichever way it went, the third one is not lost.
+    if s.under("a") != ["x.txt=a third", "y.txt=2"] {
+        assert_eq!(says, "\u{201c}x.txt\u{201d} was another one by the time it was done. It can be taken back.");
+        assert_eq!(undo(&r, &[]), done(&[x]));
+    }
+    assert_eq!((s.under("a"), s.under("else")), (vec!["x.txt=a third".into(), "y.txt=2".to_string()], vec!["second=another".into(), "x.txt=mine".to_string()]));
+    // Asked about and still the same.
+    r.remember(&both);
+    assert_eq!((s.run(&r, Job::Erase(both.to_vec())), s.under("a")), (done(&[]), vec![]));
 }
 
 #[test]
@@ -379,6 +470,12 @@ fn work_on_odd_paths() {
     let t = s.begin(&r, Job::Recycle(vec![s.at(long)]), 0);
     assert_eq!(wait(&*t, &["No"]), State::Stopped(vec![]));
     assert_eq!((s.all(), s.bin().len()), (all, 2));
+    // After a yes it is gone, and only that.
+    s.make(&["beside=5"]);
+    let t = s.begin(&r, Job::Recycle(vec![s.at(long), s.at("beside")]), 0);
+    assert_eq!(wait(&*t, &["Yes"]), done(&[]));
+    assert_eq!((s.at(long).exists(), s.at("beside").exists(), s.bin().len(), t.tally().unwrap().done), (false, false, 3, 2));
+    assert_eq!(undo(&r, &[]), done(&[s.at("beside")]));
 
     // A name that is no text at all: half of a pair.
     use std::os::windows::ffi::OsStringExt;
@@ -402,19 +499,23 @@ fn work_without_a_bin() {
     s.make(&["x=1", "H\\y=2", "H\\z=3", "b\\"]);
     let before = s.all();
     let go = |job: Job, answers: &[&str]| wait(&*s.begin(&r, job, 0), answers);
-    // Always more than fits in, so that nothing of the person is pushed out of it. The answer is never "Yes".
+    // Always more than fits in, so that nothing of the person is pushed out of it.
     let room = mantel_files::work::bin::room(&s.at("x")).expect("the drive of the test has a bin");
     large(&s.at("huge"), (room >> 20) + 1024);
     let with = s.all();
     assert_eq!(go(Job::Recycle(vec![s.at("huge"), s.at("x")]), &["No"]), State::Stopped(vec![]));
     assert_eq!((s.at("huge").exists(), s.bin()), (true, vec!["x".to_string()]));
     assert_eq!((undo(&r, &[]), s.all()), (done(&[s.at("x")]), with));
+    // "Yes" deletes it for good, and the bin has only the other one.
+    assert_eq!(go(Job::Recycle(vec![s.at("huge"), s.at("x")]), &["Yes"]), done(&[]));
+    assert_eq!((s.at("huge").exists(), s.bin()), (false, vec!["x".to_string()]));
+    assert_eq!((undo(&r, &[]), s.all()), (done(&[s.at("x")]), before.clone()));
     large(&s.at("half"), (room >> 21) + 1024);
     large(&s.at("half too"), (room >> 21) + 1024);
     let with = s.all();
     assert_eq!(failed(go(Job::Recycle(vec![s.at("half"), s.at("half too")]), &[])), "Together they are too large for the Recycle Bin, so nothing was deleted. Delete fewer at once, or for good.");
     assert_eq!((s.all(), s.bin()), (with, vec![]));
-    for n in ["huge", "half", "half too"] {
+    for n in ["half", "half too"] {
         std::fs::remove_file(s.at(n)).unwrap();
     }
 

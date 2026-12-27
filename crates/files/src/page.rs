@@ -491,6 +491,7 @@ impl Page {
         (self.path, self.menu, self.asked, self.click) = (None, None, None, None);
         self.letters.0.clear();
         self.deeds.failed.clear();
+        self.deeds.early.clear();
     }
     fn again(&mut self) {
         match &self.folder {
@@ -759,6 +760,7 @@ impl Page {
     fn mine(&mut self) {
         self.strayed = false;
         self.deeds.touched += 1;
+        self.deeds.early.clear();
         if self.shown.visit == self.visit {
             self.jump = None;
         }
@@ -860,6 +862,7 @@ impl Page {
     fn pressed(&mut self, k: u64, st: &mut State) {
         let Some(row) = self.shown.row(k) else { return };
         match st.way() {
+            Way::Key(k, m) if self.early(k, m, st) => {}
             Way::Pointer(m) if m.shift => self.span(row, m.ctrl),
             Way::Pointer(m) if m.ctrl => self.toggle(k),
             Way::Pointer(_) => {
@@ -1343,7 +1346,13 @@ impl App for Page {
             (Do::Dismiss, _) => {
                 self.menu = None;
                 if let Some(Ask::Ending(..)) = self.asked.take() {
-                    st.set_focus(NAME, true);
+                    if self.deeds.naming.as_ref().is_some_and(|n| n.visit == self.visit) {
+                        st.set_focus(NAME, true);
+                    } else {
+                        // It was asked on the way to another folder. The old name stays, and there is no field for it here.
+                        self.deeds.naming = None;
+                        self.leave_field(st);
+                    }
                 }
             }
             (Do::Yes, _) => self.yes(st),
@@ -1399,8 +1408,12 @@ impl App for Page {
             Key::Char('n') if m.ctrl => self.hands.window(self.at.clone()),
             Key::Char('w') if m.ctrl => window.close(),
             _ if path || search || name => return self.write(k, m, path, st),
+            _ if self.early(k, m, st) => {}
             Key::Char('a') if m.ctrl => {
                 self.mine();
+                if self.on_place(st) {
+                    self.go_home(st);
+                }
                 self.chosen = (0..self.shown.count()).map(|i| self.shown.key(i)).collect();
                 self.pick(false);
             }
@@ -1413,7 +1426,7 @@ impl App for Page {
             }
             Key::Char('x') if m.ctrl => {
                 let rows = self.picked_rows();
-                if rows.is_empty() || !self.can_change() {
+                if rows.is_empty() || !self.can_change() || self.on_place(st) {
                     return false;
                 }
                 self.verb(Verb::Cut, Of::Chosen, st);
@@ -1427,7 +1440,7 @@ impl App for Page {
             }
             Key::Char('z') if m.ctrl => return self.undo(None),
             Key::Delete => return self.delete(m.shift, st),
-            Key::F(2) => return self.name_it(st),
+            Key::F(2) => return !self.on_place(st) && self.name_it(st),
             // Of an item that is painted the kit has told already.
             Key::Enter if m.repeat => {}
             Key::Enter if m.ctrl => {

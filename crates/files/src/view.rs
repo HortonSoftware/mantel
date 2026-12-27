@@ -243,10 +243,7 @@ impl Page {
             _ => return,
         };
         let button = if wrong.is_some() { 0.0 } else { t.height(Height::Small) };
-        // How high it is one only knows once it is there, so it is measured in a place where nothing is painted yet.
-        let (pad, lead) = (t.space(Space::Gap), t.glyph() + t.space(Space::Gap));
-        let aside = if button > 0.0 { button + t.space(Space::Gap) } else { 0.0 };
-        let h = ui.lines(words, Type::Body, a.w - 2.0 * pad - lead - aside).max(t.line(Type::Body)) + 2.0 * pad - 4.0;
+        let h = ui.note_height(words, a.w, button);
         let mut r = a.cut_bottom(h);
         a.cut_bottom(t.space(Space::Tight));
         let end = ui.note_with("failed", &mut r, tone, words, button);
@@ -665,7 +662,7 @@ impl Page {
                 let words = &cut.entry(k).or_insert_with(|| (fit(&plain(&item.name), c.name.1 - cloud, &|n| ui.width(n, Type::Body)), String::new())).0;
                 let main = TextStyle { color: ink(&t, on, if item.hidden { Ink::Dim } else { Ink::Text }), ..t.style(Type::Body, Ink::Text) };
                 let dim = TextStyle { color: ink(&t, on, Ink::Dim), ..t.style(Type::Body, Ink::Dim) };
-                let (main, dim) = (paler(main, pale), paler(dim, pale));
+                let (main, dim) = (paler(&t, on, main, pale), paler(&t, on, dim, pale));
                 let (when, kind) = (when(item.changed, &today), kind(item));
                 let size = if item.folder { String::new() } else { size(item.size) };
                 let named = ui.width(words, Type::Body);
@@ -736,7 +733,7 @@ impl Page {
                 let inner = rect(r.x + 7.0, place.bottom() + 7.0, r.w - 14.0, line);
                 let (one, below) = cut.entry(k).or_insert_with(|| two(&plain(&item.name), inner.w, &|n| ui.width(n, Type::Caption)));
                 let style = TextStyle { align: Align::Center, color: ink(&t, on, if item.hidden { Ink::Dim } else { Ink::Text }), ..t.style(Type::Caption, Ink::Text) };
-                let style = paler(style, pale);
+                let style = paler(&t, on, style, pale);
                 let cloud = ink(&t, on, Ink::Dim);
                 ui.paint(|p| {
                     if naming.is_none() {
@@ -868,8 +865,15 @@ fn want(base: &Path, i: &Item, size: u32, thumb: bool) -> Want {
     Want { path: base.join(&i.name), folder: i.folder, away: i.away, changed: i.changed, size, thumb }
 }
 /// Of what is cut, or on its way to somewhere else.
-fn paler(s: TextStyle, pale: bool) -> TextStyle {
-    TextStyle { color: if pale { s.color.alpha(s.color.a * 0.45) } else { s.color }, ..s }
+fn paler(t: &Tokens, on: bool, s: TextStyle, pale: bool) -> TextStyle {
+    let color = match t.contrast {
+        _ if !pale => s.color,
+        None => s.color.alpha(s.color.a * 0.45),
+        // Such a theme has its own colour for this, and none of its colours is mixed with another.
+        Some(c) if !on => c.disabled,
+        Some(_) => s.color,
+    };
+    TextStyle { color, ..s }
 }
 fn name_field(ui: &mut Ui<Do>, r: Rect, l: &Line) {
     let text = l.text();
@@ -908,7 +912,14 @@ fn face(ui: &mut Ui<Do>, faces: &mut Faces, w: &Want, item: &Item, r: Rect, on: 
                 p.image_fit(b, at, faded);
             }
         }
-        None => p.icon(sign, r, if w.thumb { 34.0 } else { r.h * 0.85 }, col.alpha(col.a * faded)),
+        None => {
+            let col = match t.contrast.filter(|_| pale) {
+                Some(c) if !on => c.disabled,
+                Some(_) => col,
+                None => col.alpha(col.a * faded),
+            };
+            p.icon(sign, r, if w.thumb { 34.0 } else { r.h * 0.85 }, col)
+        }
     });
 }
 

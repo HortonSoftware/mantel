@@ -4,10 +4,11 @@
 //! what counts afterwards: under which name a copy really is, what was replaced, and what went into the Recycle Bin under which name.
 use super::bin::into_bin;
 use super::deed::{any, tidy, Deed, Did};
-use super::exact::{above, far, item, look, named, path_of, quoted, says, target, thing, wrong_name, Mark};
+use super::exact::{above, far, item, look, named, path_of, says, target, thing, wrong_name, Mark};
 use super::wire::{read_order, write_note, How, Note, Order, STOP};
-use super::{back, Job};
+use super::{back, Job, Tally};
 use crate::path::same_path;
+use crate::words::called;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -38,6 +39,9 @@ pub const WORD: &str = "--work";
 const BASE: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(FOF_NOCONFIRMMKDIR.0 | FOF_NO_CONNECTED_ELEMENTS.0);
 /// `COPYENGINE_E_USER_CANCELLED`
 const CANCELLED: HRESULT = HRESULT(0x8027_0000_u32 as i32);
+/// `COPYENGINE_S_NOT_HANDLED`: it did not go into the Recycle Bin, and the person has said yes to deleting it for good. After a no it is
+/// another one. The engine comes for it a second time then.
+const FOR_GOOD: HRESULT = HRESULT(0x0027_0003);
 
 /// What the engine told, and what it has to know.
 pub(super) struct Ctx {
@@ -59,6 +63,10 @@ pub(super) struct Ctx {
     pub only_bin: Cell<bool>,
     /// What would not have gone there, and was left.
     pub past_bin: RefCell<Vec<PathBuf>>,
+    /// Somebody can be asked. Never when something is taken back.
+    pub asks: Cell<bool>,
+    /// What we have handed over and the person has let go of for good, when Windows asked.
+    pub let_go: RefCell<HashSet<PathBuf>>,
     told: Cell<Option<u16>>,
 }
 impl Ctx {
@@ -111,8 +119,12 @@ impl Ctx {
         }
         let Some(to) = new.as_ref().and_then(path_of) else {
             // Left out by the person, or deleted for good.
-            if did == Did::Recycled && matches!(look(&from), Ok(None)) {
-                self.went.borrow_mut().insert(from, None);
+            if did == Did::Recycled {
+                if matches!(look(&from), Ok(None)) {
+                    self.went.borrow_mut().insert(from, None);
+                } else if code == FOR_GOOD && self.only_bin.get() && self.asks.get() && self.meant.borrow().contains_key(&from) {
+                    self.let_go.borrow_mut().insert(from);
+                }
             }
             return;
         };
@@ -125,8 +137,20 @@ impl Ctx {
         self.went.borrow_mut().insert(from.clone(), Some(to.clone()));
         let mut d = Deed::new(did, from, to);
         d.over = there;
+        // While Windows asked its question, somebody may have put another file there. A folder can get another number on its way, and so
+        // does everything that goes to another drive.
+        if let (true, false, Some(m)) = (did != Did::Copied, d.mark.folder, self.meant.borrow().get(&d.from)) {
+            if matches!((m.id, d.mark.id), (Some(a), Some(b)) if a.0 == b.0 && a.1 != b.1) {
+                self.wrong.borrow_mut().get_or_insert(format!("{} was another one by the time it was done. It can be taken back.", named(&d.from)));
+            }
+        }
         self.say(&Note::Did(d.clone()));
         self.deeds.borrow_mut().push(d);
+    }
+    /// A folder that is deleted for good goes only after everything in it, of which nobody tells.
+    pub fn note_gone(&self) {
+        let gone = self.let_go.borrow().iter().filter(|p| matches!(look(p), Ok(None))).cloned().collect::<Vec<_>>();
+        self.went.borrow_mut().extend(gone.into_iter().map(|p| (p, None)));
     }
     /// Hands something over to the engine, and remembers what it was.
     pub fn mean(&self, path: &Path, mark: &Mark) -> std::result::Result<(IShellItem, PathBuf), String> {
@@ -187,7 +211,8 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         trace(format_args!("delete {flags:x} {:?}", item.as_ref().and_then(path_of)));
         let path = item.as_ref().and_then(path_of);
         // Windows does not say so itself if the person has turned the bin off, or if a file is only in the cloud.
-        if self.0.only_bin.get() && (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 || path.as_deref().is_some_and(far)) {
+        let let_go = path.as_deref().is_some_and(|p| p.ancestors().any(|a| self.0.let_go.borrow().contains(a)));
+        if self.0.only_bin.get() && !let_go && (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 || path.as_deref().is_some_and(far)) {
             self.0.stopped()?;
             self.0.past_bin.borrow_mut().extend(path);
             // Only an error keeps the engine from deleting it: it takes a success that says "left out" for a yes.
@@ -375,10 +400,12 @@ fn run_job(ctx: &Rc<Ctx>, owner: isize, job: &Job) -> std::result::Result<Note, 
         }
         Job::Recycle(what) => {
             let all = mean(outer(things(what)?))?;
+            asked.extend(all.iter().map(|t| t.1.clone()));
             into_bin(ctx, owner, &all.iter().map(|(i, p)| (i, p.as_path())).collect::<Vec<_>>(), true)?
         }
         Job::Erase(what) => {
             let all = mean(outer(things(what)?))?;
+            asked.extend(all.iter().map(|t| t.1.clone()));
             // The window has asked already.
             perform(ctx, owner, FOF_NOCONFIRMATION, |op| all.iter().try_for_each(|(i, _)| unsafe { op.DeleteItem(i, None) }))
         }
@@ -388,10 +415,10 @@ fn run_job(ctx: &Rc<Ctx>, owner: isize, job: &Job) -> std::result::Result<Note, 
                 return Err(w);
             }
             if path.file_name() == Some(name) {
-                return Ok(Note::End { how: How::Done, new: vec![], says: String::new(), deeds: vec![] });
+                return Ok(Note::End { how: How::Done, new: vec![], says: String::new(), deeds: vec![], tally: Tally { done: 1, of: 1, over: 0 } });
             }
             if path.file_name().is_some_and(|n| bare(n) == *name) {
-                return Err(format!("Windows takes {} and {} for the same name. Give it another one first.", named(&path), quoted(name)));
+                return Err(format!("Windows takes {} and {} for the same name. Give it another one first.", named(&path), called(name)));
             }
             taken(&path, &mark, &path.with_file_name(name))?;
             let (i, own) = ctx.mean(&path, &mark)?;
@@ -415,10 +442,26 @@ fn run_job(ctx: &Rc<Ctx>, owner: isize, job: &Job) -> std::result::Result<Note, 
     let (how, says) = end(ctx, done);
     let begun = ctx.begun.take().into_values().filter(|(_, there, folder)| *folder && !there).map(|b| b.0).collect();
     let went = ctx.went.take();
-    let mut new: Vec<PathBuf> = asked.iter().filter_map(|p| went.get(p).cloned().flatten()).collect();
+    // What is in the bin is nothing new for the person.
+    let binned = matches!(job, Job::Recycle(_) | Job::Erase(_));
+    let mut new: Vec<PathBuf> = asked.iter().filter(|_| !binned).filter_map(|p| went.get(p).cloned().flatten()).collect();
     let deeds = tidy(ctx.deeds.take(), begun);
-    new.extend(deeds.iter().filter(|d| d.did == Did::Made).map(|d| d.to.clone()));
-    Ok(Note::End { how, new, says, deeds: if any(&deeds) { deeds } else { vec![] } })
+    let made = deeds.iter().filter(|d| d.did == Did::Made).map(|d| d.to.clone());
+    let tally = if let Job::Folder { .. } = job {
+        Tally { done: made.clone().count() as u32, of: 1, over: 0 }
+    } else {
+        let gone = |p: &Path| matches!(look(p), Ok(None));
+        let whole = |p: &&PathBuf| match went.get(*p) {
+            Some(Some(_)) => true,
+            // Two folders became one. Something may have been left out, and is still in the old one.
+            Some(None) => !matches!(job, Job::Move { .. }) || gone(p),
+            // A folder that is deleted for good is reported before it is gone.
+            None => binned && gone(p),
+        };
+        Tally { done: asked.iter().filter(whole).count() as u32, of: asked.len() as u32, over: 0 }
+    };
+    new.extend(made);
+    Ok(Note::End { how, new, says, deeds: if any(&deeds) { deeds } else { vec![] }, tally })
 }
 /// Whether another one has this name. Large and small letters of its own name may change.
 pub(super) fn taken(path: &Path, mark: &Mark, to: &Path) -> std::result::Result<(), String> {
@@ -476,13 +519,15 @@ pub fn run() -> ! {
         part: Cell::new((0.0, 1.0)),
         only_bin: Cell::new(false),
         past_bin: Default::default(),
+        asks: Cell::new(false),
+        let_go: Default::default(),
         told: Cell::new(None),
     });
     let end = match &order {
         Order::Do(job) => run_job(&ctx, owner, job),
         Order::Undo(deeds) => Ok(back::undo(&ctx, owner, deeds)),
     };
-    ctx.say(&end.unwrap_or_else(|says| Note::End { how: How::Failed, new: vec![], says, deeds: if let Order::Undo(d) = order { d } else { vec![] } }));
+    ctx.say(&end.unwrap_or_else(|says| Note::End { how: How::Failed, new: vec![], says, deeds: if let Order::Undo(d) = order { d } else { vec![] }, tally: Tally::default() }));
     // What the shell still has to tell others about this goes out in this time. Nobody waits for us any more.
     let until = Instant::now() + Duration::from_secs(1);
     while Instant::now() < until {

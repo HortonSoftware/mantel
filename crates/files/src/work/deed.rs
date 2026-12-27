@@ -1,6 +1,7 @@
 //! What has really happened to files, as the engine of Windows reported it. Undo knows nothing else.
-use super::exact::{exact, look, named, quoted, Mark};
+use super::exact::{exact, look, named, Mark};
 use super::Job;
+use crate::words::called;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -99,7 +100,7 @@ pub fn label(job: &Job, deeds: &[Deed]) -> String {
         Job::Recycle(what) | Job::Erase(what) => ("Delete", what),
         Job::Rename { what, .. } => ("Rename", std::slice::from_ref(what)),
         Job::Folder { .. } => {
-            let name = deeds.first().and_then(|d| d.to.file_name()).map(quoted).unwrap_or_default();
+            let name = deeds.first().and_then(|d| d.to.file_name()).map(called).unwrap_or_default();
             return format!("New folder {name}");
         }
     };

@@ -411,18 +411,22 @@ fn deeds(gfx: &Rc<Gfx>, album: &Arc<Album>, to: &Path) -> Result<()> {
         ("menu-file", false, wide, &[1.0], menu_file),
         ("menu-beside", false, wide, &[1.5], beside),
     ];
-    for dark in [true, false] {
+    let plain = |dark| Tokens::new(dark, rgb(0x8b7cff));
+    for (theme, t) in [("dark", plain(true)), ("light", plain(false)), ("contrast", plain(true).with_contrast(Contrast::sample()))] {
         for (what, grid, size, scales, work) in shots {
             for scale in *scales {
+                if theme == "contrast" && (*scale == 1.0 || !["rename", "rename-grid", "cut", "cut-grid", "frame", "over-folder", "failed"].contains(what)) {
+                    continue;
+                }
                 let (disk, works, hands) = (folders(), Works::default(), Arc::<Hands>::default());
                 let page = page_with(disk.clone(), album, &docs, *grid, works.clone(), hands.clone());
-                let mut s = Scene { gfx, t: Tokens::new(dark, rgb(0x8b7cff)), size: *size, scale: *scale, page, st: State::default(), work: works, hands, disk };
+                let mut s = Scene { gfx, t, size: *size, scale: *scale, page, st: State::default(), work: works, hands, disk };
                 s.paint();
                 work(&mut s);
                 s.paint();
                 album.wait();
                 let px = paint(gfx, &s.t, &mut s.page, &mut s.st, *size, *scale)?;
-                let name = format!("files-{what}-{}-{:.0}.png", if dark { "dark" } else { "light" }, scale * 100.0);
+                let name = format!("files-{what}-{theme}-{:.0}.png", scale * 100.0);
                 png(&to.join(name), (size.0 * scale).ceil() as u32, (size.1 * scale).ceil() as u32, &px)?;
             }
         }

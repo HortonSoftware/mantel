@@ -382,7 +382,13 @@ impl Hands for Real {
         pasted()
     }
     fn cut_done(&self, window: Handle, paste: &Paste) {
-        cut_is_done(window, paste);
+        // Whoever has cut them is told, and may take its time to hear it.
+        let paste = paste.clone();
+        away(move || {
+            if cut_is_done(window, &paste) {
+                window.repaint();
+            }
+        });
     }
     fn forget(&self, window: Handle, turn: u32) {
         // SAFETY: open, and only if it is still ours.
