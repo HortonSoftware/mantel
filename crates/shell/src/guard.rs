@@ -92,7 +92,7 @@ pub fn watch(pid: u32) {
     taskbar::settle();
     // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
     let (code, lived) = code;
-    if (code == PANIC || code >= 0xC000_0000) && lived > 60 && std::env::var_os(TRIAL).is_none() && !crate::win::smooth() {
+    if comes_again(code, lived, std::env::var_os(TRIAL).is_some()) && !crate::win::smooth() {
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).spawn();
         }
@@ -118,6 +118,11 @@ pub fn watch(pid: u32) {
             taskbar::settle();
         }
     }
+}
+
+/// `lived`: seconds.
+fn comes_again(code: u32, lived: i64, trial: bool) -> bool {
+    (code == PANIC || code >= 0xC000_0000) && lived > 60 && !trial
 }
 
 /// Each data folder has its own instance.
@@ -147,11 +152,14 @@ const TRIAL: &str = "MANTEL_TRIAL";
 /// The bar is there.
 pub fn up() {
     if let Ok(name) = std::env::var(TRIAL) {
-        unsafe {
-            if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(name)) {
-                let _ = SetEvent(e);
-                let _ = CloseHandle(e);
-            }
+        signal(&name);
+    }
+}
+fn signal(name: &str) {
+    unsafe {
+        if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(name)) {
+            let _ = SetEvent(e);
+            let _ = CloseHandle(e);
         }
     }
 }
@@ -187,6 +195,17 @@ mod tests {
         assert!(waits.join().unwrap());
         let _ = other.wait();
         let _ = unsafe { CloseHandle(free) };
+    }
+
+    #[test]
+    fn a_trial_hears_that_the_bar_is_there_and_nobody_starts_it_again() {
+        let name = format!("Local\\mantel-test-up-{}", std::process::id());
+        let e = unsafe { CreateEventW(None, true, false, &HSTRING::from(name.as_str())) }.unwrap();
+        signal(&name);
+        assert_eq!(unsafe { WaitForSingleObject(e, 0) }, WAIT_OBJECT_0);
+        let _ = unsafe { CloseHandle(e) };
+        signal(&name);
+        assert_eq!([(PANIC, 61, false), (PANIC, 61, true), (PANIC, 5, false), (0, 61, false)].map(|(c, l, t)| comes_again(c, l, t)), [true, false, false, false]);
     }
 
     /// Reads the sources: whoever else puts the taskbar back may forget to look for Smooth.
