@@ -92,7 +92,7 @@ pub fn watch(pid: u32) {
     taskbar::settle();
     // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
     let (code, lived) = code;
-    if comes_again(code, lived, std::env::var_os(TRIAL).is_some()) && !crate::win::smooth() {
+    if comes_again(code, lived, tried()) && !crate::win::smooth() {
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).spawn();
         }
@@ -148,6 +148,11 @@ pub fn alone() -> bool {
 /// The name of an event, set by `scripts/try.ps1` for a trial: it wants to know when the bar is there, and what comes after
 /// the bar, also after a crash, is the business of the script.
 const TRIAL: &str = "MANTEL_TRIAL";
+
+/// A trial, or something started from the bar of one. It is over soon, so nothing may point to this copy afterwards.
+pub fn tried() -> bool {
+    std::env::var_os(TRIAL).is_some()
+}
 
 /// The bar is there.
 pub fn up() {

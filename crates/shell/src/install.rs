@@ -32,11 +32,17 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+/// The views do not offer any of it during a trial. This is for the way that somebody forgets.
+fn lasting() -> Result<(), String> {
+    if guard::tried() { Err("Not while Mantel is only being tried".into()) } else { Ok(()) }
+}
+
 pub fn autostart() -> bool {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
     !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
+    lasting().map_err(wrong)?;
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
         util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
@@ -71,6 +77,7 @@ fn stop(file: &Path) -> Done {
 
 /// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
 pub fn install() -> Done {
+    lasting().map_err(wrong)?;
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let (from, to) = (exe(), home().join("mantel.exe"));
@@ -107,6 +114,7 @@ pub fn install() -> Done {
 
 /// Undo all of it. Settings and lists are deleted only when the user says so.
 pub fn uninstall() -> Done {
+    lasting().map_err(wrong)?;
     let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
     if ask(tr("Remove Mantel from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
         return Ok(());
@@ -199,8 +207,9 @@ fn line_of(m: &serde_json::Map<String, serde_json::Value>) -> Option<&str> {
     m.get("statusLine")?.get("command")?.as_str()
 }
 /// Connected, and to a copy of Mantel that is still there: whoever moves or deletes it can connect again.
+/// Never in a trial: the status line of an installed copy tells that copy, not this one.
 pub fn claude_ready() -> bool {
-    read_settings().is_ok_and(|m| line_of(&m).is_some_and(|l| l.contains(FLAG) && copy(l).is_none_or(|p| p.is_file())))
+    !guard::tried() && read_settings().is_ok_and(|m| line_of(&m).is_some_and(|l| l.contains(FLAG) && copy(l).is_none_or(|p| p.is_file())))
 }
 /// Which copy of Mantel a status line runs. `None` if that is not plain to see: whoever has put a command of their own around it knows better.
 fn copy(line: &str) -> Option<&Path> {
@@ -210,6 +219,7 @@ fn copy(line: &str) -> Option<&Path> {
 }
 /// Called only when the user asks for it.
 pub fn claude_setup() -> Result<(), String> {
+    lasting()?;
     let mut m = read_settings()?;
     let p = claude_settings();
     if !p.parent().is_some_and(|d| d.is_dir()) {
@@ -238,6 +248,10 @@ pub fn claude_setup() -> Result<(), String> {
 /// Give the user their own status line back, and forget what Claude Code told.
 pub fn claude_undo() -> Result<(), String> {
     let _ = std::fs::remove_file(crate::jobs::claude_file());
+    // A trial has connected nothing. What is there belongs to an installed copy, and the line from before is in the folder of that one.
+    if guard::tried() {
+        return Ok(());
+    }
     let mut m = read_settings()?;
     if !line_of(&m).is_some_and(|c| c.contains(FLAG)) {
         return Ok(());
@@ -296,8 +310,39 @@ pub fn claude_line() {
 
 #[cfg(test)]
 mod tests {
-    use super::copy;
-    use std::path::Path;
+    use super::*;
+
+    /// Starts itself again as a trial, with folders of its own for everything that could be written.
+    #[test]
+    fn a_trial_leaves_the_settings_of_claude_code_alone() {
+        const MINE: &str = "MANTEL_TEST_SETTINGS";
+        if std::env::var_os(MINE).is_some() {
+            assert!(claude_setup().is_err());
+            assert!(!claude_ready());
+            assert_eq!(claude_undo(), Ok(()));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("mantel-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // One without a line that could be replaced, and one that an installed copy has connected.
+        let ours = serde_json::json!({ "statusLine": { "type": "command", "command": format!("\"{}\" {FLAG}", exe().display()) } }).to_string();
+        for before in ["{}", ours.as_str()] {
+            std::fs::write(dir.join("settings.json"), before).unwrap();
+            let done = Command::new(exe())
+                .args(["--exact", "install::tests::a_trial_leaves_the_settings_of_claude_code_alone"])
+                .envs([(MINE, "1"), ("MANTEL_TRIAL", "nobody")])
+                .env("CLAUDE_CONFIG_DIR", &dir)
+                .env("MANTEL_HOME", dir.join("home"))
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+            assert_eq!(std::fs::read_to_string(dir.join("settings.json")).unwrap(), before);
+            assert!(!dir.join("settings.json.before-mantel").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn knows_which_copy_a_status_line_runs() {

@@ -448,6 +448,8 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// A trial by `scripts/try.ps1`: whatever would still be there after it is not offered.
+    pub tried: bool,
     /// Core stands beside this program and can be started.
     pub core_beside: bool,
     /// Module and key.
@@ -536,6 +538,7 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            tried: false,
             core_beside: false,
             editing: None,
             hearing: None,

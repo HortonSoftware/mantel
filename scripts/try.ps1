@@ -11,7 +11,8 @@
 #     when the window is closed. If the keeper dies, the window does the rest. If both die, the guard of Mantel still gives the
 #     Windows taskbar back, and trial.json in the data folder tells the next run what to put right.
 #
-# Changes no registry and nothing that starts with Windows. Everything it writes is in the data folder of the trial.
+# Changes no registry and nothing that starts with Windows, and MANTEL_TRIAL keeps the bar from offering that. Everything it writes is
+# in the data folder of the trial.
 # ASCII only, because Windows PowerShell 5.1 reads a script without a mark as something else.
 param(
     [string] $Package = (Join-Path (Split-Path $PSScriptRoot -Parent) 'dist\Mantel'),
