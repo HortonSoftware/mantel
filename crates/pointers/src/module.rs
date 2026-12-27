@@ -19,7 +19,7 @@ const ITEMS: &str = "pointers/items";
 pub const MANIFEST: &str = include_str!("../module.json");
 
 pub fn items() -> Items {
-    let line = MenuLine { title: "Mouse pointers".into(), icon: Some(Mark::Glyph("cursor".into())), action: Action::new("open") };
+    let line = MenuLine { title: "Mouse pointers".into(), icon: Some(Mark::Glyph("cursor".into())), action: Action::new("open"), setup: false };
     Items::from([("menu".to_string(), Item::MenuLine(line))])
 }
 

@@ -6,8 +6,9 @@
 //! and is written down only for Chromium, which the Chrome of a person does not read.
 use mantel_protocol::pipe::{connect, PipeName};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
@@ -49,6 +50,36 @@ fn exists(key: &str) -> bool {
     let mut k = HKEY::default();
     // SAFETY: the name lives through the call, and what was opened is closed.
     unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(key), None, KEY_READ, &mut k) == ERROR_SUCCESS && RegCloseKey(k) == ERROR_SUCCESS }
+}
+
+/// A browser that can have the extension.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Browser {
+    pub name: &'static str,
+    /// Where its extensions are.
+    pub page: &'static str,
+    pub program: Option<PathBuf>,
+}
+const BROWSERS: [(&str, &str, &str); 2] = [("Chrome", "chrome://extensions", "chrome.exe"), ("Edge", "edge://extensions", "msedge.exe")];
+/// Chrome if it is here, else Edge.
+pub fn browser() -> Browser {
+    let mut here = BROWSERS.iter().map(|&(name, page, exe)| Browser { name, page, program: program(exe) });
+    here.find(|b| b.program.is_some()).unwrap_or(Browser { name: BROWSERS[0].0, page: BROWSERS[0].1, program: None })
+}
+/// Where Windows itself looks for it when somebody types its name.
+fn program(exe: &str) -> Option<PathBuf> {
+    let key = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"));
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| {
+        let (mut b, mut n) = ([0u16; 1024], 2048u32);
+        // SAFETY: the buffer is as large as said.
+        let read = unsafe { RegGetValueW(root, &key, None, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr().cast()), Some(&mut n)) };
+        let path = PathBuf::from(String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1).min(b.len())]).trim_matches('"'));
+        (read == ERROR_SUCCESS && path.is_file()).then_some(path)
+    })
+}
+/// Whether one of them runs, of whomever.
+pub fn runs() -> bool {
+    processes().is_some_and(|all| all.values().any(|(_, name)| BROWSERS.iter().any(|b| b.2 == name)))
 }
 
 /// From now on browsers start `program` for our extension.
@@ -114,9 +145,9 @@ pub fn relay(host: &Host) -> io::Result<()> {
     }
 }
 
-/// The browser that has started this process. There can be a command shell in between.
-pub fn browser_of(process: u32) -> Option<u32> {
-    let mut all = std::collections::HashMap::new();
+/// Every process with its parent and its name in small letters.
+fn processes() -> Option<HashMap<u32, (u32, String)>> {
+    let mut all = HashMap::new();
     // SAFETY: the size is set, and the snapshot is closed.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
@@ -129,6 +160,11 @@ pub fn browser_of(process: u32) -> Option<u32> {
         }
         let _ = CloseHandle(snap);
     }
+    Some(all)
+}
+/// The browser that has started this process. There can be a command shell in between.
+pub fn browser_of(process: u32) -> Option<u32> {
+    let all = processes()?;
     let mut at = all.get(&process)?.0;
     for _ in 0..4 {
         let (parent, name) = all.get(&at)?;

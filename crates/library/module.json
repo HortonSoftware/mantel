@@ -6,7 +6,7 @@
   "program": "mantel-library.exe",
   "data_version": 1,
   "commands": [
-    { "name": "open", "about": "Opens the library, or one picture or video in it.", "input": { "type": "object", "properties": { "module": { "type": "string" }, "id": { "type": "integer" } } } },
+    { "name": "open", "about": "Opens the library, or one picture or video in it.", "words": ["pictures", "videos", "screenshots", "gallery"], "input": { "type": "object", "properties": { "module": { "type": "string" }, "id": { "type": "integer" } } } },
     { "name": "copy", "about": "Copies a picture or video.", "input": { "type": "object", "required": ["module", "id"], "properties": { "module": { "type": "string" }, "id": { "type": "integer" } } } },
     { "name": "find", "about": "Finds pictures and videos by name and date.", "sensitive": true, "search": true }
   ],

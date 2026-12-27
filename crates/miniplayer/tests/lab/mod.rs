@@ -240,7 +240,7 @@ impl Drop for Lab {
 }
 
 /// Two pages and a video, from this computer only. The video lies deep in the page, where filling the window is not easy.
-fn serve(folder: &Path, hits: Arc<AtomicUsize>) -> String {
+pub fn serve(folder: &Path, hits: Arc<AtomicUsize>) -> String {
     let video = folder.join("v.mp4");
     let made = Command::new("ffmpeg")
         .args([
@@ -338,7 +338,7 @@ impl Handler for Ears {
     fn ended(&self, _: &Connection, _: Ended) {}
 }
 impl Core {
-    fn start(data: &Path) -> Core {
+    pub fn start(data: &Path) -> Core {
         let pipe = PipeName::for_test("mini");
         let items = Arc::<Mutex<Value>>::default();
         let ears = Arc::new(Ears(items.clone()));

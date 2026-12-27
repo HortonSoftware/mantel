@@ -45,7 +45,8 @@ pub fn items(s: &State) -> Items {
         Phase::Closed => "Discord shows no calls",
         Phase::In => "Discord",
     };
-    all.insert("menu".into(), Item::MenuLine(MenuLine { title: title.into(), icon: Some(glyph("headphones")), action: Action::new("set_up") }));
+    let setup = !matches!(s.phase, Phase::Closed | Phase::In);
+    all.insert("menu".into(), Item::MenuLine(MenuLine { title: title.into(), icon: Some(glyph("headphones")), action: Action::new("set_up"), setup }));
     let Some(call) = &s.call else { return all };
     let name = call.title(&s.me);
 

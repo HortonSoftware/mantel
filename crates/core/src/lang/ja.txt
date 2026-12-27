@@ -551,3 +551,6 @@ Look for new versions = 新しいバージョンを確認する
 Mantel is now {} = Mantelを {} に更新しました
 Mantel {} did not start = Mantel {} が起動しませんでした
 So this is {} again = {} に戻しました
+New: {} = 新機能: {}
+Turn on = オンにする
+Set up = 設定する

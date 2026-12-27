@@ -551,3 +551,6 @@ Look for new versions = Yeni sürümleri denetle
 Mantel is now {} = Mantel {} sürümüne güncellendi
 Mantel {} did not start = Mantel {} başlatılamadı
 So this is {} again = {} sürümüne geri dönüldü
+New: {} = Yeni: {}
+Turn on = Aç
+Set up = Kur

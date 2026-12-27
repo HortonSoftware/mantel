@@ -21,6 +21,8 @@ use toast::layout::{px, Part, Pose, Rect as Pixels};
 
 /// The number of the button that takes all of them down. Cards count from 1.
 pub const CLEAR: u64 = 0;
+/// Seconds for the card about a new module.
+const MEET: u32 = 30;
 
 /// How a card looks right now: the place under the pointer, and whether it lies behind another.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -232,7 +234,9 @@ impl App {
         }
     }
     fn card_note(&self, no: u64) -> toast::Note {
-        self.st.card(no).map_or_else(Default::default, |c| note(&self.link, &self.gfx.shared, c, self.st.cfg.alerts.seconds))
+        // Comes once and never again, so there is time to read it.
+        let seconds = |c: &Card| if matches!(c.to, To::Meet(_)) { self.st.cfg.alerts.seconds.max(MEET) } else { self.st.cfg.alerts.seconds };
+        self.st.card(no).map_or_else(Default::default, |c| note(&self.link, &self.gfx.shared, c, seconds(c)))
     }
     /// They stay on the screen where the first one came out, and leave it to what is full screen.
     fn card_area(&mut self) -> toast::Area {

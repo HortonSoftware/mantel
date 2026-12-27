@@ -551,3 +551,6 @@ Look for new versions = Buscar nuevas versiones
 Mantel is now {} = Mantel ahora es {}
 Mantel {} did not start = Mantel {} no se inició
 So this is {} again = Así que otra vez es {}
+New: {} = Novedad: {}
+Turn on = Activar
+Set up = Configurar

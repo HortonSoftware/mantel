@@ -6,7 +6,7 @@ use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use mantel_protocol::message::ItemRef;
-use mantel_protocol::{json, names, Value};
+use mantel_protocol::{json, names};
 use smooth_core::edit::TextBox;
 use smooth_core::ext::Ask;
 use smooth_core::i18n::tr;
@@ -29,13 +29,8 @@ pub struct At {
     pub y: f32,
 }
 
-/// What the settings ask Core for. `label` stands before the reason if it does not work.
-pub fn core(label: &str, command: &str, input: Value) -> Ask {
-    Ask { module: names::CORE.into(), label: label.into(), command: command.into(), input }
-}
-pub fn setting(module: &str, title: &str, key: &str, value: Value) -> Ask {
-    core(title, names::SETTINGS_SET, json!({ "module": module, "key": key, "value": value }))
-}
+/// What the settings ask Core for.
+pub use smooth_core::ext::{core, set as setting};
 /// No keys at all are an empty text, and `None` are those the module came with.
 pub fn shortcut(module: &str, title: &str, id: &str, keys: Option<&str>) -> Ask {
     core(title, names::SHORTCUT_SET, json!({ "module": module, "shortcut": id, "keys": keys }))
@@ -55,6 +50,10 @@ impl App {
         }
         // Whoever does something else has thought better of it.
         if self.st.hearing.take().is_some() {
+            self.dirty |= topic::VIEW;
+        }
+        // Found; the next thing is about something else.
+        if self.st.at.take().is_some() {
             self.dirty |= topic::VIEW;
         }
         match self.st.for_both(a) {
@@ -203,6 +202,18 @@ impl App {
                 } else {
                     self.modules.ask(a, false);
                 }
+            }
+            Act::Press(a) => {
+                wins::let_forward();
+                self.close(true);
+                self.pressing = Some((a, at));
+                self.after(Tick::Press, 120);
+            }
+            Act::Find(module, key) => {
+                self.open(What::Settings(Page::Modules), Some(at.monitor), None);
+                self.st.at = Some((module, key));
+                self.reveal = true;
+                self.dirty |= topic::VIEW;
             }
             Act::StartCore => self.core.start(),
             Act::EditSetting(module, key) => {

@@ -155,12 +155,17 @@ async function join(id, home, windowId) {
 
 // --- Mantel ---
 
+/** Mantel was updated while the browser was open: what lies in the folder is newer than what runs. */
+async function renew() {
+  const there = await fetch(chrome.runtime.getURL('manifest.json')).then(r => r.json()).catch(() => null);
+  if (there && there.version !== chrome.runtime.getManifest().version && !await saved()) chrome.runtime.reload();
+}
 function connect() {
   if (port) return;
   const p = port = chrome.runtime.connectNative(HOST);
   said = null;
   p.onMessage.addListener(m => {
-    if (m.do === 'hello') { chrome.alarms.clear('dial'); tell(); }
+    if (m.do === 'hello') { chrome.alarms.clear('dial'); tell(); inTurn(renew); }
     if (m.do === 'take') inTurn(() => take(m));
     if (m.do === 'back') inTurn(() => back());
   });

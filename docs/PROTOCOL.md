@@ -134,6 +134,8 @@ Each is a folder with a `module.json`, which is read without running anything.
 - `search`: called with `{"query":"…"}` while the person types in Start, and cancelled when they type on. It answers with `{"results":[…]}`, a list of rows without `"part"`.
 - A module that shows something has the event `items`.
 - Settings are kept and checked by Core. Secrets are never settings. All settings of a module go out in one line, so one that makes them too long together is refused.
+- `words`, optional on the module, a command, a setting and a shortcut: what people also call it, such as `["youtube", "video"]`. Start finds settings and shortcuts by their titles, by these and by `about`. A command is found only if it has some, and then it is called without input.
+- `main: true` on one setting that is a boolean: the switch without which the module does nothing. While it is off, the bar shows one card about it, once, and Start offers to turn it on.
 - `needs` tells the person something. It protects nothing.
 - `data_version` goes up when older versions could no longer read the data. Core does not start an older one on newer data.
 
@@ -226,7 +228,7 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 | `activity` (the pill): what goes on now. While there is one that is not `low`, Mantel is not updated | `label`, `parts`, `more` when grown, `urgency`: `low`, `normal`, `high`, `open` or `action` |
 | `panel` | `title`, `parts` |
 | `tab` | `title`, `glyph` or `picture`, `parts` |
-| `menu_line` | `title`, `icon`, `action` |
+| `menu_line` | `title`, `icon`, `action`, `setup`: `true` if this has to be done before the module can be used. It then has a button in the settings, too |
 | `notice` | `source`, `title`, `text`, `icon`, `time`, `group`, `show`: `card`, `history`, `buttons` (up to 3: `label`, `icon`, `role`, `action`, `field`), `action`, `dismiss` |
 
 | `part` | Fields |

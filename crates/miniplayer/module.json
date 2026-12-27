@@ -12,6 +12,7 @@
   "events": [{ "name": "items", "about": "That there is a video to take, or one to put back." }],
   "settings": [],
   "shortcuts": [{ "id": "toggle", "title": "Mini player", "command": "toggle" }],
+  "words": ["youtube", "video", "pip", "picture in picture", "small window"],
   "needs": [
     { "what": "browser", "why": "Its extension finds the tab with the video and moves it. It says nothing about the page." }
   ]

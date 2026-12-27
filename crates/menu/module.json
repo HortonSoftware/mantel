@@ -25,9 +25,10 @@
     }
   ],
   "settings": [
-    { "key": "on", "title": "In Explorer and on the desktop", "value": { "type": "boolean" }, "default": false },
+    { "key": "on", "title": "In Explorer and on the desktop", "value": { "type": "boolean" }, "default": false, "main": true },
     { "key": "hidden", "title": "Hidden entries", "value": { "type": "array", "items": { "type": "string" } }, "default": [] }
   ],
+  "words": ["context menu", "right click"],
   "needs": [
     { "what": "mouse", "why": "To notice a right click on files. Everything else passes." },
     { "what": "keyboard", "why": "To hear the menu key and Shift+F10 while files have the keyboard." }

@@ -549,3 +549,6 @@ Look for new versions = Új verziók keresése
 Mantel is now {} = A Mantel mostantól {}
 Mantel {} did not start = A Mantel {} nem indult el
 So this is {} again = Ezért újra a(z) {} fut
+New: {} = Új: {}
+Turn on = Bekapcsolás
+Set up = Beállítás

@@ -3,7 +3,7 @@ use crate::player::{Face, Mouse, Player};
 use crate::store::Store;
 use crate::{lock, HOST};
 use mantel_browser::native;
-use mantel_browser::setup::Door;
+use mantel_browser::setup::{Done, Door};
 use mantel_protocol::item::*;
 use mantel_protocol::message::{code, ItemRef, Stop, StopReason};
 use mantel_protocol::*;
@@ -11,7 +11,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SHORT: Duration = Duration::from_secs(5);
 const ITEMS: &str = "miniplayer/items";
@@ -20,7 +20,8 @@ pub const MANIFEST: &str = include_str!("../module.json");
 
 /// A line in the menu of the bar, which the bar also offers beside what is playing. There is none if there is nothing to do.
 pub fn items(face: Face, known: bool) -> Items {
-    let line = |title: &str, glyph: &str, command: &str| Item::MenuLine(MenuLine { title: title.into(), icon: Some(Mark::Glyph(glyph.into())), action: Action::new(command) });
+    let line =
+        |title: &str, glyph: &str, command: &str| Item::MenuLine(MenuLine { title: title.into(), icon: Some(Mark::Glyph(glyph.into())), action: Action::new(command), setup: command == "open" });
     let mut out = Items::new();
     if face.out {
         out.insert("video".into(), line("Back to its tab", "restore", "toggle"));
@@ -40,8 +41,30 @@ struct Side {
     setup: Door,
     data: PathBuf,
     over: Mutex<Sender<()>>,
+    since: Instant,
 }
+/// The extension tries again every half minute.
+const DIALS: Duration = Duration::from_secs(40);
+/// Said once the extension has been here.
+pub const DONE: Done = ("The mini player works", "Play a video. The button for it is beside what is playing in the bar.");
 impl Side {
+    fn toggle(&self, p: &Player, reply: Reply) {
+        let known = lock(&self.store).now.known;
+        if !p.face().joined {
+            // It has been removed, or Developer mode was switched off. Or there is nobody who could answer.
+            if !known || native::runs() && self.since.elapsed() > DIALS {
+                return reply.finish(self.open());
+            }
+            let why = if native::runs() { "The browser is not connected yet. Try again in half a minute." } else { "Play a video in the browser first." };
+            return reply.finish(Outcome::failed("failed", why));
+        }
+        p.toggle(Box::new(move |r| {
+            reply.finish(match r {
+                Ok(()) => Outcome::ok(Value::Null),
+                Err(why) => Outcome::failed("failed", why),
+            })
+        }));
+    }
     fn open(&self) -> Outcome {
         let Some(p) = &self.player else { return Outcome::failed("taken", "Another Mantel is running, and it has the mini player.") };
         if p.face().joined {
@@ -56,6 +79,9 @@ impl Side {
         }
         lock(&self.store).change(|s| s.known = false);
         self.setup.open("Mini player", program.with_file_name("extension"));
+        if self.player.as_ref().is_some_and(|p| p.face().joined) {
+            self.setup.done(DONE);
+        }
         Outcome::ok(Value::Null)
     }
     /// The tab goes home first. Browsers are told about us only while we are there.
@@ -81,12 +107,7 @@ impl Handler for Side {
     }
     fn call(&self, _: &Connection, call: Call, reply: Reply) {
         match (call.command.as_str(), &self.player) {
-            ("toggle", Some(p)) => p.toggle(Box::new(move |r| {
-                reply.finish(match r {
-                    Ok(()) => Outcome::ok(Value::Null),
-                    Err(why) => Outcome::failed("failed", why),
-                })
-            })),
+            ("toggle", Some(p)) => self.toggle(p, reply),
             ("toggle" | "open", _) => reply.finish(self.open()),
             _ => reply.finish(Outcome::failed(code::UNKNOWN_COMMAND, "The mini player has no such command.")),
         }
@@ -130,10 +151,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let _ = hub.set(ITEMS, json!(items(Face::default(), known)));
     let (h, s, d) = (hub.clone(), store.clone(), setup.clone());
     let player = Player::start(&HOST, store.clone(), Box::new(Mouse), move |face| {
-        let new = face.joined && !lock(&s).now.known;
-        if new {
-            lock(&s).change(|s| s.known = true);
-            d.close();
+        if face.joined {
+            if !lock(&s).now.known {
+                lock(&s).change(|s| s.known = true);
+            }
+            // The window may be open also for an extension that was here before and was missing.
+            d.done(DONE);
         }
         let known = lock(&s).now.known;
         let _ = h.set(ITEMS, json!(items(face, known)));
@@ -144,7 +167,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         let _ = std::env::current_exe().and_then(|p| native::register(&HOST, &p, &data));
     }
     let (over, wait) = channel();
-    let side = Arc::new(Side { hub, player, store, setup, data, over: Mutex::new(over) });
+    let side = Arc::new(Side { hub, player, store, setup, data, over: Mutex::new(over), since: Instant::now() });
     let stream = pipe::connect(&pipe::PipeName::named(&launch.pipe)?, SHORT)?;
     let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };
     let conn = Connection::open(stream.ends()?, &Hello::new("Mini player", env!("CARGO_PKG_VERSION"), role), side.clone(), SHORT)?;

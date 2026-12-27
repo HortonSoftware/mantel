@@ -74,6 +74,7 @@ pub fn draw(ui: &mut Ui, no: u64) {
 
     let icon = rect(15.0, 0.0, 34.0, H).center(34.0, 34.0);
     match (&card.notice, smooth_core::color::Color::parse(&n.body)) {
+        (Some(_), _) if matches!(card.to, To::Meet(_)) => super::welcome::mark(ui, icon.center(26.0, 26.0)),
         (Some(n), _) => sender(ui, n, icon),
         _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, icon),
         (_, Some(picked)) => ui.p.fill(icon.center(30.0, 30.0), 9.0, picked),
@@ -81,7 +82,7 @@ pub fn draw(ui: &mut Ui, no: u64) {
         _ => ui.p.icon(g::BELL, icon, 20.0, c.dim),
     }
     // The icon of a module does not say which app it speaks for.
-    let from = if card.notice.is_some() && !n.body.is_empty() { ui.p.measure(&n.app, 11.5, 400).ceil().min(110.0) + 2.0 } else { 0.0 };
+    let from = if matches!(card.to, To::Notice(_)) && !n.body.is_empty() { ui.p.measure(&n.app, 11.5, 400).ceil().min(110.0) + 2.0 } else { 0.0 };
     ui.text(title, rect(LEFT, 11.0, if from > 0.0 { TEXT - from - 10.0 } else { TEXT }, 20.0), 13.5, 600, c.text);
     if from > 0.0 {
         ui.right(&n.app, rect(LEFT + TEXT - from, 11.0, from, 20.0), 11.5, 400, c.faint);
@@ -93,9 +94,14 @@ pub fn draw(ui: &mut Ui, no: u64) {
         ui.text(&words, body, BODY_SIZE, 400, c.dim);
     }
     ui.icon_button(f.close, g::CLOSE, tr("Dismiss"), Act::Card(no, Tap::Dismiss));
-    if let (Some(n), To::Notice(at)) = (&card.notice, &card.to) {
+    let at = match &card.to {
+        To::Notice(at) => at.clone(),
+        To::Meet(module) => smooth_core::ext::at(module, ""),
+        _ => return,
+    };
+    if let Some(n) = &card.notice {
         let first = ui.out.spots.len();
-        notice_buttons(ui, sh, at, n, buttons_at(text), W - LEFT - 14.0);
+        notice_buttons(ui, sh, &at, n, buttons_at(text), W - LEFT - 14.0);
         // Pressed here, they are done with the card too.
         for (i, s) in ui.out.spots[first..].iter_mut().enumerate() {
             s.act = Act::Card(no, Tap::Button(i));

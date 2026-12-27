@@ -2,6 +2,7 @@
 use crate::state::*;
 use crate::ui::g;
 use smooth_core::i18n::tr;
+use smooth_core::offers::{Leads, Offer};
 use smooth_core::removal::Remove;
 use smooth_core::{calc, quickadd, search};
 
@@ -34,7 +35,7 @@ const PAGES: &[(&str, &str, char)] = &[
 ];
 
 fn hit(title: &str, sub: &str, icon: IconRef, kind: &'static str, act: Act, score: i32) -> Hit {
-    Hit { title: title.into(), sub: sub.into(), icon, act, kind: kind.into(), more: vec![], score }
+    Hit { title: title.into(), sub: sub.into(), icon, act, kind: kind.into(), more: vec![], score, offer: false }
 }
 
 pub fn app_hit(st: &State, id: &str, score: i32) -> Hit {
@@ -105,7 +106,7 @@ pub fn module_hits(st: &State, module: &str, rows: Vec<smooth_core::ext::item::R
 }
 /// Put them among the results, in place of those it found for other words.
 pub fn take_in(v: &mut Vec<Hit>, module: &str, hits: Vec<Hit>) {
-    v.retain(|h| !matches!(&h.act, Act::Ask(a) if a.module == module));
+    v.retain(|h| h.offer || !matches!(&h.act, Act::Ask(a) if a.module == module));
     v.extend(hits);
     sort(v);
 }
@@ -176,17 +177,40 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     }
     let e = st.cfg.search.engine;
     v.push(hit(q, &tr("Search with {}").replace("{}", e.name()), IconRef::Glyph(g::GLOBE), tr("Web"), Act::Url(e.url(q)), 40));
+    v.extend(offers(st, q));
     sort(&mut v);
     v
 }
+/// What of the modules goes by these words: below files, and above the web.
+fn offers(st: &State, q: &str) -> Vec<Hit> {
+    let one = |(i, o): (usize, Offer)| {
+        let (icon, kind, act, mut more) = match o.leads {
+            Leads::Do { ask, window } => {
+                let page = (g::SETTINGS, tr("Settings"), Act::Find(o.module, None));
+                (crate::views::module::icon_of(o.icon.as_ref()), tr("Command"), if window { Act::Press(ask) } else { Act::Ask(ask) }, vec![page])
+            }
+            Leads::Setting(key) => (IconRef::Glyph(g::SETTINGS), tr("Settings"), Act::Find(o.module, key), vec![]),
+        };
+        more.extend(o.on.map(|a| (g::CHECK, tr("Turn on"), Act::Ask(a))));
+        Hit { more, offer: true, ..hit(&o.title, &o.sub, icon, kind, act, 58 - i as i32) }
+    };
+    st.ext.offers(q).into_iter().enumerate().map(one).collect()
+}
+/// Of the rows that can be seen, so many are for offers if there are any. Otherwise a few files would hide them.
+const KEPT: usize = 2;
 pub fn sort(v: &mut [Hit]) {
     v.sort_by(|a, b| b.score.cmp(&a.score).then(a.title.len().cmp(&b.title.len())));
+    let there: Vec<usize> = v.iter().enumerate().filter(|(_, h)| h.offer).map(|(i, _)| i).take(KEPT).collect();
+    let first = crate::views::start::ROWS - there.len();
+    for (k, i) in there.into_iter().enumerate().filter(|(k, i)| *i > first + k) {
+        v[first + k..=i].rotate_right(1);
+    }
 }
 /// Recompute search results after the app list changed, keeping hits that arrived earlier.
 pub fn refresh(st: &State, query: &str, previous: &[Hit]) -> Vec<Hit> {
     let mut v = results(st, query);
     if !v.is_empty() {
-        v.extend(previous.iter().filter(|h| matches!((&h.icon, &h.act), (IconRef::File(_), _) | (_, Act::Ask(_)))).cloned());
+        v.extend(previous.iter().filter(|h| matches!((&h.icon, &h.act), (IconRef::File(_), _) | (_, Act::Ask(_))) && !h.offer).cloned());
         sort(&mut v);
     }
     v
@@ -280,6 +304,51 @@ mod tests {
         assert_eq!(v[0].title, "Notepad", "the app stays first");
         st.apps.clear();
         assert_eq!(refresh(&st, "notep", &v).iter().filter(|h| matches!(h.act, Act::Ask(_))).count(), 2);
+    }
+    #[test]
+    fn a_new_module_is_met_with_its_switch() {
+        use smooth_core::ext::{installed, News};
+        let mut st = state();
+        let (m, _) = mantel_protocol::Manifest::read(include_str!("../../pointers/module.json")).unwrap();
+        st.ext.hear(News::On([(m.id.clone(), m.name.clone())].into()));
+        st.ext.hear(News::Installed(installed(&serde_json::json!({ "pointers": { "state": "on", "name": m.name, "version": m.version } }))));
+        st.ext.hear(News::Settings(m.id.clone(), m.settings));
+        assert_eq!(st.meet("pointers"), None, "whether it is on is not known yet");
+        st.ext.hear(News::Values(m.id.clone(), serde_json::json!({ "on": false })));
+        let no = st.meet("pointers").unwrap();
+        let c = st.card(no).unwrap().clone();
+        assert_eq!((c.note.title.as_str(), c.buttons().len()), ("New: Mouse pointers", 1));
+        let Some(Act::Ask(a)) = st.pressed(&c, Tap::Button(0)) else { panic!() };
+        assert_eq!(a.input, serde_json::json!({ "module": "pointers", "key": "on", "value": true }));
+        assert!(matches!(st.pressed(&c, Tap::Open), Some(Act::Find(m, Some(k))) if m == "pointers" && k == "on"));
+        assert!(st.pressed(&c, Tap::Dismiss).is_none());
+        st.gather();
+        assert_eq!(st.cards.len(), 1);
+        st.ext.hear(News::Values(m.id, serde_json::json!({ "on": true })));
+        st.gather();
+        assert!(st.cards.is_empty(), "nothing is left to say");
+    }
+    #[test]
+    fn modules_are_found_below_programs_and_files_but_in_sight() {
+        use smooth_core::ext::{installed, Listed, News};
+        let mut st = state();
+        let (m, _) = mantel_protocol::Manifest::read(include_str!("../../menu/module.json")).unwrap();
+        st.ext.hear(News::On([(m.id.clone(), m.name.clone())].into()));
+        st.ext.hear(News::Installed(installed(&serde_json::json!({ "menu": { "state": "on", "name": m.name, "version": m.version } }))));
+        st.ext.hear(News::Listed(m.id.clone(), Listed::of(&m)));
+        st.ext.hear(News::Settings(m.id.clone(), m.settings));
+        st.ext.hear(News::Values(m.id, serde_json::json!({})));
+        st.apps.push(smooth_platform::apps::App { id: "context".into(), name: "Context".into(), ..Default::default() });
+        let mut v = results(&st, "context");
+        assert_eq!(v.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["Context", "Right-click menu", "context"]);
+        assert!(matches!(&v[1].act, Act::Find(m, Some(k)) if m == "menu" && k == "on") && v[1].more.iter().any(|x| x.1 == "Turn on"));
+        for i in 0..20 {
+            v.push(file_hit(&smooth_platform::files::Hit { name: format!("context {i:02}.txt"), path: format!(r"C:\context {i}.txt"), folder: false }));
+        }
+        sort(&mut v);
+        assert_eq!((v[0].title.as_str(), v.iter().position(|h| h.offer)), ("Context", Some(crate::views::start::ROWS - 1)));
+        let again = refresh(&st, "context", &v);
+        assert_eq!((again.len(), again.iter().filter(|h| h.offer).count()), (v.len(), 1), "nothing twice");
     }
     #[test]
     fn refresh_drops_uninstalled_apps_and_keeps_files() {

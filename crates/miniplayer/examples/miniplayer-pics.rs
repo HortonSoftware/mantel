@@ -3,6 +3,7 @@
 //! cargo run -p mantel-miniplayer --example miniplayer-pics [folder]
 //!
 //! Beside them it leaves `items-miniplayer.json`, which the bar can paint: mantel --render home out.png items=items-miniplayer.json
+use mantel_browser::native::Browser;
 use mantel_browser::setup::{size, Do, Form};
 use mantel_kit::compose::Gfx;
 use mantel_kit::shapes::color::rgb;
@@ -19,10 +20,20 @@ fn main() -> windows::core::Result<()> {
     std::fs::write(to.join("items-miniplayer.json"), json!({ "id": "miniplayer", "name": "Mini player", "items": items }).to_string()).expect("the file can be written");
     let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
-    for (name, dark, text) in [("dark", true, 1.0), ("light", false, 1.0), ("large", true, 1.75)] {
+    for (name, dark, text, step) in [
+        ("dark", true, 1.0, None),
+        ("light", false, 1.0, None),
+        ("large", true, 1.75, None),
+        ("opened", false, 1.0, Some(Do::Open)),
+        ("folder", true, 1.0, Some(Do::CopyFolder)),
+        ("done", true, 1.0, Some(Do::Close)),
+        ("done-light", false, 1.0, Some(Do::Close)),
+    ] {
+        let chrome = Browser { name: "Chrome", page: "chrome://extensions", program: Some("chrome.exe".into()) };
         let t = Tokens::new(dark, rgb(0x4cc2ff)).with_text_scale(text);
-        let mut form = Form::new(r"C:\Programs\Mantel\modules\miniplayer\extension".into());
-        form.copied = (!dark).then_some(Do::CopyPage);
+        let mut form = Form::new(chrome, r"C:\Programs\Mantel\modules\miniplayer\extension".into());
+        form.copied = step;
+        form.done = (step == Some(Do::Close)).then_some(mantel_miniplayer::module::DONE);
         let (s, scale, o) = (size(text), 1.5, Options::default());
         let px = offscreen::picture(&gfx, &t, &mut State::default(), s, scale, 0, &|p| p.fill(p.area(), 0.0, rgb(if dark { 0x202024 } else { 0xf2f2f5 })), &mut |ui| {
             let area = title_area(ui, s, "Mini player", &o.words, false, false);

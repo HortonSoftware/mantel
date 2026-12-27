@@ -1,4 +1,4 @@
-//! Two small things for setting it up: a text for the clipboard, and a folder in Explorer.
+//! Small things for setting it up: a text for the clipboard, a folder in Explorer or on the pointer, and the browser.
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::time::Duration;
@@ -6,7 +6,7 @@ use windows::core::*;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::System::Ole::{CF_UNICODETEXT, DROPEFFECT_COPY};
 use windows::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
 
 /// `owner` is a window of the thread that calls.
@@ -37,6 +37,27 @@ pub fn copy(owner: HWND, text: &str) -> Result<()> {
         let _ = CloseClipboard();
         done
     }
+}
+
+/// The folder as it leaves Explorer when somebody drags it. Lasts until the person lets go.
+pub fn drag(window: HWND, folder: &Path) -> Result<()> {
+    use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+    use windows::Win32::UI::Shell::{BHID_DataObject, SHCreateShellItemArrayFromIDLists, SHParseDisplayName};
+    mantel_kit::out::drag(window, DROPEFFECT_COPY, || {
+        let mut id = std::ptr::null_mut();
+        // SAFETY: the list is freed once, after the array has made a copy of it.
+        unsafe {
+            SHParseDisplayName(&HSTRING::from(folder), None, &mut id, 0, None)?;
+            let all = SHCreateShellItemArrayFromIDLists(&[id as *const _]);
+            CoTaskMemFree(Some(id as _));
+            all?.BindToHandler::<_, IDataObject>(None, &BHID_DataObject)
+        }
+    })
+}
+
+/// A new tab of this browser, with the text cursor where an address goes. It must not end with this module either.
+pub fn new_tab(program: &Path) -> std::io::Result<()> {
+    std::process::Command::new(program).creation_flags(CREATE_BREAKAWAY_FROM_JOB.0).spawn().map(drop)
 }
 
 /// Explorer must not end with this module.

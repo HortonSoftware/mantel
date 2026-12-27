@@ -551,3 +551,6 @@ Look for new versions = 检查新版本
 Mantel is now {} = Mantel 已更新到 {}
 Mantel {} did not start = Mantel {} 启动失败
 So this is {} again = 已回退到 {}
+New: {} = 新功能：{}
+Turn on = 开启
+Set up = 设置

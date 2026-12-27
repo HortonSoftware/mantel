@@ -115,7 +115,7 @@ impl ScreenTime {
 
 /// Mantel is removed and the settings stay: what nobody would miss goes, copies of what is elsewhere and notes of the program to itself.
 pub fn forget(dir: &Path) {
-    for f in ["claude.json", "crash.txt", "update.json", "timer.json", "cards.json"] {
+    for f in ["claude.json", "crash.txt", "update.json", "timer.json", "cards.json", "met.json"] {
         let _ = std::fs::remove_file(dir.join(f));
     }
     let _ = std::fs::remove_dir_all(dir.join("calendars"));
@@ -125,7 +125,7 @@ pub fn forget(dir: &Path) {
 
 /// Mantel is removed with its settings. Core and the modules keep theirs in the same folder; those are not the bar's to delete.
 pub fn erase(dir: &Path) {
-    for f in ["config", "todos", "events", "stash", "screen", "claude", "claude-line", "taskbar", "crash", "update", "timer", "cards"] {
+    for f in ["config", "todos", "events", "stash", "screen", "claude", "claude-line", "taskbar", "crash", "update", "timer", "cards", "met"] {
         // With the copies of what could not be read, and what a power cut left half written.
         for end in ["toml", "json", "txt", "broken.toml", "bad", "tmp"] {
             let _ = std::fs::remove_file(dir.join(format!("{f}.{end}")));

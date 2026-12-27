@@ -136,7 +136,7 @@ pub fn items(b: &Book, offer: bool) -> Items {
         }
     }
     if offer {
-        out.insert("setup".into(), Item::MenuLine(MenuLine { title: "Show downloads of the browser".into(), icon: glyph("download"), action: Action::new("setup") }));
+        out.insert("setup".into(), Item::MenuLine(MenuLine { title: "Show downloads of the browser".into(), icon: glyph("download"), action: Action::new("setup"), setup: true }));
     }
     out
 }
