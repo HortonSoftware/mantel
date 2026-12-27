@@ -2096,7 +2096,7 @@ mod tests {
             d.look();
             d.e.set_on("a", true);
             d.run();
-            for _ in 0..12 {
+            for _ in 0..30 {
                 d.now += PATIENCE / 2;
                 d.look();
                 d.run();
