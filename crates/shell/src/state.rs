@@ -738,8 +738,10 @@ impl State {
     }
     /// Let a card come out. Returns its number.
     pub fn show_card(&mut self, note: os::notify::Note, to: To) -> u64 {
-        // The same one again takes the place of the one before.
-        self.cards.retain(|c| c.to != to || to == To::Sender && (note.id == 0 || c.note.id != note.id));
+        // The same one again takes the place of the one before. A program has one balloon at a time, and the bar
+        // says a thing once.
+        let same = |n: &os::notify::Note| n.id == note.id && (n.id != 0 || n.aumid == note.aumid && (!n.aumid.is_empty() || n.app == note.app && n.title == note.title));
+        self.cards.retain(|c| c.to != to || to == To::Sender && !same(&c.note));
         if self.cards.len() >= CARDS_OUT {
             self.cards.remove(0);
         }
@@ -909,12 +911,31 @@ mod tests {
         assert!(st.take_card(again).is_some_and(|c| matches!(st.pressed(&c, Tap::Dismiss), Some(Act::NoteDismiss(5)))));
         assert!(st.take_card(again).is_none() && st.take_card(own).is_some() && st.card(own).is_none());
         // Never more than there is any use for, and the numbers stay small.
-        for _ in 0..MOST_CARDS + 20 {
-            let no = st.show_card(note(0, "More"), To::Sender);
+        for i in 0..MOST_CARDS + 20 {
+            let no = st.show_card(note(6 + i as u32, "More"), To::Sender);
             assert!((1..=MOST_CARDS).contains(&no));
         }
         assert_eq!(st.cards.len(), CARDS_OUT);
         assert!(st.cards.iter().map(|c| c.no).collect::<HashSet<_>>().len() == CARDS_OUT);
+    }
+    #[test]
+    fn a_card_that_says_the_same_takes_the_place_of_the_last() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let mut show = |id, aumid: &str, title: &str, body: &str| {
+            let app = if aumid.is_empty() { smooth_core::APP } else { "Program" };
+            st.show_card(os::notify::Note { id, app: app.into(), aumid: aumid.into(), title: title.into(), body: body.into(), at: 5, face: None, link: None }, To::Sender);
+            st.cards.iter().map(|c| c.note.body.clone()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(show(0, "", "Copied", "one"), "one");
+        assert_eq!(show(0, "", "Copied", "two"), "two");
+        assert_eq!(show(0, "", "Time is up", "tea"), "two tea");
+        // The balloon of a program, whatever it says now, but not that of another.
+        assert_eq!(show(0, "sync", "Uploading", "1/2"), "two tea 1/2");
+        assert_eq!(show(0, "sync", "Done", "2/2"), "two tea 2/2");
+        assert_eq!(show(0, "backup", "Done", "all"), "two tea 2/2 all");
+        // Notifications are told apart by their number.
+        assert_eq!(show(7, "sync", "Done", "seven"), "two tea 2/2 all seven");
+        assert_eq!(show(8, "sync", "Done", "eight"), "two tea 2/2 all seven eight");
     }
     #[test]
     fn windows_does_not_repeat_what_a_module_tells() {

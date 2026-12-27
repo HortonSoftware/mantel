@@ -226,6 +226,49 @@ pub fn let_forward() {
     }
 }
 
+/// What others let come out in a corner of a screen, on the desktop: the banner of Windows, and the cards of
+/// programs with rust-toast. `me` is the process that is not meant.
+pub fn corner_guests(me: u32) -> Vec<Rect> {
+    let up = |h: HWND| {
+        let mut r = RECT::default();
+        let there = unsafe { IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() } && !cloaked(h);
+        Some(from(r)).filter(|r| there && r.w >= 20.0 && r.h >= 20.0)
+    };
+    let mut out = vec![];
+    // The window of the banner is always there, and hidden by the compositor while there is none. Its title is translated.
+    let mut after = None;
+    while let Ok(h) = unsafe { FindWindowExW(None, after, w!("Windows.UI.Core.CoreWindow"), None) } {
+        after = Some(h);
+        if let Some(r) = up(h) {
+            if process_path(pid(h)).is_some_and(|p| p.to_lowercase().ends_with("\\shellexperiencehost.exe")) {
+                out.push(r);
+            }
+        }
+    }
+    // Each such program has a window for messages only. That of its cards is called the same, without `Host`, and is of the same thread.
+    let mut after = None;
+    while let Ok(h) = unsafe { FindWindowExW(Some(HWND_MESSAGE), after, None, None) } {
+        after = Some(h);
+        let name = class(h);
+        let Some(cards) = name.strip_suffix("Host").filter(|c| c.ends_with("Toast")) else { continue };
+        let mut owner = 0;
+        let thread = unsafe { GetWindowThreadProcessId(h, Some(&mut owner)) };
+        if owner == me || thread == 0 {
+            continue;
+        }
+        unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+            unsafe { (*(l.0 as *mut Vec<HWND>)).push(h) };
+            true.into()
+        }
+        let mut all: Vec<HWND> = vec![];
+        unsafe {
+            let _ = EnumThreadWindows(thread, Some(add), LPARAM(&mut all as *mut _ as isize));
+        }
+        out.extend(all.into_iter().filter(|h| class(*h) == cards).filter_map(up));
+    }
+    out
+}
+
 /// Where a window ends up when it is dropped somewhere.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Landing {
@@ -659,6 +702,27 @@ pub fn describe(exe: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Another program with rust-toast, played by this one. Its card is far beside the real screens.
+    #[test]
+    fn cards_of_others_are_found() {
+        unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        unsafe {
+            for name in [w!("HarbourToastHost"), w!("HarbourToast")] {
+                assert!(RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(plain), lpszClassName: name, ..Default::default() }) != 0);
+            }
+            let host = CreateWindowExW(WINDOW_EX_STYLE(0), w!("HarbourToastHost"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap();
+            let card = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, w!("HarbourToast"), w!(""), WS_POPUP, -30000, -30000, 340, 90, None, None, None, None).unwrap();
+            let is = rect(-30000.0, -30000.0, 340.0, 90.0);
+            assert!(!corner_guests(0).contains(&is), "not out yet");
+            let _ = ShowWindow(card, SW_SHOWNOACTIVATE);
+            assert!(corner_guests(0).contains(&is));
+            assert!(!corner_guests(std::process::id()).contains(&is), "one's own are not meant");
+            DestroyWindow(card).unwrap();
+            DestroyWindow(host).unwrap();
+        }
+    }
     #[test]
     fn a_window_shows_the_icon_it_was_given() {
         unsafe {

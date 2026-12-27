@@ -298,6 +298,9 @@ lie behind another, the way there, how long, swiping, opening the stack under th
   from its own thread with messages, so only the thread of the interface draws. Without a card neither does anything.
 - A card goes when its notification does: dismissed in the list, in Windows or on the phone. Its cross dismisses it there too. One that only ran out stays in the list.
 - `layout::cards` keeps them beside the bar and out of the way of what is open. A screen that is full stays free of them: they go to another one, or are out of sight while their time runs.
+- The stack is Mantel's own. While it is out, `wins::corner_guests` looks a few times a second for the banner of Windows and the cards of other programs with
+  rust-toast in the same corner; the stack stands beside them, and stays there until its last card has gone.
+- A click does what the card said when it was drawn, even if its notice has changed since.
 - The pill keeps what is not a notification: a code, a call, music, a timer, activities.
 
 **Commands.** One that the manifest calls destructive is asked about first, in a menu, and only then sent as `confirmed`. How a command ended is said

@@ -275,12 +275,8 @@ impl App {
             }
             Act::NoteDismiss(id) => self.dismiss(id),
             Act::Card(no, p) => {
-                let Some(c) = self.st.take_card(no) else { return };
-                match self.st.pressed(&c, p) {
-                    Some(a) => self.act(a, at),
-                    // A balloon of a program is in no list, but the program is there.
-                    None if p == Tap::Open && c.to == To::Sender && !c.note.aumid.is_empty() => self.show(&self.st.sender(&c.note)),
-                    None => {}
+                if let Some(c) = self.st.card(no).cloned() {
+                    self.pressed(&c, p, at);
                 }
             }
             Act::NotesClear => {
@@ -566,6 +562,18 @@ impl App {
             self.modules.dismiss(at.clone(), time, &ask);
         }
         self.dirty |= topic::NOTES;
+    }
+    /// Something was clicked on this card. What it says may have changed since, but this is what was clicked.
+    pub fn pressed(&mut self, c: &Card, p: Tap, at: At) {
+        if self.st.take_card(c.no).is_none() {
+            return;
+        }
+        match self.st.pressed(c, p) {
+            Some(a) => self.act(a, at),
+            // A balloon of a program is in no list, but the program is there.
+            None if p == Tap::Open && c.to == To::Sender && !c.note.aumid.is_empty() => self.show(&self.st.sender(&c.note)),
+            None => {}
+        }
     }
     fn dismiss(&mut self, id: u32) {
         self.to.notes(notify::Cmd::Remove(id));

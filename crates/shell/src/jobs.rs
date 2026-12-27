@@ -43,8 +43,8 @@ pub enum Msg {
     Icon(String, Option<Pixels>),
     /// The stack of cards has something to say.
     Card(crate::cards::Told),
-    /// What was clicked on which card, which is gone from the stack by now.
-    Pressed(u64, crate::state::Tap),
+    /// What was clicked on which card, as it was when it was drawn. It is gone from the stack by now.
+    Pressed(Arc<crate::state::Card>, crate::state::Tap),
     /// The id and the name of an app that is gone, or what went wrong.
     Uninstalled(String, String, Result<(), String>),
     Apps(Vec<os::apps::App>),

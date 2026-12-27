@@ -114,6 +114,19 @@ pub fn cards(edge: Edge, ctx: Ctx, open: &[Rect]) -> Rect {
     }
 }
 
+/// Those of `guests` that are on this screen and at the end of it where the cards come out.
+pub fn at_the_corner(edge: Edge, ctx: Ctx, guests: impl Iterator<Item = Rect>) -> Vec<Rect> {
+    let on = |g: &Rect| g.x < ctx.w && g.right() > 0.0 && g.y < ctx.h && g.bottom() > 0.0;
+    let near = |g: &Rect| if edge == Edge::Bottom { g.bottom() > ctx.h / 2.0 } else { g.y < ctx.h / 2.0 };
+    guests.filter(|g| on(g) && near(g)).collect()
+}
+/// Where the first card stands when nothing is in the way, as a line at the edge it is next to.
+pub fn card_corner(edge: Edge, ctx: Ctx) -> Rect {
+    let all = cards(edge, ctx, &[]);
+    let w = crate::views::cards::W;
+    rect(all.right() - MARGIN - w, if edge == Edge::Bottom { all.bottom() - MARGIN } else { all.y + MARGIN }, w, 0.0)
+}
+
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
     let x = (from.cx() - s.0 / 2.0).clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN));
@@ -261,6 +274,22 @@ mod tests {
         for w in [540.0, 1366.0, 1920.0] {
             assert!(at(w, 768.0, Edge::Bottom, &[rect(w / 2.0 - 250.0, 60.0, 500.0, 640.0)]).right() >= wide);
         }
+    }
+    #[test]
+    fn cards_make_room_for_those_of_others() {
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let at = |edge, g: &[Rect]| cards(edge, ctx, &at_the_corner(edge, ctx, g.iter().copied())).right();
+        let card = rect(1560.0, 922.0, 340.0, 90.0);
+        assert_eq!(at(Edge::Bottom, &[card]), 1560.0);
+        // The banner of Windows as well, and both.
+        assert_eq!(at(Edge::Bottom, &[card, rect(1524.0, 880.0, 396.0, 152.0)]), 1524.0);
+        // At the other end of the screen, on the left, or on another screen.
+        assert_eq!(at(Edge::Top, &[card]), 1920.0);
+        for g in [rect(1560.0, 20.0, 340.0, 90.0), rect(20.0, 922.0, 340.0, 90.0), rect(3500.0, 922.0, 340.0, 90.0), rect(-360.0, 922.0, 340.0, 90.0)] {
+            assert_eq!(at(Edge::Bottom, &[g]), 1920.0, "{g:?}");
+        }
+        assert_eq!(card_corner(Edge::Bottom, ctx), rect(1540.0, 1018.0, 372.0, 0.0));
+        assert_eq!(card_corner(Edge::Top, ctx), rect(1540.0, 62.0, 372.0, 0.0));
     }
     #[test]
     fn popovers_clear_the_bar_on_both_edges() {

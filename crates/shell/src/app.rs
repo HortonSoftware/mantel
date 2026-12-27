@@ -48,6 +48,8 @@ pub enum Tick {
     Stats,
     /// Something the pill shows has run out.
     Pill,
+    /// Is anything of others where the cards are?
+    Guests,
     Windows,
     /// Is anything covering a screen?
     Look,
@@ -644,6 +646,8 @@ impl App {
                 self.shot_expires();
                 self.dirty |= topic::PILL | topic::NOTES;
             }
+            // `stack` looks, and asks again while there are cards.
+            Tick::Guests => self.cards.look = true,
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
@@ -1089,7 +1093,7 @@ impl App {
                 self.dirty |= topic::ICONS;
             }
             Msg::Card(t) => self.told(t),
-            Msg::Pressed(no, p) => self.act(Act::Card(no, p), self.card_place(no)),
+            Msg::Pressed(c, p) => self.pressed(&c, p, self.card_place(c.no)),
             Msg::Apps(v) => {
                 if st.apps == v {
                     return;

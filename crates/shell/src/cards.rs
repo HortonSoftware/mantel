@@ -3,7 +3,7 @@
 //!
 //! `State::cards` says what is out. `App::stack` brings the stack in line with it after every change, and what
 //! the stack has to say comes back as messages, so all drawing stays on the thread of the interface.
-use crate::app::App;
+use crate::app::{App, Tick};
 use crate::jobs::{Link, Msg};
 use crate::layout;
 use crate::state::*;
@@ -97,6 +97,11 @@ pub struct Cards {
     area: Option<toast::Area>,
     /// The screen they are on.
     screen: isize,
+    /// Where others had something out since the first card came, in pixels of the desktop. The place stays free until
+    /// the last one has gone, so that the cards do not jump to and fro.
+    guests: Vec<Rect>,
+    /// It is time to look for more of those.
+    pub look: bool,
     /// The look has changed, or what was drawn is lost.
     pub stale: bool,
     faces: HashMap<u64, Mien>,
@@ -106,7 +111,7 @@ impl Cards {
         let clear = Arc::new(Mutex::new((0.0, 0.0)));
         let teller = Teller { link: link.clone(), clear: clear.clone(), keys: HashMap::new() };
         toast::set_painter(move || Some(Box::new(teller)));
-        Cards { clear, posted: vec![], area: None, screen: 0, stale: true, faces: HashMap::new() }
+        Cards { clear, posted: vec![], area: None, screen: 0, guests: vec![], look: true, stale: true, faces: HashMap::new() }
     }
 }
 
@@ -125,6 +130,14 @@ fn steps(posted: &[Card], now: &[Card], again: bool) -> Vec<Step> {
         Some(p) => (again || p != c).then_some(Step::Update(c.no)),
     });
     gone.chain(rest).collect()
+}
+
+/// The screen a card goes on, of those with whether the stack is there and has the card already. One that leaves does
+/// so where it is, and one that is dragged runs over the edge.
+fn screen_for(to: &Pose, screens: &[(bool, Pixels)]) -> Option<usize> {
+    let (x, y) = ((to.x + to.w / 2.0) as i32, (to.y + to.h / 2.0) as i32);
+    let there = || screens.iter().position(|s| s.0);
+    (to.o > 0.0).then(|| there().or_else(|| screens.iter().position(|s| s.1.has(x, y)))).flatten()
 }
 
 /// How the stack moves. The springs are the bar's own; this says when a card that leaves is gone, and how far it goes.
@@ -148,14 +161,14 @@ fn setup(motion: Motion) -> toast::Config {
 
 /// A card in the terms of the stack. What is clicked comes back as a message.
 fn note(link: &Link, sh: &Shared, c: &Card, seconds: u32) -> toast::Note {
-    let no = c.no;
+    let drawn = Arc::new(c.clone());
     let press = |p: Tap| {
-        let link = link.clone();
-        move || link.send(Msg::Pressed(no, p))
+        let (link, drawn) = (link.clone(), drawn.clone());
+        move || link.send(Msg::Pressed(drawn.clone(), p))
     };
     let title = [&c.note.title, &c.note.app].into_iter().find(|t| !t.trim().is_empty()).map_or(smooth_core::APP, |t| t.as_str());
     toast::Note {
-        id: no.to_string(),
+        id: c.no.to_string(),
         title: title.into(),
         body: c.note.body.clone(),
         silent: true,
@@ -172,8 +185,20 @@ impl App {
     /// Bring the stack in line with what is out. Costs nothing while there is no card.
     pub fn stack(&mut self) {
         if self.st.cards.is_empty() && self.cards.posted.is_empty() {
+            self.cards.guests.clear();
+            self.cards.look = true;
             return;
         }
+        // Not under the pointer: nothing moves away from it.
+        if self.cards.look && self.cards.faces.values().all(|f| f.hot.is_none()) {
+            for g in smooth_platform::wins::corner_guests(std::process::id()) {
+                if !self.cards.guests.contains(&g) {
+                    self.cards.guests.push(g);
+                }
+            }
+        }
+        self.cards.look = false;
+        self.after(Tick::Guests, 200);
         // Those that ran out, or had to make room.
         let live = toast::live();
         let over: Vec<u64> = self.cards.posted.iter().map(|c| c.no).filter(|no| !live.contains(&no.to_string())).collect();
@@ -213,7 +238,11 @@ impl App {
         let up = !self.cards.posted.is_empty() && free(self.cards.screen);
         let id = if up { Some(self.cards.screen) } else { Some(self.here()).filter(|id| free(*id)).or_else(|| self.screens.iter().map(|s| s.m.id).find(|id| free(*id))) };
         let Some(s) = id.and_then(|id| self.screen(id)) else { return toast::Area::Hidden };
-        let r = crate::surface::px(layout::cards(self.st.cfg.bar.edge, s.ctx, &s.open()), s.scale);
+        let edge = self.st.cfg.bar.edge;
+        let here = |g: &Rect| g.offset(-s.m.x as f32, -s.m.y as f32).scale(1.0 / s.scale);
+        let mut taken = layout::at_the_corner(edge, s.ctx, self.cards.guests.iter().map(here));
+        taken.extend(s.open());
+        let r = crate::surface::px(layout::cards(edge, s.ctx, &taken), s.scale);
         let (x, y) = (s.m.x + r.x as i32, s.m.y + r.y as i32);
         let area = toast::Area::At(Pixels { l: x, t: y, r: x + r.w as i32, b: y + r.h as i32 }, s.scale as f64);
         self.cards.screen = s.m.id;
@@ -229,10 +258,9 @@ impl App {
                 }
             }
             Told::Go(no, from, to, at_once) => {
-                let (x, y) = ((to.x + to.w / 2.0) as i32, (to.y + to.h / 2.0) as i32);
-                let on = |s: &crate::overlay::Overlay| x >= s.m.x && x < s.m.x + s.m.w && y >= s.m.y && y < s.m.y + s.m.h;
-                // One that leaves does so where it is, even over the edge.
-                let target = if to.o <= 0.0 { None } else { self.screens.iter().position(on) };
+                let home = |s: &crate::overlay::Overlay| s.m.id == self.cards.screen && s.card_spot(no).is_some();
+                let whole = |s: &crate::overlay::Overlay| Pixels { l: s.m.x, t: s.m.y, r: s.m.x + s.m.w, b: s.m.y + s.m.h };
+                let target = screen_for(&to, &self.screens.iter().map(|s| (home(s), whole(s))).collect::<Vec<_>>());
                 let face = self.cards.faces.get(&no).copied().unwrap_or_default();
                 for (n, s) in self.screens.iter_mut().enumerate() {
                     match target {
@@ -258,12 +286,13 @@ impl App {
             }
         }
     }
-    /// Where a click on a card counts as coming from.
+    /// Where a click on a card counts as coming from. The card may be on its way out by now, or gone.
     pub fn card_place(&self, no: u64) -> crate::acts::At {
         let slot = crate::overlay::Slot::Card(no);
-        let s = self.screens.iter().find(|s| s.surface(slot).is_some());
-        let r = s.and_then(|s| s.surface(slot)).map_or_else(Rect::default, |s| s.rect);
-        crate::acts::At { monitor: s.map_or(self.cards.screen, |s| s.m.id), slot, from: r, x: r.cx(), y: r.y }
+        let there = self.screens.iter().find_map(|s| Some((s.m.id, s.card_spot(no)?)));
+        let corner = || self.screen(self.cards.screen).or(self.screens.first()).map(|s| (s.m.id, layout::card_corner(self.st.cfg.bar.edge, s.ctx)));
+        let (monitor, r) = there.or_else(corner).unwrap_or_default();
+        crate::acts::At { monitor, slot, from: r, x: r.cx(), y: r.y }
     }
 }
 
@@ -297,6 +326,43 @@ mod tests {
             }
         }
         assert_eq!(measured(None, (120.0, 32.0), 1.5), toast::Measured { w: 180, h: 48, ..Default::default() });
+    }
+    #[test]
+    fn a_card_that_is_dragged_stays_on_its_screen() {
+        let two = |a, b| [(a, Pixels { l: 0, t: 0, r: 1920, b: 1080 }), (b, Pixels { l: 1920, t: 0, r: 3840, b: 1080 })];
+        let to = |x: f64, o: f64| Pose { x, y: 900.0, w: 372.0, h: 94.0, o };
+        // A new one goes where it ends up, also if the stack has moved to another screen.
+        assert_eq!(screen_for(&to(1540.0, 1.0), &two(false, false)), Some(0));
+        assert_eq!(screen_for(&to(3460.0, 1.0), &two(false, false)), Some(1));
+        // Most of it is over the edge already.
+        assert_eq!(screen_for(&to(1800.0, 0.4), &two(true, false)), Some(0));
+        assert_eq!(screen_for(&to(1800.0, 0.0), &two(true, false)), None);
+        assert_eq!(screen_for(&to(9000.0, 1.0), &two(false, false)), None);
+    }
+    #[test]
+    fn a_click_is_what_the_card_said_when_it_was_drawn() {
+        use smooth_core::ext::{at, read, News};
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.ext.hear(News::On([("mail".to_string(), "Mail".to_string())].into()));
+        let hear = |st: &mut State, buttons: [&str; 2], open: &str| {
+            let b = buttons.map(|b| serde_json::json!({ "label": b, "action": { "command": b } }));
+            let item = serde_json::json!({ "item": "notice", "source": "Mail", "title": "Harbour", "time": 5000, "show": "card", "buttons": b, "action": { "command": open }, "dismiss": { "command": "hide" } });
+            st.ext.hear(News::Items("mail".into(), read(&serde_json::json!({ "n": item }))));
+            st.hear_notices(Some("mail"), 5000);
+        };
+        let n = at("mail", "n");
+        hear(&mut st, ["accept", "decline"], "calendar");
+        let no = st.show_card(as_note(st.notice(&n).unwrap()), To::Notice(n.clone()));
+        let (link, rx) = Link::new(0);
+        let out = note(&link, &smooth_compose::Gfx::fonts().unwrap(), st.card(no).unwrap(), 6);
+        // Other buttons are on their way when the click comes.
+        hear(&mut st, ["open", "delete"], "folder");
+        assert_eq!(st.card(no).unwrap().buttons()[1].label, "delete");
+        (out.actions[1].run.as_ref().unwrap())();
+        (out.on_click.as_ref().unwrap())();
+        let said: Vec<_> = rx.try_iter().filter_map(|m| if let Msg::Pressed(c, p) = m { st.pressed(&c, p) } else { None }).collect();
+        assert!(matches!(&said[..], [Act::Notice(_, Some(a)), Act::Notice(_, Some(b))] if a.command == "decline" && b.command == "calendar"));
     }
     #[test]
     fn the_stack_is_only_ours_and_makes_no_sound() {
@@ -392,7 +458,7 @@ mod tests {
                     }
                     Msg::Card(Told::Order(v)) => screen.card_order(&v),
                     Msg::Card(Told::Gone(no)) => assert!(screen.card_gone(no)),
-                    Msg::Pressed(no, p) => said.push((no, p)),
+                    Msg::Pressed(c, p) => said.push((c.no, p)),
                     _ => {}
                 }
             }
@@ -425,6 +491,7 @@ mod tests {
         screen.restyle(&st, motion, true, None).unwrap();
 
         // The cross: the bar hears of it, and the glass goes when the stack is done with it.
+        let stood = r(&screen, 5);
         let close = view::face(&gfx.shared, st.card(5).unwrap()).close;
         let (x, y) = ((close.cx() * 1.25) as i32, (close.cy() * 1.25) as i32);
         engine.mouse(&mut stack, k, toast::Mouse::Move, x, y, now);
@@ -439,6 +506,9 @@ mod tests {
             hear(&st, &mut screen, &mut said);
         }
         assert_eq!(said, [(5, Tap::Dismiss)]);
+        // It is leaving, and what the click asks for still comes up at the place where it was.
+        assert!(screen.surface(Slot::Card(5)).is_none());
+        assert_eq!(screen.card_spot(5), Some(stood));
         st.cards.pop();
         // Over a full screen the glass is gone at once. The cards are still there, for as long as they have time.
         engine.set_area(toast::Area::Hidden);

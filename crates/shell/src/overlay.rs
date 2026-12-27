@@ -138,6 +138,8 @@ struct Out {
     s: Surface,
     mien: Mien,
     opacity: f32,
+    /// Where it stood before it left.
+    stood: Rect,
 }
 impl Out {
     /// On its way out it stays as it is, whatever has become of what it was about.
@@ -544,7 +546,8 @@ impl Overlay {
             fade(&s.glass.root, Some(if at_once { opacity } else { from.o as f32 }), opacity, time, Duration::ZERO)?;
             s.veil(mien.folded, Duration::ZERO)?;
             s.page.hover(&cx, mien.hot)?;
-            self.cards.push(Out { no, s, mien, opacity });
+            let stood = s.rect;
+            self.cards.push(Out { no, s, mien, opacity, stood });
             return Ok(true);
         };
         let c = &mut self.cards[i];
@@ -555,6 +558,9 @@ impl Overlay {
         if c.opacity != opacity {
             c.opacity = opacity;
             fade(&c.s.glass.root, None, opacity, time, Duration::ZERO)?;
+        }
+        if !c.going() {
+            c.stood = c.s.rect;
         }
         Ok(false)
     }
@@ -582,6 +588,10 @@ impl Overlay {
         let c = self.cards.remove(i);
         let _ = self.stack.Children().and_then(|k| k.Remove(&c.s.glass.root));
         true
+    }
+    /// Where a card is, or was before it set out to leave.
+    pub fn card_spot(&self, no: u64) -> Option<Rect> {
+        self.cards.iter().find(|c| c.no == no).map(|c| c.stood)
     }
     pub fn has_cards(&self) -> bool {
         !self.cards.is_empty()
