@@ -6,12 +6,15 @@
   let port = null;
   /** Somebody looks at it. How far it is then has to be asked for, because the browser announces everything but that. */
   let may = false, look = false, clock = 0, soon = 0, hooked = false;
+  /** The window that asks. */
+  let asking;
   /** The last list, so that nothing is said twice. */
   let said = '';
 
   const say = m => { try { port?.postMessage(m); } catch { /* it is just closing */ } };
   const api = () => chrome.downloads;
-  const fine = d => ['safe', 'accepted'].includes(d.danger);
+  /** Nothing is wrong with it, or somebody has said that it may stay. */
+  const fine = d => ['safe', 'accepted', 'allowlistedByPolicy', 'deepScannedSafe'].includes(d.danger);
   /** One without a name is still being asked about by the browser. */
   const ours = d => !d.incognito && d.filename;
   const short = d => ({
@@ -26,8 +29,10 @@
     if (!port || !may) return;
     const list = (await api().search({ state: 'in_progress' }).catch(() => [])).filter(ours).slice(0, MOST);
     const text = JSON.stringify(list.map(short));
-    if (text !== said) say({ list: JSON.parse(said = text) });
-    if (look && !clock && list.some(d => !d.paused)) clock = setTimeout(tell, 1000);
+    const runs = look && list.some(d => !d.paused);
+    // One that stands still is said again: only so it is known that nothing arrives.
+    if (runs || text !== said) say({ list: JSON.parse(said = text) });
+    if (runs && !clock) clock = setTimeout(tell, 1000);
   }
   /** Several things happen to a download at once. */
   const later = () => { soon ||= setTimeout(tell, 80); };
@@ -56,10 +61,15 @@
     tell();
   }
 
+  /** Asked twice, it is still one window. */
+  async function ask() {
+    if (asking && await chrome.windows.update(await asking, { focused: true }).catch(() => null)) return;
+    asking = chrome.windows.create({ url: 'allow.html', type: 'popup', focused: true, width: 380, height: 220 }).then(w => w.id, () => 0);
+  }
   async function heard(m) {
     if (m.do === 'hello') { chrome.alarms.clear('downloads'); allowed(); }
     if (m.do === 'look') { look = m.on; tell(); }
-    if (m.do === 'ask') chrome.windows.create({ url: 'allow.html', type: 'popup', focused: true, width: 380, height: 220 });
+    if (m.do === 'ask') ask();
     if (['pause', 'resume', 'cancel'].includes(m.do) && may) {
       // It may be over meanwhile. Then the list says so.
       await api()[m.do](m.id).catch(() => {});

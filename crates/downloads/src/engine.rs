@@ -1,5 +1,5 @@
 //! The one thread that has the book: it hears the extensions, Steam and the bar, and says what is new. While nothing happens it sleeps.
-use crate::book::{Book, News, Source, State};
+use crate::book::{plain, Book, News, Source, State};
 use crate::out::Out;
 use crate::steam::{self, Said, Watch};
 use crate::{lock, now};
@@ -223,7 +223,7 @@ impl Stage {
 fn news(of: u64, d: &Value) -> Option<News> {
     let source = Source::Browser(of, d["id"].as_i64()?);
     let whole = d["path"].as_str()?;
-    let name = whole.rsplit(['\\', '/']).next().filter(|n| !n.is_empty())?.to_string();
+    let name = whole.rsplit(['\\', '/']).next().map(plain).filter(|n| !n.is_empty())?;
     let path = Some(PathBuf::from(whole)).filter(|p| p.is_absolute());
     let state = match d["ok"].as_bool() {
         Some(true) => State::Done,
@@ -247,6 +247,9 @@ mod tests {
         assert_eq!(n.path, Some(r"C:\Saved\Harbour.zip".into()));
         // The end of a path that was too long is a name, and nothing to open.
         assert_eq!(news(3, &json!({ "id": 5, "path": "ved\\Harbour.zip", "ok": true })).unwrap().path, None);
+        // Nothing makes a program look like a picture, and what is opened is still the file.
+        let n = news(3, &json!({ "id": 5, "path": "C:\\Saved\\Sea \u{202e}gpj.exe", "ok": true })).unwrap();
+        assert_eq!((n.name.as_str(), n.path), ("Sea gpj.exe", Some("C:\\Saved\\Sea \u{202e}gpj.exe".into())));
         for bad in [json!(null), json!({ "id": "5", "path": "C:\\a" }), json!({ "id": 5 }), json!({ "id": 5, "path": "C:\\" })] {
             assert_eq!(news(3, &bad), None);
         }

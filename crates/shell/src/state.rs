@@ -606,8 +606,11 @@ impl State {
         let mut exes: Vec<String> = own.iter().map(|w| w.exe.to_lowercase()).chain(target).filter(|e| !e.is_empty()).collect();
         exes.sort();
         exes.dedup();
+        let pids: Vec<u32> = own.iter().map(|w| w.pid).collect();
+        // One process can have the windows of two apps, such as a browser with a page as an app.
+        let strangers = others.iter().map(|w| w.pid).filter(|p| !pids.contains(p)).collect();
         let others = others.into_iter().map(|w| w.exe.to_lowercase()).filter(|e| !exes.contains(e)).collect();
-        os::audio::Program { app: id.into(), exes, pids: own.iter().map(|w| w.pid).collect(), others }
+        os::audio::Program { app: id.into(), exes, pids, others, strangers }
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
@@ -895,10 +898,11 @@ mod tests {
     fn an_app_is_heard_with_all_its_windows_and_without_those_of_others() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let win = |hwnd, exe: &str, pid| os::wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: exe.into(), pid, minimized: false, monitor: 1 };
-        st.wins = vec![win(1, r"C:\Web\Web.exe", 7), win(2, r"C:\Web\web.exe", 8), win(3, r"C:\Games\boat.exe", 9)];
+        st.wins = vec![win(1, r"C:\Web\Web.exe", 7), win(2, r"C:\Web\web.exe", 8), win(3, r"C:\Games\boat.exe", 9), win(4, r"C:\Web\web.exe", 8), win(5, r"C:\Web\web.exe", 6)];
         st.tasks = vec![Task { id: "Web".into(), windows: vec![1, 2], pinned: false }];
         let p = st.program("Web");
         assert_eq!((p.exes, p.pids, p.others), (vec![r"c:\web\web.exe".to_string()], vec![7, 8], vec![r"c:\games\boat.exe".to_string()]));
+        assert_eq!(p.strangers, [9, 6], "the same program for another app, but not the same process");
         assert_eq!(st.program("gone").exes, [""; 0]);
     }
     #[test]

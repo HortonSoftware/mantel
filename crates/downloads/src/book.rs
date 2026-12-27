@@ -33,6 +33,10 @@ impl State {
         matches!(self, State::Done | State::Failed)
     }
 }
+/// A name as it can be shown. Signs that nobody sees go: some turn the letters around, and then `gpj.exe` looks like `exe.jpg`.
+pub fn plain(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control() && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect()
+}
 /// What a source says about one of its downloads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct News {

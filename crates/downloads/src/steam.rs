@@ -4,7 +4,7 @@
 //!
 //! So nothing is believed that has not changed while we were watching: an old file of an update that was once stopped is not a download.
 //! Windows says when something in these folders has changed; nobody looks at intervals.
-use crate::book::{News, Source, State};
+use crate::book::{plain, News, Source, State};
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -103,7 +103,7 @@ impl Game {
         let get = |n: &str| all.iter().find(|v| v.0 == 1 && v.1 == n).map(|v| v.2.as_str());
         let number = |n: &str| get(n).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let app = get("appid")?.parse().ok()?;
-        let name = get("name").filter(|n| !n.is_empty()).map_or_else(|| format!("Game {app}"), Into::into);
+        let name = get("name").map(plain).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Game {app}"));
         Some(Game { app, name, flags: number("stateflags") as u32, got: number("bytesdownloaded"), all: number("bytestodownload") })
     }
     fn state(&self) -> Option<State> {

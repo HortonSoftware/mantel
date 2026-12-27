@@ -6,7 +6,7 @@ While a video plays that can be taken, the bar has a button for it beside what i
 
 ## Setting it up
 
-*Set up the mini player* in the menu of the bar writes the module down for Chrome (and Edge, if it is there) under `HKCU\Software\…\NativeMessagingHosts\mantel.miniplayer`, and opens a window with the one step that no program may do: loading the folder `extension` under `chrome://extensions`. The window closes by itself once the extension has been here.
+While it is on, the module is written down for Chrome (and Edge, if it is there) under `HKCU\Software\…\NativeMessagingHosts\mantel.miniplayer`. *Set up the mini player* in the menu of the bar opens a window with the one step that no program may do: loading the folder `extension` under `chrome://extensions`. The window closes by itself once the extension has been here.
 
 It is the same extension that [Downloads](DOWNLOADS.md) uses. Whoever has loaded it for one of the two has it for both.
 

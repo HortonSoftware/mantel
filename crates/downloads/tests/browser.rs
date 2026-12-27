@@ -180,6 +180,36 @@ fn the_person_is_asked_by_the_browser() {
     // Taken back.
     l.browser.eval(&page, "document.getElementById('downloads').click()");
     wait("it may not tell any more", || l.face().refused);
+    // And allowed again, which the browser does not ask about a second time.
+    let again = json!({ "expression": "chrome.permissions.request({ permissions: ['downloads'] })", "userGesture": true, "awaitPromise": true, "returnByValue": true });
+    assert_eq!(l.browser.call("Runtime.evaluate", Some(&s), again)["result"]["value"], true);
+    wait("it may tell again", || l.face().allowed);
+    l.get("later.txt");
+    wait("the end is told again", || l.state("later.txt") == Some(State::Done));
+    // Asked twice, it is one window.
+    for _ in 0..2 {
+        let w = l.worker.clone();
+        l.browser.eval(&w, "chrome.permissions.remove({ permissions: ['downloads'] }).then(() => 0)");
+        wait("it may not tell", || l.face().refused);
+        l.engine.as_ref().unwrap().ask();
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    let w = l.worker.clone();
+    assert_eq!(l.browser.eval(&w, "chrome.windows.getAll({ windowTypes: ['popup'] }).then(all => all.length)"), 1);
+}
+
+#[test]
+#[ignore = "needs Chrome for Testing"]
+fn one_that_stands_still_has_no_speed() {
+    if !hidden("one_that_stands_still_has_no_speed") {
+        return;
+    }
+    let mut l = Lab::new("still", ALLOWED);
+    wait("the browser may tell", || l.face().allowed);
+    l.engine.as_ref().unwrap().seen(true, false);
+    l.get("still.zip");
+    wait("it is fast", || l.find("still.zip").is_some_and(|d| d.speed.is_some_and(|s| s > 100_000.0)));
+    wait("nothing arrives any more", || l.find("still.zip").is_some_and(|d| d.news.state == State::Running && d.speed.is_some_and(|s| s < 20_000.0)));
 }
 
 #[test]
@@ -306,6 +336,10 @@ fn answer(mut s: TcpStream) -> std::io::Result<()> {
     while from < size {
         if path == "/broken.zip" && from > size / 8 {
             // Without the rest of it.
+            return Ok(());
+        }
+        if path == "/still.zip" && from > size / 2 {
+            std::thread::sleep(Duration::from_secs(60));
             return Ok(());
         }
         let n = part.len().min(size - from);
