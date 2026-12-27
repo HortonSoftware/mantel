@@ -363,6 +363,10 @@ impl<'a> Session<'a> {
                 let data = json!({ m.id.as_str(): { "state": "on", "name": m.name, "version": m.version } });
                 self.say(&Message::Snapshot { topic, revision: 1, data });
             }
+            Message::Subscribe { topic } if topic == names::LOOK => {
+                let data = json!({ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true });
+                self.say(&Message::Snapshot { topic, revision: 1, data });
+            }
             Message::Subscribe { topic } => self.say(&Message::Closed { topic, code: code::UNKNOWN_TOPIC.into(), message: "There is no such topic in this check.".into() }),
             Message::Unsubscribe { topic } => {
                 if topic == names::settings_topic(&self.module.manifest.id) {

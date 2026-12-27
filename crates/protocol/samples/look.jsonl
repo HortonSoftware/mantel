@@ -1,0 +1,14 @@
+{"about":"A module follows the look of the bar. Nobody has said it at first, later the accent changes, and then the bar has gone.","side":"server"}
+{"they":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Capture","version":"1.0.0","role":"module","module":"capture","token":"good"}}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Core","version":"0.1.0","role":"core"}}
+{"do":{"set":"core/look","data":{}}}
+{"they":{"kind":"subscribe","topic":"core/look"}}
+{"we":{"kind":"snapshot","topic":"core/look","revision":1,"data":{}}}
+{"do":{"set":"core/look","data":{"theme":"dark","accent":"#4cc2ff","reduced_motion":false,"transparency":true}}}
+{"we":{"kind":"change","topic":"core/look","revision":2,"data":{"theme":"dark","accent":"#4cc2ff","reduced_motion":false,"transparency":true}}}
+{"do":{"set":"core/look","data":{"theme":"dark","accent":"#ffb454","reduced_motion":false,"transparency":true}}}
+{"we":{"kind":"change","topic":"core/look","revision":3,"data":{"accent":"#ffb454"}}}
+{"do":{"set":"core/look","data":{}}}
+{"we":{"kind":"change","topic":"core/look","revision":4,"data":{"theme":null,"accent":null,"reduced_motion":null,"transparency":null}}}
+{"they_leave":true}
+{"ended":"left"}

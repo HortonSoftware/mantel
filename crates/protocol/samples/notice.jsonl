@@ -1,0 +1,17 @@
+{"about":"The bar gets a notice and dismisses it. The answer alone changes nothing: the notice goes when the module takes it away.","side":"client"}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Bar","version":"0.6.0","role":"bar"}}
+{"they":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Core","version":"0.1.0","role":"core"}}
+{"do":{"subscribe":"mail/items"}}
+{"we":{"kind":"subscribe","topic":"mail/items"}}
+{"they":{"kind":"snapshot","topic":"mail/items","revision":1,"data":{}}}
+{"changed":{"topic":"mail/items","revision":1,"data":{}}}
+{"they":{"kind":"change","topic":"mail/items","revision":2,"data":{"m7":{"item":"notice","source":"Mail","title":"Harbour plan","time":1790000000000,"show":"card","dismiss":{"command":"hide","input":{"id":"m7"}}}}}}
+{"changed":{"topic":"mail/items","revision":2,"data":{"m7":{"item":"notice","source":"Mail","title":"Harbour plan","time":1790000000000,"show":"card","dismiss":{"command":"hide","input":{"id":"m7"}}}}}}
+{"do":{"call":{"to":"mail","command":"hide","input":{"id":"m7"}}}}
+{"we":{"kind":"call","id":1,"to":"mail","command":"hide","input":{"id":"m7"}}}
+{"they":{"kind":"result","id":1,"status":"ok","value":null}}
+{"outcome":{"id":1,"status":"ok","value":null}}
+{"they":{"kind":"change","topic":"mail/items","revision":3,"data":{"m7":null}}}
+{"changed":{"topic":"mail/items","revision":3,"data":{}}}
+{"they_leave":true}
+{"ended":"left"}

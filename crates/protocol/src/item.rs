@@ -1,6 +1,7 @@
 //! What a module shows in the bar. It says what there is; the bar says how it looks. So there is no
 //! colour, size, font or position here, and one that is sent anyway is ignored like any unknown field.
 
+use crate::glyph;
 use crate::manifest::{Finding, Manifest};
 use crate::names::ITEMS;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,9 @@ pub const MAX_ITEMS_BYTES: usize = 256 * 1024;
 pub const MAX_PARTS: usize = 500;
 pub const MAX_POINTS: usize = 240;
 pub const MAX_TEXT: usize = 4000;
+/// Notices of one module. The bar keeps the newest.
+pub const MAX_NOTICES: usize = 100;
+pub const MAX_NOTICE_BUTTONS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "snake_case")]
@@ -29,6 +33,8 @@ pub enum Item {
     Tab(Tab),
     /// A line in the menu of the bar.
     MenuLine(MenuLine),
+    /// Something that has happened. It stays until the module takes it away.
+    Notice(Notice),
     /// From a newer version. The bar passes over it.
     #[serde(other)]
     Unknown,
@@ -96,6 +102,55 @@ pub struct MenuLine {
     pub action: Action,
 }
 
+/// Its id is that of the item, and stays the same for as long as it is about the same thing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Notice {
+    /// Who has something to say, for people: "Mail", or an app on the phone.
+    pub source: String,
+    pub title: String,
+    /// May have line breaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Mark>,
+    /// When it happened, in milliseconds since 1970, UTC.
+    pub time: u64,
+    /// Those of a module with the same one belong together, such as the messages of a conversation. Not shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub show: Show,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<NoticeButton>,
+    /// A click on it. Does not dismiss it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
+    /// What the bar calls when the person dismisses it. There always is one, or it could never be got rid of.
+    pub dismiss: Action,
+}
+
+/// Whether a notice comes out by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Show {
+    /// It has just happened. Comes out once for this id and time.
+    Card,
+    /// Only in the history. What is not said or not known counts as this, because too quiet is the smaller mistake.
+    #[default]
+    #[serde(other)]
+    History,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NoticeButton {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<Mark>,
+    #[serde(default)]
+    pub role: ButtonRole,
+    pub action: Action,
+}
+
 /// Search results are not in the topic: they are the answer to the command that the manifest marks with `search`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Results {
@@ -130,7 +185,7 @@ impl Action {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mark {
-    /// A name such as "camera". The bar knows a set of them and shows a plain dot for one it does not.
+    /// A name such as "camera", from [`glyph::GLYPHS`]. The bar shows a plain dot for one it does not know.
     Glyph(String),
     /// The full path of a file.
     Picture(String),
@@ -321,6 +376,9 @@ pub fn check(items: &Items, manifest: &Manifest) -> Vec<Finding> {
     if serde_json::to_vec(items).map_or(0, |v| v.len()) > MAX_ITEMS_BYTES {
         c.error("", format!("all items together are larger than {MAX_ITEMS_BYTES} bytes"));
     }
+    if items.values().filter(|i| matches!(i, Item::Notice(_))).count() > MAX_NOTICES {
+        c.error("", format!("more than {MAX_NOTICES} notices"));
+    }
     for (id, item) in items {
         if id.is_empty() {
             c.error(id, "an item has no id");
@@ -351,6 +409,7 @@ pub fn check(items: &Items, manifest: &Manifest) -> Vec<Finding> {
                 m.icon.iter().for_each(|i| c.mark(id, i));
                 c.action(id, &m.action, None);
             }
+            Item::Notice(n) => c.notice(id, n),
             Item::Unknown => c.found.push(Finding::warning(id, "not an item this version knows")),
         }
     }
@@ -392,6 +451,7 @@ impl Checker<'_> {
     fn mark(&mut self, at: &str, mark: &Mark) {
         match mark {
             Mark::Glyph(name) if name.is_empty() => self.error(at, "a glyph has no name"),
+            Mark::Glyph(name) if glyph::find(name).is_none() => self.found.push(Finding::warning(at, format!("this version knows no glyph \"{name}\" and shows a dot"))),
             Mark::Picture(path) if !std::path::Path::new(path).is_absolute() => self.error(at, "a picture needs the full path"),
             _ => {}
         }
@@ -400,6 +460,35 @@ impl Checker<'_> {
     fn leads(&mut self, at: &str, open: &Option<String>, action: &Option<Action>) {
         open.iter().for_each(|p| self.panel(at, p));
         action.iter().for_each(|a| self.action(at, a, None));
+    }
+
+    fn notice(&mut self, at: &str, n: &Notice) {
+        self.label(at, &n.title);
+        if n.source.trim().is_empty() {
+            self.error(at, "a notice says who it is from");
+        }
+        self.text(at, &n.source);
+        n.text.iter().for_each(|t| self.text(at, t));
+        n.icon.iter().for_each(|i| self.mark(at, i));
+        // As seconds, every date until the year 5138 is below this.
+        if n.time < 100_000_000_000 {
+            self.error(at, "the time is in milliseconds since 1970");
+        }
+        if n.buttons.len() > MAX_NOTICE_BUTTONS {
+            self.error(at, format!("a notice has at most {MAX_NOTICE_BUTTONS} buttons"));
+        }
+        for (i, b) in n.buttons.iter().enumerate() {
+            let at = format!("{at}.buttons[{i}]");
+            self.label(&at, &b.label);
+            b.icon.iter().for_each(|i| self.mark(&at, i));
+            self.action(&at, &b.action, None);
+        }
+        n.action.iter().for_each(|a| self.action(at, a, None));
+        self.action(&format!("{at}.dismiss"), &n.dismiss, None);
+        // Dismissing many at once cannot ask about each.
+        if self.manifest.command(&n.dismiss.command).is_some_and(|c| c.destructive) {
+            self.error(at, "dismissing only hides, so its command cannot be destructive");
+        }
     }
 
     fn panel(&mut self, at: &str, id: &str) {
@@ -570,6 +659,63 @@ mod tests {
             assert!(found.iter().any(|f| f.text.contains(part)), "{part}: {found:?}");
         }
         assert_eq!(found.len(), 7, "{found:?}");
+    }
+
+    fn notices() -> Value {
+        json!({
+            "m7": {
+                "item": "notice", "source": "Mail", "title": "Harbour plan", "text": "First line\nSecond line", "icon": { "glyph": "mail" }, "time": 1790000000000u64,
+                "group": "harbour", "show": "card", "buttons": [{ "label": "Stop", "icon": { "glyph": "stop" }, "role": "primary", "action": { "command": "stop" } }],
+                "action": { "command": "stop" }, "dismiss": { "command": "stop" }
+            },
+            "m8": { "item": "notice", "source": "Mail", "title": "Garden plan", "time": 1790000000000u64, "show": "history", "dismiss": { "command": "stop" } }
+        })
+    }
+
+    #[test]
+    fn notices_keep_their_shape_on_the_line() {
+        let items: Items = serde_json::from_value(notices()).unwrap();
+        assert_eq!(serde_json::to_value(&items).unwrap(), notices());
+        assert_eq!(check(&items, &manifest()), []);
+    }
+
+    #[test]
+    fn a_notice_stays_quiet_unless_it_says_card() {
+        for show in [json!("hologram"), json!("history"), Value::Null] {
+            let mut n = notices()["m8"].clone();
+            n["show"] = show;
+            // A field with null does not arrive: the line has no such field then.
+            n.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+            let Item::Notice(n) = serde_json::from_value(n).unwrap() else { panic!() };
+            assert_eq!(n.show, Show::History);
+        }
+        let mut stuck = notices()["m8"].clone();
+        stuck.as_object_mut().unwrap().remove("dismiss");
+        assert!(serde_json::from_value::<Item>(stuck).is_err(), "nobody could get rid of it");
+    }
+
+    #[test]
+    fn notices_are_checked_against_the_manifest() {
+        let mut m = manifest();
+        let mut bad = notices();
+        bad["m7"]["source"] = json!("");
+        bad["m7"]["title"] = json!(" ");
+        bad["m7"]["time"] = json!(1790000000u64);
+        bad["m7"]["icon"] = json!({ "glyph": "hologram" });
+        bad["m7"]["action"]["command"] = json!("fly");
+        bad["m7"]["buttons"] = json!(vec![notices()["m7"]["buttons"][0].clone(); 4]);
+        bad["m8"]["dismiss"]["command"] = json!("swim");
+        let found = check(&serde_json::from_value(bad).unwrap(), &m);
+        for part in ["who it is from", "screen readers", "milliseconds", "\"hologram\"", "\"fly\"", "at most 3", "\"swim\""] {
+            assert!(found.iter().any(|f| f.text.contains(part)), "{part}: {found:?}");
+        }
+        assert_eq!((found.len(), found.iter().filter(|f| f.error).count()), (7, 6), "{found:?}");
+
+        m.commands[0].destructive = true;
+        let found = check(&serde_json::from_value(notices()).unwrap(), &m);
+        assert!(found.len() == 2 && found.iter().all(|f| f.text.contains("destructive")), "{found:?}");
+        let many: Items = (0..=MAX_NOTICES).map(|i| (format!("n{i}"), serde_json::from_value(notices()["m8"].clone()).unwrap())).collect();
+        assert!(check(&many, &manifest()).iter().any(|f| f.text.contains("more than 100")));
     }
 
     #[test]

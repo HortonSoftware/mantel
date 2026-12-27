@@ -1,0 +1,28 @@
+[package]
+name = "mantel-capture"
+description = "Pictures of the screen: choose, draw on the spot, copy, save or pin"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_capture"
+
+[[bin]]
+name = "mantel-capture"
+path = "src/main.rs"
+
+[dependencies]
+mantel-protocol.workspace = true
+mantel-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Windows Graphics Capture, and the surfaces its frames come on.
+windows = { workspace = true, features = ["Graphics_Capture", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture"] }
+windows-core.workspace = true
+windows-numerics.workspace = true
+
+# Only the example that makes pictures and measures.
+[dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }

@@ -4,6 +4,7 @@
 use super::bar::{percent, Flow};
 use crate::state::*;
 use crate::ui::*;
+use mantel_protocol::glyph::find as glyph;
 use mantel_protocol::message::ItemRef;
 use smooth_compose::painter::Shared;
 use smooth_compose::{Align, TextStyle};
@@ -30,77 +31,6 @@ const WHOLE_PILL: f32 = 420.0;
 const PILL_SHARE: f32 = 0.4;
 /// Text that has to give way does not get narrower than this. Before that, something is left out.
 const LEAST: f32 = 48.0;
-
-/// Names only ever get added: modules rely on them. The kit knows the same ones.
-const GLYPHS: &[(&str, char)] = &[
-    ("back", g::BACK),
-    ("bell", g::BELL),
-    ("bluetooth", g::BLUETOOTH),
-    ("brush", g::BRUSH),
-    ("calendar", g::CALENDAR),
-    ("camera", g::CAMERA),
-    ("check", g::CHECK),
-    ("chevron-down", g::DOWN),
-    ("chevron-left", g::LEFT),
-    ("chevron-right", g::RIGHT),
-    ("chevron-up", g::UP),
-    ("clock", g::CLOCK),
-    ("close", g::CLOSE),
-    ("copy", g::COPY),
-    ("crop", '\u{E7A8}'),
-    ("download", '\u{E896}'),
-    ("edit", g::EDIT),
-    ("error", '\u{E783}'),
-    ("file", g::FILE),
-    ("folder", g::FOLDER),
-    ("globe", g::GLOBE),
-    ("home", g::HOME),
-    ("info", g::INFO),
-    ("keyboard", g::KEYBOARD),
-    ("link", g::LINK),
-    ("lock", g::LOCK),
-    ("mail", '\u{E715}'),
-    ("maximise", '\u{E922}'),
-    ("microphone", g::MIC),
-    ("minimise", '\u{E921}'),
-    ("minus", '\u{E738}'),
-    ("more", g::MORE),
-    ("mouse", '\u{E962}'),
-    ("mute", g::MUTE),
-    ("next", '\u{E893}'),
-    ("open", g::WINDOW),
-    ("pause", '\u{E769}'),
-    ("person", g::PERSON),
-    ("phone", '\u{E8EA}'),
-    ("picture", g::PICTURE),
-    ("pin", g::PIN),
-    ("play", '\u{E768}'),
-    ("plus", g::ADD),
-    ("previous", '\u{E892}'),
-    ("record", '\u{E7C8}'),
-    ("redo", '\u{E7A6}'),
-    ("refresh", g::REFRESH),
-    ("restore", '\u{E923}'),
-    ("save", '\u{E74E}'),
-    ("search", g::SEARCH),
-    ("send", '\u{E724}'),
-    ("settings", g::SETTINGS),
-    ("share", '\u{E72D}'),
-    ("sound", '\u{E767}'),
-    ("star", '\u{E734}'),
-    ("stop", g::STOP),
-    ("sun", g::SUN),
-    ("timer", g::TIMER),
-    ("trash", g::DELETE),
-    ("undo", '\u{E7A7}'),
-    ("upload", '\u{E898}'),
-    ("video", '\u{E714}'),
-    ("warning", '\u{E7BA}'),
-    ("wifi", g::WIFI[4]),
-];
-pub fn glyph(name: &str) -> Option<char> {
-    GLYPHS.iter().find(|x| x.0 == name).map(|x| x.1)
-}
 
 /// Milliseconds since 1970, as modules count.
 pub fn now() -> u64 {
@@ -749,12 +679,6 @@ mod tests {
         })
         .unwrap();
         out
-    }
-
-    #[test]
-    fn glyph_names_are_sorted_and_unique() {
-        assert!(GLYPHS.windows(2).all(|w| w[0].0 < w[1].0));
-        assert_eq!((glyph("camera"), glyph("from a newer version")), (Some(g::CAMERA), None));
     }
 
     #[test]

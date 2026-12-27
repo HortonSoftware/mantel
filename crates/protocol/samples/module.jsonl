@@ -1,6 +1,6 @@
 {"about":"A module registers with its token, is called, and is asked to end.","side":"server"}
 {"they":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Capture","version":"1.0.0","role":"module","module":"capture","token":"good"}}
-{"we":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Core","version":"0.1.0","role":"core"}}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Core","version":"0.1.0","role":"core"}}
 {"do":{"call":{"to":"capture","command":"shoot","input":{"delay":0},"confirmed":true,"from":"bar"}}}
 {"we":{"kind":"call","id":1,"to":"capture","command":"shoot","input":{"delay":0},"confirmed":true,"from":"bar"}}
 {"they":{"kind":"result","id":1,"status":"ok","value":{"path":"C:\\Pictures\\shot.png"}}}

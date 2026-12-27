@@ -441,6 +441,76 @@ impl<'a> Painter<'a> {
         let to = r(a.center(b.w as f32 * k, b.h as f32 * k));
         unsafe { self.dc.DrawBitmap(&img, Some(&to), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }
     }
+    /// Pixels as they are, one to one, with the top left one at a whole pixel of the target. Only for painters with a scale of 1.
+    /// They go over in bands, so that a picture as large as the screen is not in memory once more while it is painted.
+    pub fn pixels(&self, w: u32, h: u32, bgra: &[u8], at: (i32, i32)) {
+        const BAND: u32 = 256;
+        let row = w as usize * 4;
+        assert!(bgra.len() >= row * h as usize);
+        let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+        let props = D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+        for y in (0..h).step_by(BAND as usize) {
+            let n = BAND.min(h - y);
+            let to = rect(at.0 as f32, (at.1 + y as i32) as f32, w as f32, n as f32);
+            if !self.sees(to) {
+                continue;
+            }
+            unsafe {
+                let size = D2D_SIZE_U { width: w, height: n };
+                let Ok(band) = self.dc.CreateBitmap(size, Some(bgra[y as usize * row..].as_ptr() as _), w * 4, &props) else { return };
+                self.dc.DrawBitmap(&band, Some(&r(to)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                if h > BAND {
+                    let _ = self.dc.Flush(None, None);
+                }
+            }
+        }
+    }
+    /// A line through all points with round ends and corners. `soft` rounds the way between them, for what a hand has drawn.
+    pub fn line(&self, points: &[(f32, f32)], soft: bool, width: f32, col: Color) {
+        let Some(&first) = points.first() else { return };
+        // A line without length has no ends either.
+        if points.iter().all(|p| *p == first) {
+            return self.circle(first.0, first.1, width / 2.0, col);
+        }
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_HOLLOW);
+            for (i, p) in points.iter().enumerate().skip(1) {
+                match points.get(i + 1).filter(|_| soft) {
+                    // Through the middle between two points, bent by the points themselves.
+                    Some(n) => s.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1: v2(p.0, p.1), point2: v2((p.0 + n.0) / 2.0, (p.1 + n.1) / 2.0) }),
+                    None => s.AddLine(v2(p.0, p.1)),
+                }
+            }
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe { self.dc.DrawGeometry(&g, &b, width, &self.gfx.shared.round) }
+        }
+    }
+    /// A filled shape with straight sides and slightly rounded corners.
+    pub fn polygon(&self, points: &[(f32, f32)], round: f32, col: Color) {
+        let Some(&first) = points.first() else { return };
+        let g = self.path(|s| unsafe {
+            s.BeginFigure(v2(first.0, first.1), D2D1_FIGURE_BEGIN_FILLED);
+            points[1..].iter().for_each(|p| s.AddLine(v2(p.0, p.1)));
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        if let (Some(g), Some(b)) = (g, self.brush(col)) {
+            unsafe {
+                self.dc.FillGeometry(&g, &b, None);
+                if round > 0.0 {
+                    self.dc.DrawGeometry(&g, &b, round, &self.gfx.shared.round);
+                }
+            }
+        }
+    }
+    /// The outline of the ellipse that fills `a`, all of it inside.
+    pub fn ellipse(&self, a: Rect, width: f32, col: Color) {
+        if let Some(b) = self.brush(col) {
+            let e = D2D1_ELLIPSE { point: v2(a.cx(), a.cy()), radiusX: ((a.w - width) / 2.0).max(0.0), radiusY: ((a.h - width) / 2.0).max(0.0) };
+            unsafe { self.dc.DrawEllipse(&e, &b, width, None) }
+        }
+    }
     /// Draw inside `r` as if it were a painter of its own.
     pub fn inner(&mut self, r: Rect, draw: impl FnOnce(&mut Painter)) {
         let base = Matrix3x2 { M31: self.base.M31 + r.x * self.scale, M32: self.base.M32 + r.y * self.scale, ..self.base };

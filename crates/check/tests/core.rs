@@ -536,6 +536,26 @@ fn core_says_what_is_visible_and_who_listens() {
 }
 
 #[test]
+fn core_passes_on_how_the_bar_looks_until_it_leaves() {
+    let mut here = Here::new("look");
+    let bar = here.begin();
+    // The same reader, but not as a bar.
+    let seen = Arc::new(Seen::default());
+    let ends = connect(&here.pipe, LONG).unwrap().ends().unwrap();
+    let other = Bar { conn: Connection::open(ends, &Hello::new("Tool", "0.0.1", Role::Tool), seen.clone(), LONG).unwrap(), seen };
+    other.conn.subscribe(names::LOOK);
+    other.wait(names::LOOK, "empty", |v| *v == json!({}));
+
+    let look = json!({ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true });
+    assert!(matches!(other.ask(names::CORE, names::LOOK_SET, look.clone()), Outcome::Denied { .. }));
+    assert!(matches!(bar.ask(names::CORE, names::LOOK_SET, json!({ "theme": "dark" })), Outcome::Failed { code, .. } if code == code::BAD_INPUT));
+    bar.ok(names::CORE, names::LOOK_SET, look.clone());
+    other.wait(names::LOOK, "dark", |v| *v == look);
+    bar.conn.close();
+    other.wait(names::LOOK, "empty again", |v| *v == json!({}));
+}
+
+#[test]
 fn core_slows_a_flood_down() {
     let mut here = Here::new("flood");
     here.scratch.install("counter");

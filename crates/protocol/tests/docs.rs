@@ -2,7 +2,7 @@
 
 use mantel_protocol::item::{self, Items};
 use mantel_protocol::message::KINDS;
-use mantel_protocol::{Launch, Manifest, Message, Value};
+use mantel_protocol::{Launch, Look, Manifest, Message, Value};
 
 fn blocks(kind: &str) -> Vec<String> {
     let doc = include_str!("../../../docs/PROTOCOL.md").replace("\r\n", "\n");
@@ -32,5 +32,6 @@ fn docs_show_a_manifest_and_items_that_pass_the_checks() {
     let items: Items = serde_json::from_str(text).unwrap();
     assert_eq!(serde_json::to_value(&items).unwrap(), serde_json::from_str::<Value>(text).unwrap());
     assert_eq!(item::check(&items, &manifest), []);
+    assert!(Look::read(&serde_json::from_str(&blocks(" look")[0]).unwrap()).is_some());
     Launch::read(blocks(" launch")[0].as_bytes()).unwrap();
 }

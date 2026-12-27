@@ -53,7 +53,7 @@ fn program_answers_and_quits() {
     assert_eq!(s.ask(&["status"]), (3, String::new(), "Core does not run.\n".into()));
     s.begin();
     let (code, out, _) = s.ask(&["status"]);
-    assert_eq!((code, out.as_str()), (0, "Core 0.1.0, protocol 1.0\n"));
+    assert_eq!((code, out.as_str()), (0, "Core 0.1.0, protocol 1.1\n"));
     // Installed while Core runs, and not usable.
     let folder = s.home.join("modules").join("Copy of demo");
     std::fs::create_dir_all(&folder).unwrap();
