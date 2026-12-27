@@ -221,7 +221,7 @@ impl Setup {
 
 fn show(engine: Arc<Engine>, shared: &Arc<Shared>) -> windows::core::Result<()> {
     prepare_process();
-    system::prepare_thread()?;
+    let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
     let size = size(system::System::new()?.looks().text_scale);
     // The secret is not shown again, not even as dots.

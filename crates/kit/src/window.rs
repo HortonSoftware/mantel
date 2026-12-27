@@ -956,7 +956,7 @@ mod tests {
     fn screen_readers_follow_the_focus_and_scrolling_without_painting() {
         use crate::{Button, Row, Rows};
         use windows::Win32::UI::Accessibility::*;
-        crate::system::prepare_thread().unwrap();
+        let _drawing = crate::system::prepare_thread().unwrap();
         let gfx = Gfx::new().unwrap();
         let t = Tokens::new(true, smooth_shapes::color::rgb(0x8b7cff));
         // No window: the stage shows nothing, and what screen readers would get is asked for directly.

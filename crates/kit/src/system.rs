@@ -3,34 +3,76 @@ use crate::tokens::{Contrast, Tokens};
 use mantel_protocol::look::{Accent, Look, Theme};
 use smooth_motion::Motion;
 use smooth_shapes::color::{rgb, vivid, Color};
-use std::cell::RefCell;
+use std::cell::Cell;
+use std::sync::Once;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::TypedEventHandler;
 use windows::System::DispatcherQueueController;
 use windows::Win32::Graphics::Gdi::{GetSysColor, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, SYS_COLOR_INDEX};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoIncrementMTAUsage, CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
-use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, SystemParametersInfoW, TranslateMessage, MSG, PM_REMOVE, QS_ALLINPUT, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 use windows::UI::ViewManagement::{UIColorType, UISettings};
 
 thread_local! {
-    static QUEUE: RefCell<Option<DispatcherQueueController>> = const { RefCell::new(None) };
+    static READY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Call before `Gfx::new`. The compositor wants a dispatcher queue, and that has to live as long as its thread.
-pub fn prepare_thread() -> Result<()> {
-    QUEUE.with_borrow_mut(|q| {
-        if q.is_none() {
-            unsafe {
-                // It may have been done already, one way or the other; both will do.
-                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-                let o = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE };
-                *q = Some(CreateDispatcherQueueController(o)?);
+/// The thread may draw for as long as this is there. Keep it until everything that was drawn with is gone: make it first, or let it be
+/// the last field.
+#[must_use = "the thread is taken down again when this is dropped"]
+pub struct Drawing {
+    /// Nothing for the second one of a thread; the first one does it all.
+    queue: Option<DispatcherQueueController>,
+}
+
+/// Call before `Gfx::new`. The compositor wants a dispatcher queue, and that has to live as long as whatever it draws.
+pub fn prepare_thread() -> Result<Drawing> {
+    if READY.get() {
+        return Ok(Drawing { queue: None });
+    }
+    // Without a thread that uses COM, Windows unloads what draws, and the `windows` crate goes on using what it remembers of it. Then the
+    // second window of a program ends it. So COM stays for as long as the program runs.
+    static STAYS: Once = Once::new();
+    STAYS.call_once(|| {
+        // SAFETY: never taken back, on purpose.
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
+    unsafe {
+        // It may have been done already, one way or the other; both will do.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let o = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE };
+        let queue = Some(CreateDispatcherQueueController(o)?);
+        READY.set(true);
+        Ok(Drawing { queue })
+    }
+}
+impl Drop for Drawing {
+    /// If the thread just ended, Windows would still find work in the queue while the thread is being taken apart, and end the whole
+    /// program. So the queue is closed while the thread can still do that work.
+    fn drop(&mut self) {
+        let Some(queue) = self.queue.take() else { return };
+        if let Ok(done) = queue.ShutdownQueueAsync() {
+            let started = Instant::now();
+            let mut m = MSG::default();
+            // Zero: still at it.
+            while done.Status().is_ok_and(|s| s.0 == 0) && started.elapsed() < Duration::from_secs(3) {
+                // SAFETY: the messages of this thread, on this thread.
+                unsafe {
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        let _ = TranslateMessage(&m);
+                        DispatchMessageW(&m);
+                    }
+                    MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT);
+                }
             }
         }
-        Ok(())
-    })
+        READY.set(false);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

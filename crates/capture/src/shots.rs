@@ -129,7 +129,7 @@ mod tests {
     }
     #[test]
     fn nothing_of_the_hidden_pixels_is_in_the_saved_file() {
-        mantel_kit::system::prepare_thread().unwrap();
+        let _drawing = mantel_kit::system::prepare_thread().unwrap();
         let gfx = Gfx::new().unwrap();
         // White, with a secret of black and red stripes in the middle.
         let (all, secret) = (area(0, 0, 160, 90), area(40, 30, 64, 24));
@@ -163,7 +163,7 @@ mod tests {
     }
     #[test]
     fn what_was_drawn_outside_the_area_is_not_in_the_picture() {
-        mantel_kit::system::prepare_thread().unwrap();
+        let _drawing = mantel_kit::system::prepare_thread().unwrap();
         let gfx = Gfx::new().unwrap();
         let s = two();
         let marks = [Rc::new(Mark { kind: Kind::Line((0.0, 100.0), (199.0, 100.0)), color: COLORS[0], level: 0, scale: 1.0 })];

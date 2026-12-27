@@ -42,7 +42,7 @@ impl Hands for Idle {
 
 fn main() -> Result<()> {
     let arg = std::env::args().nth(1);
-    system::prepare_thread()?;
+    let _drawing = system::prepare_thread()?;
     let scratch = std::env::temp_dir().join(format!("mantel-library-pics-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).expect("the folder can be made");
     let gfx = Gfx::new()?;

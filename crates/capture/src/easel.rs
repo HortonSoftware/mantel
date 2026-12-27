@@ -106,7 +106,7 @@ mod tests {
     }
     #[test]
     fn drawing_on_a_picture_gives_all_of_its_pixels_and_no_more() {
-        mantel_kit::system::prepare_thread().unwrap();
+        let _drawing = mantel_kit::system::prepare_thread().unwrap();
         let gfx = Gfx::new().unwrap();
         let p = Picture { w: 3000, h: 40, bgra: (0..3000 * 40u32).flat_map(|i| [i as u8, (i >> 8) as u8, 9, 255]).collect() };
         let screen = Screen { area: area(0, 0, 1280, 800), scale: 1.0 };

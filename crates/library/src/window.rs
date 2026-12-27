@@ -748,7 +748,7 @@ pub fn open(shared: &Arc<Shared>, hands: Arc<dyn Hands>, file: Option<u64>, then
 }
 fn show(shared: &Arc<Shared>, hands: Arc<dyn Hands>) -> windows::core::Result<()> {
     prepare_process();
-    system::prepare_thread()?;
+    let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
     let look = *lock(&shared.look);
     let options = Options { title: "Library".into(), size: SIZE, least: LEAST, look, ..Options::default() };
@@ -813,10 +813,11 @@ mod tests {
         page: Page,
         rec: Record<Do>,
         told: Arc<Told>,
+        _drawing: system::Drawing,
     }
     impl Desk {
         fn new(files: Files) -> Desk {
-            system::prepare_thread().unwrap();
+            let drawing = system::prepare_thread().unwrap();
             let (shared, told) = (Arc::new(Shared::default()), Arc::new(Told::default()));
             {
                 let mut m = lock(&shared.model);
@@ -828,7 +829,7 @@ mod tests {
             // There are no such files, and that is not what this is about.
             page.loader = Loader::new(LIMIT, Arc::new(|_| crate::loader::Got::Unreadable), Arc::new(|| ()));
             page.clock = || 5_000_000;
-            let mut d = Desk { gfx: Gfx::new().unwrap(), st: State::default(), page, rec: Record::default(), told };
+            let mut d = Desk { gfx: Gfx::new().unwrap(), st: State::default(), page, rec: Record::default(), told, _drawing: drawing };
             d.pass();
             d
         }
