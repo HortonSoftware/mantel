@@ -20,7 +20,7 @@ impl Scratch {
     }
     fn command(&self) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_mantel-core"));
-        c.env("MANTEL_HOME", &self.home).env("MANTEL_PIPE", self.pipe.as_str()).stdin(Stdio::null());
+        c.env("MANTEL_TEST", "1").env("MANTEL_HOME", &self.home).env("MANTEL_PIPE", self.pipe.as_str()).stdin(Stdio::null());
         c
     }
     fn begin(&mut self) {
