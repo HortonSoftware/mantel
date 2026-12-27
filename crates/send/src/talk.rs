@@ -282,8 +282,9 @@ impl Talk {
         match str("type") {
             "welcome" => {
                 let w = &m["welcome"];
-                if let Some(e) = w["error"].as_str() {
-                    return Err(Why::Server(clean(e).unwrap_or_default()));
+                // Some servers always have the word, with nothing in it.
+                if let Some(e) = w["error"].as_str().and_then(clean) {
+                    return Err(Why::Server(e));
                 }
                 if let Some(how) = w["permission-required"].as_object() {
                     if !how.contains_key("none") {
@@ -331,7 +332,7 @@ impl Talk {
                 self.message(phase, &unhex(str("body")).unwrap_or_default())?;
             }
             "error" if str("error") == "crowded" => return Err(Why::Used),
-            "error" => return Err(Why::Server(clean(str("error")).unwrap_or_default())),
+            "error" => return Err(Why::Server(clean(str("error")).unwrap_or_else(|| "something went wrong".into()))),
             _ => {}
         }
         Ok(None)

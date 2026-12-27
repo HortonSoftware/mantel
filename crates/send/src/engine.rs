@@ -549,6 +549,55 @@ mod tests {
         }
     }
     #[test]
+    fn either_side_can_stop_while_they_look_for_each_other() {
+        for sender in [true, false] {
+            let w = World::new();
+            w.relay.deaf.store(true, SeqCst);
+            let a = w.send(&[w.file("a.txt", b"one")]);
+            let b = w.receive(&a.code());
+            b.offer().1.say(true);
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!a.end.is_finished() && !b.end.is_finished());
+            let (mine, theirs) = if sender {
+                a.stop.stop();
+                (a.ends(), b.ends().map(drop))
+            } else {
+                b.stop.stop();
+                (b.ends().map(drop), a.ends())
+            };
+            assert_eq!((mine, theirs), (Err(Why::Stopped), Err(Why::Theirs(None))), "sender {sender}");
+            w.clean();
+        }
+    }
+    /// All is over there, but the receipt does not come.
+    #[test]
+    fn a_sender_that_waits_for_the_receipt_can_stop_or_is_left() {
+        for stops in [true, false] {
+            let w = World::new();
+            let a = w.send(&[w.file("a.txt", b"one")]);
+            let stop = Stop::default();
+            let mut t = Talk::new(&w.mailbox.url, Some(&a.code()), &stop);
+            let ways = loop {
+                match t.next(None).unwrap() {
+                    Event::Met => t.say(&hints(&w.servers.relay)),
+                    Event::Said(v) if v["transit"].is_object() => break v["transit"].clone(),
+                    _ => {}
+                }
+            };
+            t.say(&json!({ "answer": { "file_ack": "ok" } }));
+            let mut l = join(&w.servers.relay, &ways, &t.transit().unwrap(), Role::Receiver, &stop).unwrap();
+            assert_eq!(l.read().unwrap(), b"one");
+            a.until(|s| matches!(s, Step::Last).then_some(()));
+            if stops {
+                a.stop.stop();
+                assert_eq!(a.ends(), Err(Why::Stopped));
+            } else {
+                drop(l);
+                assert_eq!(a.ends(), Err(Why::Lost));
+            }
+        }
+    }
+    #[test]
     fn a_line_that_breaks_is_told_and_leaves_nothing() {
         let w = World::new();
         w.relay.cut_after.store(500_000, SeqCst);
@@ -592,12 +641,12 @@ mod tests {
         let w = World::new();
         let file = w.file("a.txt", b"one");
         w.mailbox.shut.store(true, SeqCst);
-        assert_eq!(w.send(&[file.clone()]).ends(), Err(Why::NoServer));
+        assert_eq!(w.send(std::slice::from_ref(&file)).ends(), Err(Why::NoServer));
         w.mailbox.shut.store(false, SeqCst);
         *lock(&w.mailbox.welcome) = json!({ "error": "closed for\nrepairs" });
-        assert_eq!(w.send(&[file.clone()]).ends(), Err(Why::Server("closed for repairs".into())));
+        assert_eq!(w.send(std::slice::from_ref(&file)).ends(), Err(Why::Server("closed for repairs".into())));
         *lock(&w.mailbox.welcome) = json!({ "permission-required": { "hashcash": { "bits": 20 } } });
-        assert!(matches!(w.send(&[file.clone()]).ends(), Err(Why::Server(_))));
+        assert!(matches!(w.send(std::slice::from_ref(&file)).ends(), Err(Why::Server(_))));
         *lock(&w.mailbox.welcome) = json!({});
         // The relay is gone, and there is no other way.
         let mut w = w;

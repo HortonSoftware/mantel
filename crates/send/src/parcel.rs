@@ -122,7 +122,7 @@ fn time(m: &Metadata) -> (u16, u16) {
         // The first day there is.
         return (0x21, 0);
     }
-    ((s.wYear - 1980) << 9 | s.wMonth << 5 | s.wDay, s.wHour << 11 | s.wMinute << 5 | s.wSecond / 2)
+    ((s.wYear - 1980) << 9 | s.wMonth << 5 | s.wDay, s.wHour << 11 | s.wMinute << 5 | (s.wSecond / 2))
 }
 
 #[cfg(test)]

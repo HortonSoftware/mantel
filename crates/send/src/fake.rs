@@ -93,7 +93,7 @@ impl Mailbox {
     pub fn new() -> Arc<Mailbox> {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/v1", l.local_addr().unwrap());
-        let m = Arc::new(Mailbox { url, welcome: Mutex::new(json!({ "motd": "hello" })), ..Mailbox::default() });
+        let m = Arc::new(Mailbox { url, welcome: Mutex::new(json!({ "motd": "hello", "error": "" })), ..Mailbox::default() });
         let all = m.clone();
         std::thread::spawn(move || {
             for s in l.incoming().flatten() {
@@ -226,6 +226,8 @@ pub struct Relay {
     pub cut_after: AtomicU64,
     /// Changes one byte there. 0: never.
     pub spoil_at: AtomicU64,
+    /// Lets everybody in and joins nobody.
+    pub deaf: AtomicBool,
     pub joined: AtomicU64,
     pub seen: Mutex<Vec<u8>>,
 }
@@ -250,13 +252,18 @@ impl Relay {
             }
             line.push(b[0]);
         }
+        if self.deaf.load(SeqCst) {
+            return drop(s.read(&mut b));
+        }
         let line = String::from_utf8(line).unwrap();
         let words: Vec<&str> = line.trim_end().split(' ').collect();
         assert!(words[..2] == ["please", "relay"] && words[2].len() == 64 && words[3..5] == ["for", "side"] && words[5].len() == 16, "{line}");
-        let Some(mut other) = lock(&self.waiting).remove(words[2]) else {
-            lock(&self.waiting).insert(words[2].into(), s);
+        let mut waiting = lock(&self.waiting);
+        let Some(mut other) = waiting.remove(words[2]) else {
+            waiting.insert(words[2].into(), s);
             return;
         };
+        drop(waiting);
         self.joined.fetch_add(1, SeqCst);
         let _ = (s.write_all(b"ok\n"), other.write_all(b"ok\n"));
         let (a, b, me) = (s.try_clone().unwrap(), other.try_clone().unwrap(), self.clone());
