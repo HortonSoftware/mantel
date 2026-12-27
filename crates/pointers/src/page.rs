@@ -68,6 +68,14 @@ impl Page {
             let name = "Use instead of your Windows pointer style";
             ui.text(rect(line.x + 4.0, line.y, line.w - 4.0 - ui.switch_size().0, line.h), name, Type::Body, Ink::Text);
             ui.switch("instead", line, name, face.settings.instead, false, Do::Instead);
+            // Otherwise the way there is next to the note.
+            if face.state != State::Away(Why::Own) || face.trouble.is_some() {
+                let mut line = a.cut_top(t.height(Height::Control));
+                let b = Button::new("Settings");
+                let end = line.cut_right(ui.button_width(&b));
+                ui.text(rect(line.x + 4.0, line.y, line.w - 4.0, line.h), "Windows pointer style", Type::Body, Ink::Text);
+                ui.button("windows", end, b, Do::Windows);
+            }
         }
         a.cut_top(gap);
 
@@ -157,6 +165,30 @@ impl App for Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mantel_kit::compose::Gfx;
+    use mantel_kit::shapes::color::rgb;
+    use mantel_kit::{offscreen, system, Tokens};
+
+    #[test]
+    fn the_way_to_the_style_of_windows_is_there_while_one_is_set() {
+        let _drawing = system::prepare_thread().unwrap();
+        let gfx = Gfx::new().unwrap();
+        let t = Tokens::new(true, rgb(0x8b7cff));
+        let ways = |on, instead, own, trouble: Option<&str>| {
+            let (s, f) = (Settings { on, instead, ..Settings::default() }, Facts { own, ..Facts::default() });
+            let face = Face { settings: s, state: decide(&s, &f), offered: offered(&s, &f), look: look(&s, &f), trouble: trouble.map(String::from) };
+            let mut p = Page::new(Rc::new(RefCell::new(face)), Box::new(|_, _| {}), Box::new(|| {}));
+            let area = rect(0.0, 0.0, SIZE.0, SIZE.1);
+            let rec = offscreen::record(&gfx, &t, &mut Ui_::default(), 0, &mut |ui| p.draw(ui, area)).unwrap();
+            rec.spots.iter().filter(|s| s.id == "windows".into()).count()
+        };
+        assert_eq!(ways(true, false, true, None), 1, "next to the note");
+        assert_eq!(ways(true, true, true, None), 1, "ours are used instead");
+        assert_eq!(ways(true, true, true, Some("It did not work.")), 1);
+        assert_eq!(ways(true, false, true, Some("It did not work.")), 1);
+        assert_eq!(ways(true, true, false, None), 0, "there is none");
+        assert_eq!(ways(false, false, true, None), 0);
+    }
 
     #[test]
     fn what_is_chosen_is_what_the_manifest_calls_it() {

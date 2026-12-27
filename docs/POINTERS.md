@@ -27,7 +27,7 @@ The window says which, and those of the person are there meanwhile. A pointer sc
 
 ### Instead of the style of Windows
 
-*Use instead of your Windows pointer style* (`instead`) is off at first. The window has the switch above the note about the unused pointers, only while such a style is set and ours are switched on, and it is taken back there. The settings of the module always have it. A contrast theme and a remote session win all the same, and the size of Windows is followed as before.
+*Use instead of your Windows pointer style* (`instead`) is off at first. The window has the switch above the note about the unused pointers, only while such a style is set and ours are switched on, and it is taken back there. The way to that page of Windows is there as long as the switch is. The settings of the module always have it. A contrast theme and a remote session win all the same, and the size of Windows is followed as before.
 
 Nothing about the style is changed in Windows. If another colour is chosen there while ours are on, Windows shows it for a moment, ours are set again, and the new one is what comes back later.
 

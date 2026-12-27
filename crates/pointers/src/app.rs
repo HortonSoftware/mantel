@@ -80,6 +80,7 @@ pub struct App {
     alone: bool,
     bar: Option<Look>,
     settings: Settings,
+    /// Windows may put its own pointers back until [`DUE`], so nothing before that uses this up.
     again: bool,
     keep: Option<Keep>,
     face: Rc<RefCell<Face>>,
@@ -102,7 +103,7 @@ impl App {
         let mut app =
             App { door, asks, window, desk, keeper, watch: None, alone, bar: None, settings, again: false, keep: None, face: Rc::new(RefCell::new(face)), page: None, gfx: None, _drawing: drawing };
         // If the last one was ended by force and its helper as well, this puts the pointers back.
-        app.settle();
+        app.settle(false);
         Ok(app)
     }
     pub fn door(&self) -> Door {
@@ -137,7 +138,7 @@ impl App {
             }
         }
         self.settings.on = false;
-        self.settle();
+        self.settle(false);
         self.page = None;
         // SAFETY: ours, and nobody uses it any more.
         let _ = unsafe { DestroyWindow(self.window) };
@@ -155,10 +156,7 @@ impl App {
             self.hear(Heard::Again);
         } else if i < all.len() {
             match self.keeper.helper_lost(&*self.desk) {
-                Ok(()) => {
-                    self.again = true;
-                    self.settle();
-                }
+                Ok(()) => self.settle(true),
                 Err(why) => {
                     // Or the next move of the mouse would try it again, and the one after that.
                     self.watch.iter_mut().for_each(|w| w.follow(false));
@@ -172,12 +170,13 @@ impl App {
         match h {
             Heard::Time(DUE) => {
                 watch::done(self.window, DUE);
-                self.settle();
+                let again = std::mem::take(&mut self.again);
+                self.settle(again);
             }
             Heard::Time(id) => {
                 watch::done(self.window, id);
                 // Hears the next move, if there is one.
-                self.settle();
+                self.settle(false);
             }
             _ if !self.settings.on && self.page.is_none() => {}
             Heard::Moved => {
@@ -191,8 +190,8 @@ impl App {
             }
         }
     }
-    /// Shows what is to be shown now.
-    fn settle(&mut self) {
+    /// Shows what is to be shown now. `again`: also if nothing is different.
+    fn settle(&mut self, again: bool) {
         let on = self.settings.on;
         if on != self.watch.is_some() && !self.alone {
             self.watch = on.then(|| Watch::new(self.window));
@@ -200,7 +199,7 @@ impl App {
         // Nobody needs to know anything about Windows for pointers that are off and not looked at.
         let facts = if on || self.page.is_some() { self.desk.facts(self.bar.as_ref()) } else { Default::default() };
         let state = decide(&self.settings, &facts);
-        let done = self.keeper.settle(&*self.desk, state, std::mem::take(&mut self.again));
+        let done = self.keeper.settle(&*self.desk, state, again);
         let shown = matches!(state, State::On(_)) && done.is_ok();
         self.watch.iter_mut().for_each(|w| w.follow(shown && facts.mixed));
         let face = Face { settings: self.settings, state, offered: offered(&self.settings, &facts), look: look(&self.settings, &facts), trouble: done.err() };
@@ -219,12 +218,12 @@ impl App {
             }
             Ask::Set(s) => {
                 self.settings = s;
-                self.settle();
+                self.settle(false);
             }
             Ask::Look(l) => {
                 self.bar = l;
                 self.page.iter().for_each(|p| p.handle().look(l));
-                self.settle();
+                self.settle(false);
             }
             Ask::Keep(k) => self.keep = Some(k),
             Ask::Trouble(t) => {
@@ -250,7 +249,7 @@ impl App {
         let window = Window::new(&gfx, Options { title: "Mouse pointers".into(), size, least: SIZE, resizable: false, look: self.bar, ..Options::default() }, page)?;
         window.show();
         self.page = Some(window);
-        self.settle();
+        self.settle(false);
         Ok(())
     }
 }
@@ -325,6 +324,29 @@ mod tests {
         app.door().ask(Ask::Quit);
         app.run().unwrap();
         assert_eq!(took(), ["back"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn nothing_in_between_uses_up_that_they_are_to_be_set_again() {
+        let dir = std::env::temp_dir().join(format!("mantel-pointers-again-{}", std::process::id()));
+        let did: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let mut app = App::new(|| Ok(Box::new(Counted(did.clone(), true))), Keeper::new(&dir).unwrap(), true).unwrap();
+        let took = || std::mem::take(&mut *did.lock().unwrap());
+        let on = Settings { on: true, instead: true, ..Settings::default() };
+        app.handle(Ask::Set(on));
+        took();
+        // Another colour is chosen in Windows, which has not put its pointers there yet.
+        app.hear(Heard::Again);
+        app.hear(Heard::Time(STEP));
+        app.handle(Ask::Set(on));
+        app.handle(Ask::Look(None));
+        assert!(took().is_empty(), "nothing is different");
+        app.hear(Heard::Time(DUE));
+        assert_eq!(took(), ["set"; ALL.len()]);
+        app.hear(Heard::Time(DUE));
+        assert!(took().is_empty(), "once");
+        app.door().ask(Ask::Quit);
+        app.run().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 }
