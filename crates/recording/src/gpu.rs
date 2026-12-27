@@ -122,9 +122,19 @@ impl Gpu {
         media()?;
         unsafe {
             let (mut device, mut context) = (None, None);
-            D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))
-                // Not every device can decode, and nothing here needs it to.
-                .or_else(|_| D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)))?;
+            D3D11CreateDevice(
+                None,
+                kind,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            // Not every device can decode, and nothing here needs it to.
+            .or_else(|_| D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context)))?;
             let (device, context) = (device.ok_or_else(Error::empty)?, context.ok_or_else(Error::empty)?);
             // The encoder works on it from its own threads.
             let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);

@@ -70,7 +70,9 @@ pub type Names = Box<dyn FnMut() -> PathBuf + Send>;
 #[derive(Debug)]
 pub enum News {
     /// It records. Whether the graphics card encodes it.
-    Rolling { card: bool },
+    Rolling {
+        card: bool,
+    },
     /// A file is there, or there is none.
     Made(Made),
     /// A replay was saved.
@@ -647,7 +649,7 @@ pub(crate) mod tests {
     }
     fn frames(p: &std::path::Path) -> Vec<(i64, u32)> {
         let mut r = Reader::video(p, Form::Colours).unwrap();
-        std::iter::from_fn(|| r.next().unwrap()).map(|f| (f.time, number(&f))).collect()
+        std::iter::from_fn(|| r.frame().unwrap()).map(|f| (f.time, number(&f))).collect()
     }
 
     #[test]

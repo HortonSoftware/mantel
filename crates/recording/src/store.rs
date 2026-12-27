@@ -3,9 +3,9 @@
 use crate::mp4::{repair, Movie};
 use crate::read::{Form, Reader};
 use crate::tape::PART;
+use mantel_capture::png;
 use mantel_capture::shots::Picture;
 use mantel_capture::store::{name as capture_name, write};
-use mantel_capture::png;
 use mantel_protocol::{json, Value};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -96,7 +96,7 @@ pub fn small(path: &Path, seconds: f64) -> Option<Picture> {
     if seconds > 0.0 {
         r.seek((seconds * 1e7) as i64).ok()?;
     }
-    let f = r.next().ok()??;
+    let f = r.frame().ok()??;
     Some(shrink(&f.px, f.w, f.h, WIDE))
 }
 /// The mean of all points that come together in one.
@@ -280,10 +280,8 @@ pub(crate) mod tests {
             line.put(&gpu, Input::Draws(&whole(&bar(&gpu, 640, 360, i as u32 % 36))), i * SECOND / 10, i % 10 == 0).unwrap();
         }
         let (packets, config) = line.end().unwrap();
-        let tracks = vec![
-            Track { kind: Kind::Video { w: 640, h: 360 }, name: "Screen".into(), config, main: true },
-            Track { kind: Kind::Sound, name: "System".into(), config: CONFIG.to_vec(), main: true },
-        ];
+        let tracks =
+            vec![Track { kind: Kind::Video { w: 640, h: 360 }, name: "Screen".into(), config, main: true }, Track { kind: Kind::Sound, name: "System".into(), config: CONFIG.to_vec(), main: true }];
         let mut w = Writer::new(create(path).unwrap(), tracks).unwrap();
         for p in packets.chunks(10) {
             let mut v = Part::new(0);

@@ -87,7 +87,7 @@ fn encode(gpu: &Gpu, path: &Path, video: &[Sample], range: std::ops::Range<usize
     let mut i = (0..=range.start).rev().find(|i| video[*i].key).unwrap_or(0);
     r.seek(when(i))?;
     let mut key = None;
-    while let Some(f) = r.next()? {
+    while let Some(f) = r.frame()? {
         // Going to a place can end at an earlier key.
         if f.time < when(i) - 100 {
             continue;
@@ -196,8 +196,8 @@ fn write(old: &mut File, m: &Movie, v: usize, tracks: Vec<Track>, plan: Plan, cu
 mod tests {
     use super::*;
     use crate::aac::{Aac, CONFIG};
-    use crate::read::tests::{number, onset, Folder};
     use crate::read::sound;
+    use crate::read::tests::{number, onset, Folder};
     use crate::video::tests::{bar, whole};
 
     /// Four seconds of 30 pictures each with a key every second, and a click in the sound every half second.
@@ -213,10 +213,8 @@ mod tests {
         let pcm: Vec<f32> = (0..48_000 * 4 * 2 + 8192).map(|i| if i / 2 % 24_000 < 900 && i / 2 > 900 { 0.8 } else { 0.0 }).collect();
         let sound: Vec<_> = aac.put(&pcm).unwrap().into_iter().take(188).collect();
         let path = dir.0.join("long.mp4");
-        let tracks = vec![
-            Track { kind: Kind::Video { w: 320, h: 180 }, name: "Screen".into(), config, main: true },
-            Track { kind: Kind::Sound, name: "System".into(), config: CONFIG.to_vec(), main: true },
-        ];
+        let tracks =
+            vec![Track { kind: Kind::Video { w: 320, h: 180 }, name: "Screen".into(), config, main: true }, Track { kind: Kind::Sound, name: "System".into(), config: CONFIG.to_vec(), main: true }];
         let mut w = Writer::new(create(&path).unwrap(), tracks).unwrap();
         let (mut v, mut s) = (Part::new(0), Part::new(1));
         packets.iter().for_each(|p| v.add(&p.data, 3000, p.key));
@@ -227,7 +225,7 @@ mod tests {
     }
     fn frames(p: &Path) -> Vec<(i64, u32)> {
         let mut r = Reader::video(p, Form::Colours).unwrap();
-        std::iter::from_fn(|| r.next().unwrap()).map(|f| (f.time, number(&f))).collect()
+        std::iter::from_fn(|| r.frame().unwrap()).map(|f| (f.time, number(&f))).collect()
     }
     /// The part has exactly the pictures of the old one, from the edge on, and the clicks at the same distance.
     fn check(old: &Path, new: &Path, d: Done) {

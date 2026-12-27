@@ -60,10 +60,7 @@ impl Settings {
             pick: v["source"].as_str().and_then(Pick::read).unwrap_or(d.pick),
             hear: Hear { system: yes("sound", d.hear.system), microphone: yes("microphone", d.hear.microphone) },
             replay: yes("replay", d.replay),
-            limits: Limits {
-                seconds: one("replay_seconds").unwrap_or(d.limits.seconds).clamp(10, 1200),
-                bytes: one("replay_memory").map_or(d.limits.bytes, |m| (m.clamp(32, 4096) as usize) << 20),
-            },
+            limits: Limits { seconds: one("replay_seconds").unwrap_or(d.limits.seconds).clamp(10, 1200), bytes: one("replay_memory").map_or(d.limits.bytes, |m| (m.clamp(32, 4096) as usize) << 20) },
         }
     }
 }
@@ -171,21 +168,7 @@ impl Live {
     pub fn new(world: Box<dyn World>, store: Arc<Mutex<Store>>, show: Box<dyn Fn(&Face) + Send>) -> (Live, Sender<Ask>) {
         let (to, asks) = channel();
         let folder = lock(&store).folder().to_path_buf();
-        let l = Live {
-            world,
-            store,
-            folder,
-            show,
-            to: to.clone(),
-            asks,
-            face: Face::default(),
-            runs: vec![],
-            threads: vec![],
-            next: 0,
-            storing: 0,
-            quitting: false,
-            said: None,
-        };
+        let l = Live { world, store, folder, show, to: to.clone(), asks, face: Face::default(), runs: vec![], threads: vec![], next: 0, storing: 0, quitting: false, said: None };
         (l, to)
     }
 
@@ -482,7 +465,11 @@ mod tests {
             None
         }
         fn kind(&self) -> D3D_DRIVER_TYPE {
-            if self.card { D3D_DRIVER_TYPE_HARDWARE } else { D3D_DRIVER_TYPE_WARP }
+            if self.card {
+                D3D_DRIVER_TYPE_HARDWARE
+            } else {
+                D3D_DRIVER_TYPE_WARP
+            }
         }
     }
     struct Set {

@@ -75,16 +75,7 @@ fn silence() -> &'static [u8] {
 impl<D: Disk> Tape<D> {
     pub fn new(disk: D, tracks: Vec<Track>, from: i64) -> io::Result<Tape<D>> {
         let n = tracks.len();
-        Ok(Tape {
-            w: Writer::new(disk, tracks)?,
-            spans: vec![],
-            waits: Some(from),
-            held: None,
-            parts: (0..n).map(Part::new).collect(),
-            early: VecDeque::new(),
-            spoken: 0.0,
-            count: vec![0; n - 1],
-        })
+        Ok(Tape { w: Writer::new(disk, tracks)?, spans: vec![], waits: Some(from), held: None, parts: (0..n).map(Part::new).collect(), early: VecDeque::new(), spoken: 0.0, count: vec![0; n - 1] })
     }
     fn end(&self) -> i64 {
         self.spans.last().map_or(0, |s| s.at + s.to - s.from)

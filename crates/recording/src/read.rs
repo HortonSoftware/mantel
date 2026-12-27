@@ -76,7 +76,7 @@ impl Reader {
     pub fn seek(&mut self, time: i64) -> Result<()> {
         unsafe { self.r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(time.max(0))) }
     }
-    pub fn next(&mut self) -> Result<Option<Frame>> {
+    pub fn frame(&mut self) -> Result<Option<Frame>> {
         unsafe {
             loop {
                 let (mut flags, mut time, mut sample) = (0, 0, None);
@@ -126,7 +126,7 @@ impl Reader {
     pub fn at(&mut self, time: i64) -> Result<Option<Frame>> {
         self.seek(time)?;
         let mut last = None;
-        while let Some(f) = self.next()? {
+        while let Some(f) = self.frame()? {
             if f.time > time + SECOND / 1000 {
                 return Ok(last.or(Some(f)));
             }
@@ -220,10 +220,8 @@ pub(crate) mod tests {
         sound.extend(aac.end().unwrap());
         let path = dir.0.join("a.mp4");
         let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path).unwrap();
-        let tracks = vec![
-            Track { kind: Kind::Video { w: 320, h: 180 }, name: "Screen".into(), config, main: true },
-            Track { kind: Kind::Sound, name: "All sound".into(), config: CONFIG.to_vec(), main: true },
-        ];
+        let tracks =
+            vec![Track { kind: Kind::Video { w: 320, h: 180 }, name: "Screen".into(), config, main: true }, Track { kind: Kind::Sound, name: "All sound".into(), config: CONFIG.to_vec(), main: true }];
         let mut w = Writer::new(file, tracks).unwrap();
         let (mut v, mut s) = (Part::new(0), Part::new(1));
         packets.iter().for_each(|p| v.add(&p.data, 3000, p.key));
@@ -232,15 +230,15 @@ pub(crate) mod tests {
         {
             let mut r = Reader::video(&path, Form::Colours).unwrap();
             for i in 0..30 {
-                let f = r.next().unwrap().unwrap();
+                let f = r.frame().unwrap().unwrap();
                 assert_eq!((f.w, f.h, number(&f)), (320, 180, i), "while it grows");
                 assert!((f.time - i as i64 * SECOND / 30).abs() < 200);
             }
-            assert!(r.next().unwrap().is_none());
+            assert!(r.frame().unwrap().is_none());
         }
         w.finish().unwrap();
         let mut r = Reader::video(&path, Form::Colours).unwrap();
-        assert_eq!((0..).map_while(|_| r.next().unwrap()).map(|f| number(&f)).collect::<Vec<_>>(), (0..30).collect::<Vec<_>>());
+        assert_eq!((0..).map_while(|_| r.frame().unwrap()).map(|f| number(&f)).collect::<Vec<_>>(), (0..30).collect::<Vec<_>>());
         assert_eq!(number(&r.at(SECOND / 2 + 1000).unwrap().unwrap()), 15);
         let pcm = super::sound(&path, 0).unwrap();
         assert_eq!(sound.len(), 46, "whole packets only");

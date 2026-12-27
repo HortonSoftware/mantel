@@ -85,7 +85,8 @@ pub fn items(face: &Face, store: &Store) -> Items {
         let state = if g.paused.is_some() { "Paused" } else { "Recording" };
         let dot = Part::Dot { role: if g.paused.is_some() { Tone::Warning } else { Tone::Bad }, label: state.into() };
         let mut more: Vec<Part> = missing(g).into_iter().collect();
-        more.extend([go.clone(), stop()]);
+        // Stop is in the line above it already.
+        more.push(go.clone());
         let pill = Activity { label: state.into(), parts: vec![dot, time(g), stop()], more, urgency: Urgency::High, open: None, action: None };
         out.insert("recording".into(), Item::Activity(pill));
         parts.extend(missing(g));

@@ -48,7 +48,7 @@ impl Eyes for Made {
                         px[at..at + 3].copy_from_slice(&[40, 30, 30]);
                     }
                 }
-                x += if seed % 6 == 0 { 24 } else { 11 };
+                x += if seed.is_multiple_of(6) { 24 } else { 11 };
             }
         }
         let pictures = vec![gpu.load(w, h * 2, &px)?];

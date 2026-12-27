@@ -2,8 +2,8 @@
 //! window for trimming; neither changes any settings.
 use mantel_recording::app::{here, App, Ask as Window};
 use mantel_recording::live::{lock, Ask, Live, Pick, Real, Settings};
-use mantel_recording::store::Store;
 use mantel_recording::module;
+use mantel_recording::store::Store;
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;

@@ -75,8 +75,8 @@ impl Default for Options {
     }
 }
 
-/// Reaches the window from anywhere, also from other threads, and may outlive it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Reaches the window from anywhere, also from other threads, and may outlive it. The default one reaches nothing, for tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Handle(isize);
 impl Handle {
     pub fn hwnd(&self) -> HWND {

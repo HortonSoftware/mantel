@@ -1,8 +1,8 @@
 //! The window for trimming: the video, all of it in small pictures below with a grip at each end of the part that is kept, and a button
 //! that saves this part as a new file. The file it came from stays as it is.
 use crate::live::lock;
-use crate::store::shrink;
 use crate::read::{Form, Reader};
+use crate::store::shrink;
 use crate::trim::Cut;
 use mantel_capture::shots::Picture;
 use mantel_kit::compose::{Align, Bitmap, Gfx};
@@ -200,7 +200,7 @@ impl Page {
             }
             // The key before is near enough for a small picture, and is there at once.
             r.seek((seconds * i as f64 / FILM as f64 * 1e7) as i64)?;
-            let Some(f) = r.next()? else { break };
+            let Some(f) = r.frame()? else { break };
             if i == 0 {
                 *lock(&brought.first) = Some(shrink(&f.px, f.w, f.h, 1280));
             }

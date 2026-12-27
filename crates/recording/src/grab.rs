@@ -293,7 +293,7 @@ mod tests {
         thread.join().unwrap();
         while !matches!(news.recv_timeout(Duration::from_secs(5)).unwrap(), News::Made(_)) {}
         let mut r = Reader::video(&path, Form::Colours).unwrap();
-        let all: Vec<_> = std::iter::from_fn(|| r.next().unwrap()).collect();
+        let all: Vec<_> = std::iter::from_fn(|| r.frame().unwrap()).collect();
         let at = |f: &crate::read::Frame| {
             let p = &f.px[(90 * 320 + 160) * 4..];
             [p[2], p[1], p[0]].map(|v| v > 128)

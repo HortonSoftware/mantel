@@ -26,6 +26,8 @@ use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
 /// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`
+/// With `items=<file>` the views `module`, `module-grown`, `modules` and `modules-low` show what a module would send, from a file with its
+/// `id`, `name` and `items`; the panel is the one called `panel`.
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -58,10 +60,21 @@ pub fn run(args: &[String]) -> Result<()> {
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
         }
-        let Some(list) = pick(&mut st, name) else {
+        let Some(mut list) = pick(&mut st, name) else {
             eprintln!("unknown view: {name}");
             std::process::exit(2);
         };
+        let sent = val("items").and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+        if let Some(v) = sent {
+            use smooth_core::ext::{at, read, News};
+            let id = v["id"].as_str().unwrap_or_default().to_string();
+            st.ext = Default::default();
+            st.ext.hear(News::On([(id.clone(), v["name"].as_str().unwrap_or_default().to_string())].into()));
+            st.ext.hear(News::Items(id.clone(), read(&v["items"])));
+            if name == "module" {
+                list = vec![What::Module(at(&id, "panel"))];
+            }
+        }
         let out = args.get(1).cloned().unwrap_or("out.png".into());
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
