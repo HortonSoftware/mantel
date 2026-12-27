@@ -1,0 +1,23 @@
+[package]
+name = "mantel-google"
+description = "Module: Google Calendar, Tasks and Gmail in the bar, kept in step both ways"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_google"
+
+[dependencies]
+mantel-protocol.workspace = true
+# The window in which the person enters their project.
+mantel-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# WinSock: the words in which Windows says whether there is a way into the internet.
+windows = { workspace = true, features = ["Win32_Networking_WinSock"] }
+
+[dev-dependencies]
+# Runs the program as Core would.
+mantel-check = { path = "../check" }
