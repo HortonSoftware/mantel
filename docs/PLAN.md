@@ -18,9 +18,9 @@ One program to look at, separate modules underneath. For one person first. Toru 
 1. Done: this repo, and Smooth no longer merged by itself.
 2. Done, not yet seen live: [Core](CORE.md), the [module protocol](PROTOCOL.md) with a checker, the design kit, and the bar running on them.
 3. At the same time:
-   - Capture: a prototype to judge, then screenshots, drawing and library, then recording and replay.
-   - Google: sign-in, Calendar, Tasks, Gmail.
-   - Notifications: cards and history, then the phone.
+   - Capture: a [prototype](CAPTURE.md) is built and waits to be judged by hand, then screenshots, drawing and library, then recording and replay.
+   - [Google](GOOGLE.md): sign-in, Calendar, Tasks and Gmail are built against a made-up server, not yet tried with a real account.
+   - Notifications: cards and history for modules are built, not yet seen live. Then the phone.
 4. Sending files, auto clicker.
 5. Bring over the data and settings of Toru, tried on a copy first, then take its shortcuts.
 
