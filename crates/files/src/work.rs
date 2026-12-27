@@ -1,7 +1,26 @@
 //! What is done to files, as the window asks for it. The window knows only this, so its tests do nothing to any file.
 //!
 //! All of it is done by Windows itself (`IFileOperation`), which asks before it replaces something, asks for the rights of an
-//! administrator, and knows the Recycle Bin. Nothing here deletes, replaces or moves a file by other means.
+//! administrator, and knows the Recycle Bin. Nothing here deletes, replaces or moves a file by other means. The one exception is a folder
+//! that we made and that is still empty: Windows can take away a folder only if it is empty, in one step, so nothing can get lost with it.
+//!
+//! Each job is a process of its own: this program once more, with a word, see [`engine`]. The reasons:
+//! - Copy hooks and other shell extensions run inside of whoever copies. One that hangs or crashes takes one job with it, and no window.
+//! - A job is not cut in half when windows close, or when Core stops or updates the module. It lives outside of Core's job object, goes on
+//!   to its end, and still asks its questions. Only its undo is lost then, because the list of those lives here.
+//! - Starting one takes a fraction of a second, and there is nothing to keep alive, to share or to restart.
+mod back;
+pub mod bin;
+mod deed;
+pub mod engine;
+pub mod exact;
+mod real;
+mod wire;
+
+pub use deed::{Deed, Did};
+pub use exact::wrong_name;
+pub use real::Real;
+
 use crate::seen::Told;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -48,6 +67,8 @@ pub enum State {
 pub trait Task: Send {
     fn state(&self) -> State;
     fn stop(&self);
+    /// Once it is over: the number by which [`Work::undo`] takes back this one and no other. `None`: there is nothing to take back.
+    fn which(&self) -> Option<u64>;
 }
 
 /// One for the whole program, since what is undone may have been done in another window.
@@ -56,11 +77,9 @@ pub trait Work: Send + Sync {
     fn begin(&self, job: Job, owner: isize, told: Told) -> Box<dyn Task>;
     /// What Ctrl+Z would take back, in a few words, such as "Move of 3 items".
     fn last(&self) -> Option<String>;
-    /// Another number for each thing that [`Work::last`] tells of, so that a button beside one never takes back another with the same words.
-    /// `None`: only the words tell them apart.
-    fn which(&self) -> Option<u64> {
-        None
-    }
-    /// Takes back the last one that was done here and is not taken back yet. `None`: there is none.
-    fn undo(&self, owner: isize, told: Told) -> Option<Box<dyn Task>>;
+    /// The number of the thing that [`Work::last`] tells of. Each has another one, also those with the same words.
+    fn which(&self) -> Option<u64>;
+    /// Takes back the last one that was done here and is not taken back yet. With a number only if that is the one, since another window may
+    /// have done something in the meantime. `None`: nothing is taken back.
+    fn undo(&self, which: Option<u64>, owner: isize, told: Told) -> Option<Box<dyn Task>>;
 }

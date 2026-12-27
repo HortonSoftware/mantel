@@ -761,7 +761,7 @@ impl Page {
     fn popups(&self, ui: &mut Ui<Do>, area: Rect) {
         let t = *ui.t;
         if let Some(m) = &self.menu {
-            let undo = m.undo.as_ref().map_or_else(String::new, |u| format!("Undo {}", fit(&small(u), 200.0 * t.text_scale, &|s| ui.width(s, Type::Body))));
+            let undo = m.undo.as_ref().map_or_else(String::new, |u| format!("Undo {}", fit(&small(&u.1), 200.0 * t.text_scale, &|s| ui.width(s, Type::Body))));
             let lines: Vec<MenuLine> = match &m.of {
                 Of::Crumbs(all) => all.iter().map(|(n, _)| MenuLine { label: n, glyph: Some("folder".into()), ..Default::default() }).collect(),
                 _ => m.verbs.iter().map(|v| self.line(*v, m, &undo)).collect(),

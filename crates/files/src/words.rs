@@ -27,28 +27,6 @@ pub fn plain(name: &OsStr) -> String {
 pub fn called(name: &OsStr) -> String {
     format!("\u{201c}{}\u{201d}", plain(name))
 }
-/// Why nothing can have this name, in a line for the person. It is not about whether there is one already.
-pub fn wrong_name(name: &OsStr) -> Option<String> {
-    let text = name.to_string_lossy();
-    if text.is_empty() {
-        return Some("A name is needed.".into());
-    }
-    if text.encode_utf16().count() > 255 {
-        return Some("This name is too long.".into());
-    }
-    if text.contains(|c: char| c < ' ' || r#"\/:*?"<>|"#.contains(c)) {
-        return Some(r#"A name cannot have any of these: \ / : * ? " < > |"#.into());
-    }
-    if text.ends_with(['.', ' ']) {
-        return Some("A name cannot end in a dot or a space.".into());
-    }
-    let first = text.split('.').next().unwrap_or_default().trim_end().to_uppercase();
-    let port = |p: &str| first.strip_prefix(p).is_some_and(|n| n.chars().count() == 1 && n.chars().all(|c| "123456789\u{b9}\u{b2}\u{b3}".contains(c)));
-    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&first.as_str()) || port("COM") || port("LPT") {
-        return Some(format!("Windows keeps the name {} for itself.", called(first.as_ref())));
-    }
-    None
-}
 /// The same for as long as something is called the same, whatever comes and goes around it. Another one every time the program runs: with
 /// a number that anybody can work out, somebody could name two files so that they are taken for one.
 pub fn key(name: &OsStr) -> u64 {
@@ -245,15 +223,6 @@ pub fn two(name: &str, w: f32, measure: &dyn Fn(&str) -> f32) -> (String, String
 mod tests {
     use super::*;
 
-    #[test]
-    fn names_that_cannot_be_are_known() {
-        for n in ["", "a/b", "a\\b", "a:b", "what?", "a\tb", "end.", "end ", "nul", "NUL.txt", "com1.log", "Lpt\u{b2}", "con .txt", &"a".repeat(256)] {
-            assert!(wrong_name(n.as_ref()).is_some(), "{n:?}");
-        }
-        for n in ["a", ".secret", " a", "com", "com10.txt", "null.txt", "console", "a.b.c", "\u{e4}\u{1f6a2}", &"a".repeat(255)] {
-            assert_eq!(wrong_name(n.as_ref()), None, "{n:?}");
-        }
-    }
     #[test]
     fn sizes_and_numbers_are_short() {
         for (n, s) in [(0, "0 B"), (999, "999 B"), (1000, "1.0 KB"), (1536, "1.5 KB"), (10_240, "10 KB"), (1_023_600, "1.0 MB"), (5_368_709_120, "5.0 GB"), (u64::MAX, "16384 PB")] {

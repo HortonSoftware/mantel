@@ -173,7 +173,7 @@ pub struct Menu {
     pub of: Of,
     pub verbs: Vec<Verb>,
     /// What would be taken back.
-    pub undo: Option<String>,
+    pub undo: Option<(u64, String)>,
 }
 
 /// What is painted: one state of a folder, with what the search leaves of it.
@@ -1043,7 +1043,7 @@ impl Page {
                 self.new_folder(st);
             }
             Verb::Undo => {
-                self.undo();
+                self.undo(None);
             }
             Verb::CopyPath => {
                 let mut text = OsString::new();
@@ -1332,6 +1332,10 @@ impl App for Page {
                             self.go(Place::Folder(p.clone()), Jump::Top, st);
                         }
                     }
+                    // The one that the line names, and no newer one.
+                    (_, Some(Verb::Undo)) => {
+                        self.undo(m.undo.as_ref().map(|u| u.0));
+                    }
                     (_, Some(v)) => self.verb(*v, m.of.clone(), st),
                     _ => {}
                 }
@@ -1421,7 +1425,7 @@ impl App for Page {
                 self.trouble = None;
                 return self.paste(to);
             }
-            Key::Char('z') if m.ctrl => return self.undo(),
+            Key::Char('z') if m.ctrl => return self.undo(None),
             Key::Delete => return self.delete(m.shift, st),
             Key::F(2) => return self.name_it(st),
             // Of an item that is painted the kit has told already.

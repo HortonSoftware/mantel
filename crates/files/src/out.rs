@@ -7,6 +7,7 @@ use crate::page::{Hands, Tell};
 use crate::path::{changed, ending};
 use crate::seen::{Item, Place};
 use crate::window::{self, Shared};
+use crate::work::exact;
 use mantel_kit::out as kit;
 use mantel_kit::window::Handle;
 use std::ffi::{OsStr, OsString};
@@ -284,11 +285,11 @@ pub fn put_cut(window: Handle, paths: &[PathBuf]) -> std::result::Result<(), Str
     let forms: [(_, &[u8]); 2] = [(CF_HDROP, &kit::dropped(paths)), (format(CFSTR_PREFERREDDROPEFFECT), &DROPEFFECT_MOVE.0.to_le_bytes())];
     kit::put_all(window, &forms).map_err(|e| e.message())
 }
-/// Tells whoever has cut them, or pulled them out, that they have been moved, and that nothing is left to be deleted.
+/// Tells whoever has cut them, or pulled them out, that it is over and that nothing is left to be done. It does not say "move": the shell's
+/// own objects take that for "delete what is at the old place now".
 pub fn tell_moved(data: &IDataObject) {
-    // The first says that we have done all of it. With "move" in it the other program would delete what is at the old place.
-    for (name, effect) in [(CFSTR_PERFORMEDDROPEFFECT, DROPEFFECT_NONE), (CFSTR_PASTESUCCEEDED, DROPEFFECT_MOVE)] {
-        let Ok(h) = kit::global(&effect.0.to_le_bytes()) else { return };
+    for name in [CFSTR_PERFORMEDDROPEFFECT, CFSTR_PASTESUCCEEDED] {
+        let Ok(h) = kit::global(&DROPEFFECT_NONE.0.to_le_bytes()) else { return };
         // SAFETY: the memory belongs to the other side once it has taken it, and otherwise still to us.
         unsafe {
             if data.SetData(&form(format(name)), &STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, ..Default::default() }, true).is_err() {
@@ -298,9 +299,9 @@ pub fn tell_moved(data: &IDataObject) {
     }
 }
 /// After something that was cut has been moved, all of it: its source is told, and it is taken off the clipboard, since it cannot be pasted
-/// again. If there is something else on it by now, nothing happens. Says whether it was taken off.
+/// again. If there is something else on it by now, or one of them is still where it was, nothing happens. Says whether it was taken off.
 pub fn cut_is_done(window: Handle, paste: &Paste) -> bool {
-    if !paste.cut || paste.stamp == 0 || stamp() != paste.stamp {
+    if !paste.cut || paste.stamp == 0 || stamp() != paste.stamp || paste.paths.iter().any(|p| !matches!(exact::look(p), Ok(None))) {
         return false;
     }
     let _ = with_ole(|| {

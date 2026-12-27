@@ -23,5 +23,8 @@ windows-core.workspace = true
 
 [dev-dependencies]
 mantel-check = { path = "../check" }
-# The stopwatch in examples: a hidden desktop, and an end for all that runs on it.
-windows = { workspace = true, features = ["Win32_System_Com_Urlmon", "Win32_System_JobObjects", "Win32_System_StationsAndDesktops", "Win32_UI_Accessibility"] }
+# Core itself, to see what becomes of a job when that stops the module.
+mantel-hub.workspace = true
+# The stopwatch in examples and the lab in tests: a hidden desktop, and an end for all that runs on it. The lab reads the questions of
+# Windows there, and has files that are only in a made-up cloud.
+windows = { workspace = true, features = ["Win32_System_Com_Urlmon", "Win32_System_JobObjects", "Win32_System_StationsAndDesktops", "Win32_UI_Accessibility", "Win32_Storage_CloudFilters", "Win32_System_CorrelationVector", "Win32_System_IO"] }

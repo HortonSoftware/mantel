@@ -23,7 +23,13 @@ impl Scratch {
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(hands::exact(&self.0));
+        // Whoever watched a folder lets go of it a moment later.
+        for _ in 0..50 {
+            if fs::remove_dir_all(hands::exact(&self.0)).is_ok() || !self.0.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 fn run(program: &str, args: &[&str]) {

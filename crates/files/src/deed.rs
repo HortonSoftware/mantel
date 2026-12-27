@@ -7,8 +7,8 @@
 use super::*;
 use crate::path::ending;
 use crate::window::Cut;
-use crate::words::{called, items, wrong_name};
-use crate::work::{self, Job, Task};
+use crate::words::{called, items};
+use crate::work::{self, wrong_name, Job, Task};
 use mantel_kit::dropped::May;
 use std::path::{Component, Prefix};
 use std::sync::atomic::Ordering::SeqCst;
@@ -57,8 +57,6 @@ enum After {
     /// This was taken back.
     Undone(String),
 }
-/// The thing that can be taken back next. Two of them can have the same words.
-type Mark = (Option<u64>, Option<String>);
 pub(crate) struct Doing {
     task: Box<dyn Task>,
     /// Nothing: something is taken back.
@@ -67,7 +65,6 @@ pub(crate) struct Doing {
     pub since: Instant,
     visit: u64,
     touched: u64,
-    before: Mark,
     after: After,
     /// Somebody waits for the end of it.
     over: Option<Arc<AtomicBool>>,
@@ -76,7 +73,8 @@ pub(crate) struct Doing {
 pub(crate) struct Notice {
     pub words: String,
     since: Instant,
-    undo: Option<Mark>,
+    /// The number of what it tells of, if that can be taken back.
+    undo: Option<u64>,
 }
 impl Notice {
     pub fn left(&self) -> Option<Duration> {
@@ -236,20 +234,15 @@ impl Page {
     fn owner(&self) -> isize {
         self.window.hwnd().0 as isize
     }
-    fn mark(&self) -> Mark {
-        let w = &self.shared.parts.work;
-        (w.which(), w.last())
-    }
     fn begin(&mut self, job: Job, after: After, over: Option<Arc<AtomicBool>>, paste: Option<Paste>) {
-        let before = self.mark();
         let task = self.shared.parts.work.begin(job.clone(), self.owner(), self.told());
-        self.follow(task, Some(job), before, after, over, paste);
+        self.follow(task, Some(job), after, over, paste);
     }
-    fn follow(&mut self, task: Box<dyn Task>, job: Option<Job>, before: Mark, after: After, over: Option<Arc<AtomicBool>>, paste: Option<Paste>) {
+    fn follow(&mut self, task: Box<dyn Task>, job: Option<Job>, after: After, over: Option<Arc<AtomicBool>>, paste: Option<Paste>) {
         self.deeds.notice = None;
         self.deeds.changes += 1;
         let (visit, touched) = (self.visit, self.deeds.touched);
-        self.deeds.doing.push(Doing { task, job, so_far: None, since: Instant::now(), visit, touched, before, after, over, paste });
+        self.deeds.doing.push(Doing { task, job, so_far: None, since: Instant::now(), visit, touched, after, over, paste });
     }
     /// Once before each painting: what has become of all that was begun.
     pub(crate) fn watch(&mut self, st: &mut State) {
@@ -267,7 +260,7 @@ impl Page {
                 }
             }
         }
-        if self.deeds.notice.as_ref().is_some_and(|n| n.left().is_none() || n.undo.as_ref().is_some_and(|m| *m != self.mark())) {
+        if self.deeds.notice.as_ref().is_some_and(|n| n.left().is_none() || n.undo.is_some_and(|u| self.shared.parts.work.which() != Some(u))) {
             self.deeds.notice = None;
         }
         self.freshen(st);
@@ -303,8 +296,7 @@ impl Page {
             // One sees that.
             (Some(Job::Rename { .. } | Job::Folder { .. }) | None, _) => return,
         };
-        let now = self.mark();
-        let undo = (now.1.is_some() && now != d.before && !matches!(d.after, After::Undone(_))).then_some(now);
+        let undo = d.task.which().filter(|_| !matches!(d.after, After::Undone(_)));
         self.deeds.notice = Some(Notice { words, since: Instant::now(), undo });
     }
     fn whither(&self, to: &Path) -> String {
@@ -343,6 +335,8 @@ impl Page {
         }
         let Some(&first) = rows.first() else { return };
         self.choose(first, st, self.keys);
+        // That was not the person, so what comes out of the next job may still be chosen after this.
+        self.deeds.touched = f.touched;
         if rows.len() > 1 {
             self.chosen = rows.iter().map(|i| self.shown.key(*i)).collect();
             self.pick(false);
@@ -558,25 +552,31 @@ impl Page {
         self.unpick();
         self.strayed = true;
     }
-    pub(crate) fn undo(&mut self) -> bool {
+    /// The last thing, whatever it is, or only the one with this number.
+    pub(crate) fn undo(&mut self, which: Option<u64>) -> bool {
         // The last thing is still under way, and before it was another one.
         if !self.deeds.doing.is_empty() || !self.settled() || self.shown.folder().is_none() {
             return false;
         }
-        let (before, work) = (self.mark(), self.shared.parts.work.clone());
-        let Some(words) = before.1.clone() else { return false };
-        let Some(task) = work.undo(self.owner(), self.told()) else { return false };
-        self.follow(task, None, before, After::Undone(words), None, None);
+        let work = self.shared.parts.work.clone();
+        let Some((now, words)) = self.can_undo() else { return false };
+        // What is said about it has to be about the same one.
+        let Some(task) = work.undo(Some(which.unwrap_or(now)), self.owner(), self.told()) else { return false };
+        self.follow(task, None, After::Undone(words), None, None);
         true
     }
-    pub(crate) fn can_undo(&self) -> Option<String> {
-        self.deeds.doing.is_empty().then(|| self.shared.parts.work.last()).flatten()
+    /// The number and the words of what would be taken back.
+    pub(crate) fn can_undo(&self) -> Option<(u64, String)> {
+        let w = &self.shared.parts.work;
+        let (now, words) = (w.which().filter(|_| self.deeds.doing.is_empty())?, w.last()?);
+        // Another window may be faster than two questions.
+        (w.which() == Some(now)).then_some((now, words))
     }
     /// The button beside what was just done, for that alone.
     pub(crate) fn undo_that(&mut self) {
         let Some(n) = self.deeds.notice.take() else { return };
-        if n.undo.is_some_and(|m| m == self.mark()) {
-            self.undo();
+        if n.undo.is_some() {
+            self.undo(n.undo);
         }
     }
     pub(crate) fn undoable(&self) -> bool {

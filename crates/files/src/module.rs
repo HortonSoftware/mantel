@@ -7,8 +7,7 @@ use crate::places;
 use crate::seen::{Place, Shortcut, Sign, Told};
 use crate::window::{Parts, Shared};
 use crate::words::{plain, steady};
-use crate::work::{Job, State, Task, Work};
-use crate::{lock, page::Hands};
+use crate::{lock, page::Hands, work};
 use mantel_protocol::item::*;
 use mantel_protocol::message::{code, ItemRef, Stop};
 use mantel_protocol::names::{self, SearchInput};
@@ -27,27 +26,7 @@ const FOUND: usize = 6;
 
 /// What the windows are made of. The one place that names the real parts.
 fn parts(told: Told) -> Parts {
-    Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(places::Real::new(told)), pictures: Box::new(|told| Arc::new(pictures::Real::new(told))), work: Arc::new(NoWork) }
-}
-/// Until the real one is here, which is made beside this: every job says that it is not.
-struct NoWork;
-impl Work for NoWork {
-    fn begin(&self, _: Job, _: isize, _: Told) -> Box<dyn Task> {
-        struct Not;
-        impl Task for Not {
-            fn state(&self) -> State {
-                State::Failed("This cannot be done yet.".into())
-            }
-            fn stop(&self) {}
-        }
-        Box::new(Not)
-    }
-    fn last(&self) -> Option<String> {
-        None
-    }
-    fn undo(&self, _: isize, _: Told) -> Option<Box<dyn Task>> {
-        None
-    }
+    Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(places::Real::new(told)), pictures: Box::new(|told| Arc::new(pictures::Real::new(told))), work: Arc::new(work::Real::new()) }
 }
 
 fn glyph(s: Sign) -> &'static str {

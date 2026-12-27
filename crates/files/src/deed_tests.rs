@@ -401,6 +401,25 @@ fn deleting_for_good_is_asked_about_first() {
     d.paint();
     assert!(d.says("Deleted 2 items for good") && !d.says("Undo"));
 }
+/// Two windows are done at the same moment, and this one hears of it after both.
+#[test]
+fn undo_beside_a_line_is_never_for_the_job_of_another_window() {
+    let mut d = Desk::new(HARBOUR);
+    d.click("boat.txt", NONE);
+    d.press(Key::Delete, NONE);
+    let _other = d.page.shared.parts.work.begin(Job::Recycle(at_home(&["crew.zip"])), 0, Arc::new(|| {}));
+    d.work.say_of(0, work::State::Done(vec![]));
+    d.work.say_of(1, work::State::Done(vec![]));
+    d.paint();
+    assert!(!d.rec.spots.iter().any(|s| s.name == "Undo"), "that would be the other one");
+    // A menu that is open names one, and takes back that or nothing.
+    let s = d.st.context(&d.rec, 500.0, 480.0);
+    d.took(s);
+    let _more = d.page.shared.parts.work.begin(Job::Recycle(at_home(&["dock.txt"])), 0, Arc::new(|| {}));
+    d.work.done(&[]);
+    d.click("Undo delete of \u{201c}crew.zip\u{201d}", NONE);
+    assert_eq!(d.work.undone(), [] as [String; 0]);
+}
 #[test]
 fn undo_takes_back_the_last_thing_and_the_button_only_its_own() {
     let mut d = Desk::new(HARBOUR);

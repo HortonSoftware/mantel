@@ -134,7 +134,7 @@ impl Pictures for Blind {
 struct Asked {
     jobs: Vec<Job>,
     /// With whether it was stopped, and what it can be taken back as.
-    all: Vec<(State, bool, Option<String>, Told)>,
+    all: Vec<(State, bool, Option<String>, Told, Option<u64>)>,
     last: Vec<(u64, String)>,
     undone: Vec<String>,
     count: u64,
@@ -169,6 +169,7 @@ impl Works {
                     a.count += 1;
                     let n = a.count;
                     a.last.push((n, words));
+                    a.all[i].4 = Some(n);
                 }
             }
             a.all[i].0 = state;
@@ -182,7 +183,7 @@ impl Works {
     }
     fn new(&self, words: Option<String>, told: Told) -> Box<dyn Task> {
         let mut a = lock(&self.0);
-        a.all.push((State::Going(None), false, words, told));
+        a.all.push((State::Going(None), false, words, told, None));
         Box::new(One(self.clone(), a.all.len() - 1))
     }
 }
@@ -209,10 +210,10 @@ impl Work for Works {
     fn which(&self) -> Option<u64> {
         lock(&self.0).last.last().map(|l| l.0)
     }
-    fn undo(&self, _: isize, told: Told) -> Option<Box<dyn Task>> {
+    fn undo(&self, which: Option<u64>, _: isize, told: Told) -> Option<Box<dyn Task>> {
         {
             let mut a = lock(&self.0);
-            let (_, words) = a.last.pop()?;
+            let (_, words) = a.last.pop_if(|l| which.is_none_or(|n| n == l.0))?;
             a.undone.push(words);
         }
         Some(self.new(None, told))
@@ -224,5 +225,8 @@ impl Task for One {
     }
     fn stop(&self) {
         lock(&self.0 .0).all[self.1].1 = true;
+    }
+    fn which(&self) -> Option<u64> {
+        lock(&self.0 .0).all[self.1].4
     }
 }
