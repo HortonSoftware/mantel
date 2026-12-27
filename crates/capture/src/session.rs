@@ -51,6 +51,8 @@ pub enum Do {
     System,
     Microphone,
     Record,
+    /// The places are chosen.
+    Places,
     Discard,
 }
 
@@ -69,6 +71,7 @@ pub enum Out {
     SaveAs,
     Pin,
     Record,
+    Places,
     Discard,
     /// Put the pointer there, by one pixel for an arrow key.
     Pointer(i32, i32),
@@ -156,6 +159,9 @@ enum Drag {
     },
 }
 
+/// More than anybody goes through one after the other.
+pub const MOST_PLACES: usize = 50;
+
 /// Width and height of a text in a size.
 pub type Measure = Rc<dyn Fn(&str, f32) -> (f32, f32)>;
 
@@ -168,6 +174,8 @@ pub struct Session {
     measure: Measure,
     /// Something is chosen to be recorded. Then nothing is drawn on it, copied or saved.
     pub record: Option<Hear>,
+    /// Places are chosen, one after the other. Each is a number on the screens, and nothing else can be drawn.
+    places: bool,
     pub mode: Mode,
     pub pointer: (i32, i32),
     /// The area while it is being drawn or pulled.
@@ -200,6 +208,18 @@ impl Session {
         s.choose(all);
         s
     }
+    /// To choose places on all screens, beginning with those there are.
+    pub fn places(shots: Shots, measure: Measure, pointer: (i32, i32), have: &[(i32, i32)]) -> Session {
+        let mut s = Session::new(shots, vec![], measure, pointer);
+        s.choose(s.all);
+        (s.places, s.tool) = (true, Tool::Step);
+        let marks = have.iter().filter(|p| s.all.contains(p.0, p.1)).take(MOST_PLACES).map(|p| Rc::new(s.new_mark(Kind::Step((p.0 as f32 + 0.5, p.1 as f32 + 0.5)), p.0, p.1))).collect();
+        if let Some(d) = &mut s.doc {
+            d.now.marks = marks;
+        }
+        s.revision += 1;
+        s
+    }
     fn on(shots: Shots, screens: Vec<Screen>, all: Area, windows: Vec<Area>, measure: Measure, pointer: (i32, i32)) -> Session {
         // What sticks out of the screens cannot be in a picture.
         let windows = windows.into_iter().filter_map(|w| w.common(all)).collect();
@@ -210,6 +230,7 @@ impl Session {
             all,
             measure,
             record: None,
+            places: false,
             mode: Mode::Area,
             pointer,
             fresh: None,
@@ -227,6 +248,15 @@ impl Session {
     }
 
     // What is shown.
+
+    pub fn choosing_places(&self) -> bool {
+        self.places
+    }
+    /// The places in their order.
+    pub fn chosen_places(&self) -> Vec<(i32, i32)> {
+        let place = |m: &Rc<Mark>| if let Kind::Step(p) = m.kind { Some((p.0.floor() as i32, p.1.floor() as i32)) } else { None };
+        self.marks().iter().filter_map(place).collect()
+    }
 
     pub fn chosen(&self) -> bool {
         self.doc.is_some()
@@ -347,6 +377,7 @@ impl Session {
             },
             _ if !a.contains(x, y) => Pointer::Arrow,
             Tool::Text => Pointer::Text,
+            _ if self.places && self.mark_at(x, y).is_some() => Pointer::Move,
             _ => Pointer::Cross,
         }
     }
@@ -398,6 +429,16 @@ impl Session {
             let at = |g: i8, from: i32, to: i32, v: i32| if g < 0 { from - v } else { to - v };
             self.drag = Some(Drag::Pull { grip, was: a, off: (at(grip.0, a.x, a.right(), x), at(grip.1, a.y, a.bottom(), y)) });
             return;
+        }
+        if self.places {
+            self.selected = self.mark_at(x, y);
+            if let Some(i) = self.selected {
+                self.drag = Some(Drag::Mark { was: (*self.marks()[i]).clone(), from: (x, y) });
+                return;
+            }
+            if self.marks().len() >= MOST_PLACES {
+                return;
+            }
         }
         match self.tool {
             Tool::Cursor => {
@@ -638,11 +679,19 @@ impl Session {
             Key::Char(c) if m.ctrl => return self.command(c, m),
             Key::Escape if m.repeat => {}
             Key::Escape if self.drag.is_some() => self.cancel(),
-            Key::Escape if self.tool != Tool::Cursor => self.tool = Tool::Cursor,
+            Key::Escape if self.tool != Tool::Cursor && !self.places => self.tool = Tool::Cursor,
             Key::Escape if self.selected.is_some() => self.selected = None,
             Key::Escape => return Some(Out::Discard),
             _ if self.busy() && !matches!(key, Key::Left | Key::Right | Key::Up | Key::Down) => {}
-            Key::Enter if self.chosen() => return self.act(if self.record.is_some() { Do::Record } else { Do::Copy }),
+            Key::Enter if self.chosen() => {
+                return self.act(if self.places {
+                    Do::Places
+                } else if self.record.is_some() {
+                    Do::Record
+                } else {
+                    Do::Copy
+                })
+            }
             Key::Enter => self.choose(self.under()),
             Key::Delete | Key::Backspace => {
                 if let Some(i) = self.selected.take() {
@@ -653,7 +702,7 @@ impl Session {
             Key::Right => return self.nudge(1, 0, m),
             Key::Up => return self.nudge(0, -1, m),
             Key::Down => return self.nudge(0, 1, m),
-            Key::Char(_) if self.record.is_some() => {}
+            Key::Char(_) if self.record.is_some() || self.places => {}
             Key::Char(c) => {
                 let c = c.to_ascii_lowercase();
                 if !self.chosen() {
@@ -674,7 +723,7 @@ impl Session {
             'z' if m.shift => Do::Redo,
             'z' => Do::Undo,
             'y' => Do::Redo,
-            _ if m.repeat || !self.chosen() || self.record.is_some() => return None,
+            _ if m.repeat || !self.chosen() || self.record.is_some() || self.places => return None,
             'c' => Do::Copy,
             's' if m.shift => Do::SaveAs,
             's' => Do::Save,
@@ -770,6 +819,7 @@ impl Session {
             Do::SaveAs => return Some(Out::SaveAs),
             Do::Pin => return Some(Out::Pin),
             Do::Record => return self.record.map(|_| Out::Record),
+            Do::Places => return self.places.then_some(Out::Places),
         }
         None
     }
@@ -842,6 +892,40 @@ mod tests {
         assert_eq!(s.record, Some(Hear { system: false, microphone: true }));
         assert_eq!(s.key(Key::Enter, NONE), Some(Out::Record));
         assert_eq!(s.key(Key::Escape, NONE), Some(Out::Discard));
+    }
+
+    #[test]
+    fn places_are_put_moved_and_taken_back() {
+        let whole = area(0, 0, 1000, 800);
+        let shot = Shot { screen: Screen { area: whole, scale: 1.0 }, bgra: vec![0; 1000 * 800 * 4] };
+        let mut s = Session::places(Shots::new(vec![shot]), Rc::new(|_, _| (0.0, 0.0)), (0, 0), &[(100, 100), (5000, 100)]);
+        assert_eq!(s.chosen_places(), [(100, 100)], "one that is on no screen any more is left out");
+        let click = |s: &mut Session, from: (i32, i32), to: (i32, i32)| {
+            s.down(from.0, from.1, NONE);
+            s.moved(to.0, to.1, NONE);
+            s.up(to.0, to.1, NONE);
+        };
+        click(&mut s, (300, 200), (300, 200));
+        click(&mut s, (500, 400), (500, 400));
+        assert_eq!(s.chosen_places(), [(100, 100), (300, 200), (500, 400)]);
+        // The one that is taken keeps its number.
+        click(&mut s, (300, 200), (340, 260));
+        assert_eq!(s.chosen_places(), [(100, 100), (340, 260), (500, 400)]);
+        s.key(Key::Delete, NONE);
+        assert_eq!(s.chosen_places(), [(100, 100), (500, 400)]);
+        s.key(Key::Char('z'), CTRL);
+        assert_eq!(s.chosen_places().len(), 3);
+        // Nothing of a picture can be done here.
+        assert!("csp".chars().all(|k| s.key(Key::Char(k), CTRL).is_none()));
+        "vcphlabetx".chars().for_each(|k| drop(s.key(Key::Char(k), NONE)));
+        assert_eq!((s.tool, s.lit()), (Tool::Step, Some(whole)));
+        assert_eq!(s.key(Key::Enter, NONE), Some(Out::Places));
+        s.selected = None;
+        assert_eq!(s.key(Key::Escape, NONE), Some(Out::Discard));
+        for i in 0..70 {
+            click(&mut s, (20 + i % 10 * 90, 480 + i / 10 * 40), (20 + i % 10 * 90, 480 + i / 10 * 40));
+        }
+        assert_eq!(s.chosen_places().len(), MOST_PLACES);
     }
 
     const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, repeat: false };

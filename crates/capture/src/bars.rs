@@ -42,6 +42,7 @@ pub enum Said {
     Size(String),
     Tools { tool: Tool, undo: bool, redo: bool },
     Record(Hear),
+    Places { undo: bool, redo: bool },
     Options { of: Tool, color: usize, level: usize, style: Style },
     Tip(String),
     Trouble(String),
@@ -61,17 +62,19 @@ impl Said {
     pub fn of(which: Which, s: &Session, text: Option<&str>) -> Option<Said> {
         match which {
             Which::Start => (!s.chosen() && !s.busy()).then(|| Said::Start(MODES.iter().position(|m| *m == s.mode).unwrap_or(0))),
+            Which::Size if s.choosing_places() => None,
             Which::Size => {
                 let a = s.lit()?;
                 let still = s.live.is_none() && (s.busy() || !s.chosen() || matches!(s.tool, Tool::Cursor | Tool::Crop));
                 still.then(|| Said::Size(format!("{} \u{d7} {}", a.w, a.h)))
             }
             // While something is drawn the tools stay: they do not move, and going and coming would be restless.
+            Which::Tools if s.choosing_places() => (!s.busy()).then(|| Said::Places { undo: s.undoes(), redo: s.redoes() }),
             Which::Tools => (s.chosen() && (!s.busy() || s.live.is_some())).then(|| match s.record {
                 Some(h) => Said::Record(h),
                 None => Said::Tools { tool: s.tool, undo: s.undoes(), redo: s.redoes() },
             }),
-            Which::Options if s.record.is_some() => None,
+            Which::Options if s.record.is_some() || s.choosing_places() => None,
             Which::Options => {
                 Said::of(Which::Tools, s, None)?;
                 let (c, level, style) = s.look();
@@ -100,6 +103,7 @@ impl Said {
                 let go = width(sh, t, "Record", Type::Strong) + t.glyph() + t.space(Space::Tight) + 2.0 * t.space(Space::Edge);
                 (2.0 * PAD + 2.0 * b + APART + go + 6.0 + b, b + 2.0 * PAD)
             }
+            Said::Places { .. } => (2.0 * PAD + 3.0 * b + APART + width(sh, t, "Done", Type::Strong) + 2.0 * t.space(Space::Edge) + 6.0, b + 2.0 * PAD),
             Said::Options { of, .. } => {
                 let h = b + 2.0 * PAD - 6.0;
                 match of {
@@ -157,6 +161,16 @@ impl Said {
                 let end = a.cut_right(b);
                 a.cut_right(6.0);
                 ui.button("record", a.inset(0.0, 1.0), Button::primary("Record").glyph("record"), Do::Record);
+                ui.icon_button("discard", end.inset(1.0, 1.0), "close", "Close", false, Do::Discard);
+            }
+            Said::Places { undo, redo } => {
+                let mut a = all.inset(PAD, PAD);
+                ui.icon_button("undo", a.cut_left(b).inset(1.0, 1.0), "undo", "Undo", !undo, Do::Undo);
+                ui.icon_button("redo", a.cut_left(b).inset(1.0, 1.0), "redo", "Redo", !redo, Do::Redo);
+                a.cut_left(APART);
+                let end = a.cut_right(b);
+                a.cut_right(6.0);
+                ui.button("places", a.inset(0.0, 1.0), Button::primary("Done"), Do::Places);
                 ui.icon_button("discard", end.inset(1.0, 1.0), "close", "Close", false, Do::Discard);
             }
             Said::Options { of: Tool::Hide, style, .. } => ui.choice("style", all.inset(PAD, PAD - 1.0), "How to hide it", &["Blur", "Squares"], (*style == Style::Squares) as usize, Do::Style),
@@ -226,6 +240,8 @@ fn sign(ui: &mut Ui<Do>, t: Tool, r: Rect, chosen: bool) {
 pub fn place(which: Which, s: &Session, size: impl Fn(&Said, f32) -> (f32, f32) + Copy, said: &Said, tip: Option<Area>) -> Place {
     let px = |v: (f32, f32), k: f32| ((v.0 * k).ceil() as i32, (v.1 * k).ceil() as i32);
     let screen = |i: usize| s.screens[i];
+    // All of the screens is chosen there, so beside it there is no room.
+    let which = if which == Which::Tools && s.choosing_places() { Which::Start } else { which };
     match which {
         Which::Start => {
             // Above where the taskbar is, on the screen of the pointer.

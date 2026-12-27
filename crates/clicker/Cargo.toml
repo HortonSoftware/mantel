@@ -1,0 +1,28 @@
+[package]
+name = "mantel-clicker"
+description = "Module: clicks a mouse button at an even rate, at the pointer or at chosen places, and always lets itself be stopped"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_clicker"
+
+[[bin]]
+name = "mantel-clicker"
+path = "src/main.rs"
+
+[dependencies]
+mantel-protocol.workspace = true
+mantel-kit.workspace = true
+# Places are chosen on the same frozen screens as a picture.
+mantel-capture = { path = "../capture" }
+serde.workspace = true
+serde_json.workspace = true
+# StationsAndDesktops tells whether the lock screen is up, Power that the computer goes to sleep, and WindowsProgramming how long it slept.
+windows = { workspace = true, features = ["Win32_System_Power", "Win32_System_StationsAndDesktops", "Win32_System_WindowsProgramming"] }
+
+[dev-dependencies]
+# Runs the program as Core would.
+mantel-check = { path = "../check" }

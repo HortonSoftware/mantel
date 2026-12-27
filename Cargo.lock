@@ -61,6 +61,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantel-clicker"
+version = "0.1.0"
+dependencies = [
+ "mantel-capture",
+ "mantel-check",
+ "mantel-kit",
+ "mantel-protocol",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "mantel-google"
 version = "0.1.0"
 dependencies = [
