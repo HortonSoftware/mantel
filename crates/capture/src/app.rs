@@ -1,9 +1,9 @@
 //! The program around the captures. One thread has everything with a window: the frozen screens, the pins and the clipboard. It
 //! sleeps until somebody knocks on its [`Door`]. Freezing the screens and writing files is done on threads of their own.
-use crate::geom::Area;
+use crate::geom::{Area, Screen};
 use crate::overlay::{self, End};
 use crate::shots::{Picture, Shots};
-use crate::store::{self, Store};
+use crate::store::{self, Made, Store};
 use crate::{clip, freeze, pin, png};
 use mantel_kit::compose::Gfx;
 use mantel_kit::system::{prepare_thread, Looks, System};
@@ -24,6 +24,9 @@ pub enum Ask {
     /// Answered as soon as one can choose.
     Shoot(Answer),
     Frozen(Result<Shots>, Vec<Area>, Answer),
+    /// Draw on a saved picture. The file stays as it is. Answered as soon as one can draw.
+    Draw(PathBuf, Answer),
+    Loaded(Result<Picture>, Vec<Screen>, Answer),
     /// A saved picture to the clipboard.
     Copy(PathBuf, Answer),
     CopyRead(std::result::Result<(Picture, Vec<u8>), String>, Answer),
@@ -179,7 +182,22 @@ impl App {
                 // Meanwhile this thread gets ready. If it fails, it is tried again and reported then.
                 let _ = self.gfx();
             }
-            Ask::Frozen(_, _, answer) if self.quitting => answer(Err("Capture is ending.".into())),
+            Ask::Draw(path, answer) => {
+                if self.quitting {
+                    return answer(Err("Capture is ending.".into()));
+                }
+                if self.capturing || overlay::open() {
+                    return answer(Err("A capture is already open.".into()));
+                }
+                self.capturing = true;
+                let door = self.door();
+                std::thread::spawn(move || {
+                    let screens = freeze::monitors().iter().map(|m| m.screen).collect();
+                    door.ask(Ask::Loaded(png::load(&path), screens, answer));
+                });
+                let _ = self.gfx();
+            }
+            Ask::Frozen(_, _, answer) | Ask::Loaded(_, _, answer) if self.quitting => answer(Err("Capture is ending.".into())),
             Ask::Frozen(shots, windows, answer) => {
                 let looks = self.looks();
                 let door = self.door();
@@ -187,15 +205,16 @@ impl App {
                     let gfx = self.gfx()?;
                     overlay::show(&gfx, s, windows, &looks, Rc::new(move |end| door.ask(Ask::Ended(end))))
                 });
-                match shown {
-                    Ok(()) => answer(Ok(())),
-                    Err(e) => {
-                        self.capturing = false;
-                        let why = format!("The screen could not be captured: {}", e.message());
-                        self.ear.failed(&why);
-                        answer(Err(why));
-                    }
-                }
+                self.shown(shown, "The screen could not be captured", answer);
+            }
+            Ask::Loaded(picture, screens, answer) => {
+                let looks = self.looks();
+                let door = self.door();
+                let shown = picture.and_then(|p| {
+                    let gfx = self.gfx()?;
+                    overlay::draw_on(&gfx, p, &screens, &looks, Rc::new(move |end| door.ask(Ask::Ended(end))))
+                });
+                self.shown(shown, "The picture could not be opened", answer);
             }
             Ask::Ended(end) => self.end(end),
             Ask::Done(r) => {
@@ -221,6 +240,14 @@ impl App {
         }
     }
 
+    fn shown(&mut self, r: Result<()>, what: &str, answer: Answer) {
+        self.capturing = r.is_ok();
+        answer(r.map_err(|e| {
+            let why = format!("{what}: {}", e.message());
+            self.ear.failed(&why);
+            why
+        }));
+    }
     /// If it failed, the capture is open again.
     fn settled(&mut self, r: std::result::Result<(), String>) {
         self.capturing = r.is_err() && !self.quitting;
@@ -251,8 +278,10 @@ impl App {
             End::Save(p) => {
                 let store = self.store.clone();
                 self.write(move || {
+                    // Others look into the store meanwhile, so it is not held while the files are made.
+                    let made = Made::of(&p)?;
                     let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
-                    s.add(&p).map(|e| s.path(&e))
+                    s.add(&made).map(|e| s.path(&e))
                 });
             }
             End::SaveAs(p, path) => self.write(move || {

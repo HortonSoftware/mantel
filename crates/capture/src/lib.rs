@@ -5,6 +5,7 @@
 pub mod app;
 pub mod bars;
 pub mod clip;
+pub mod easel;
 pub mod freeze;
 pub mod front;
 pub mod geom;

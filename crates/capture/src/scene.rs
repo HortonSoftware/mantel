@@ -4,12 +4,12 @@
 use crate::geom::*;
 use crate::mark::{in_order, Mark};
 use crate::session::Session;
-use crate::shots::Shots;
+use crate::shots::{Shot, Shots};
 use mantel_kit::compose::glass::{drive, fade, ui_color};
 use mantel_kit::compose::parts::{Caret, Frame};
 use mantel_kit::compose::{Align, Bitmap, Gfx, Layer, Painter, TextStyle};
 use mantel_kit::motion::{Animated, Spring};
-use mantel_kit::shapes::color::Color;
+use mantel_kit::shapes::color::{rgb, Color};
 use mantel_kit::shapes::{rect, Rect};
 use mantel_kit::{Ink, Move, Tokens};
 use std::cell::RefCell;
@@ -160,15 +160,23 @@ pub struct Scene {
 }
 
 impl Scene {
-    pub fn new(gfx: &Rc<Gfx>, shots: &Shots, i: usize, t: &Tokens) -> Result<Scene> {
-        let shot = &shots.0[i];
-        let screen = shot.screen;
+    /// The shot is of all of the screen, or of a part of it that is drawn on; around that it is empty.
+    pub fn new(gfx: &Rc<Gfx>, shot: &Shot, screen: Screen, t: &Tokens) -> Result<Scene> {
         let (w, h) = (screen.area.w as f32, screen.area.h as f32);
         let c = &gfx.compositor;
         let root = c.CreateContainerVisual()?;
         root.SetSize(v2(w, h))?;
         let picture = gfx.layer()?;
-        picture.paint(w, h, 1.0, |p| p.pixels(screen.area.w as u32, screen.area.h as u32, &shot.bgra, (0, 0)))?;
+        let at = shot.screen.area;
+        picture.paint(at.w as f32, at.h as f32, 1.0, |p| p.pixels(at.w as u32, at.h as u32, &shot.bgra, (0, 0)))?;
+        picture.visual.SetOffset(v3((at.x - screen.area.x) as f32, (at.y - screen.area.y) as f32))?;
+        if at != screen.area {
+            let ground = c.CreateSpriteVisual()?;
+            ground.SetSize(v2(w, h))?;
+            // The dark lies over it, so it is a little lighter than it looks.
+            ground.SetBrush(&c.CreateColorBrushWithColor(ui_color(rgb(if t.palette.dark { 0x34363f } else { 0xffffff })))?)?;
+            root.Children()?.InsertAtTop(&ground)?;
+        }
         let light = Light::new(gfx, (w, h), screen.scale, t)?;
         let clip = c.CreateContainerVisual()?;
         clip.SetClip(&c.CreateInsetClip()?)?;

@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::{Component, Path, Prefix};
 
 /// The event of the module, a [`Files`].
 pub const FILES: &str = "files";
@@ -69,6 +70,11 @@ impl Files {
     }
 }
 
+/// Whether a path begins with a drive. One into the network would make Windows sign in at whatever computer it names.
+pub fn on_drive(path: &Path) -> bool {
+    matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))) && path.is_absolute()
+}
+
 /// What makes one newer than the other.
 pub fn newer(f: &File) -> (u64, u64) {
     (f.time, f.id)
@@ -106,5 +112,7 @@ mod tests {
         odd["files"][1] = json!({ "id": "one" });
         assert_eq!(Files::read(&odd).files.iter().map(|f| f.kind).collect::<Vec<_>>(), [FileKind::Unknown]);
         assert_eq!(Files::read(&json!({})), Files::default());
+        let on = |p: &str| on_drive(Path::new(p));
+        assert!(on(r"C:\a.png") && !on(r"\\host\share\a.png") && !on("a.png") && !on("C:a.png") && !on(""));
     }
 }

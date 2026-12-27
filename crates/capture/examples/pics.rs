@@ -30,16 +30,21 @@ fn main() -> Result<()> {
     if arg.as_deref() == Some("--measure") {
         return [(2560, 1440, 1.25), (3840, 2160, 1.5)].into_iter().try_for_each(|(w, h, s)| measure(w, h, s));
     }
-    let to = arg.map_or_else(|| PathBuf::from("target/pics"), PathBuf::from);
+    let only = arg.as_deref() == Some("--easel");
+    let to = arg.filter(|_| !only).map_or_else(|| PathBuf::from("target/pics"), PathBuf::from);
     std::fs::create_dir_all(&to).expect("the folder can be made");
     let gfx = Gfx::new()?;
+    if only {
+        return easel(&gfx, &to);
+    }
     for (look, dark) in [("dark", true), ("light", false)] {
         for scale in [1.0, 1.5] {
             all(&gfx, &to, &format!("{look}-{:.0}", scale * 100.0), dark, scale)?;
         }
     }
     each_tool(&gfx, &to)?;
-    two(&gfx, &to)
+    two(&gfx, &to)?;
+    easel(&gfx, &to)
 }
 
 fn tokens(dark: bool) -> Tokens {
@@ -305,6 +310,28 @@ fn two(gfx: &Rc<Gfx>, to: &Path) -> Result<()> {
     f.moved(300, 560, NONE);
     f.up(300, 560, NONE);
     both(&mut f, "two-screens-chosen")
+}
+
+/// A saved picture to draw on: one that fits, and one that is larger than the screen.
+fn easel(gfx: &Rc<Gfx>, to: &Path) -> Result<()> {
+    for (name, dark, scale, (w, h)) in [("dark-100", true, 1.0, (720, 420)), ("light-150", false, 1.5, (2600, 1900))] {
+        let bgra = gfx.offscreen(w, h, 1.0, |p| paint_desktop(p, w as f32, h as f32, dark))?;
+        let on = Screen { area: area(0, 0, (1280.0 * scale) as i32, (800.0 * scale) as i32), scale };
+        let (mut f, view) = mantel_capture::easel::front(gfx, Picture { w, h, bgra }, on, (300, 300), tokens(dark), true)?;
+        let a = f.session.lit().unwrap_or_default();
+        let at = |x: f32, y: f32| (a.x as f32 + a.w as f32 * x, a.y as f32 + a.h as f32 * y);
+        let mut hand = Hand(&mut f, 1.0);
+        hand.press("Arrow")?;
+        hand.draw(&[at(0.3, 0.8), at(0.5, 0.5)])?;
+        f.refresh()?;
+        wait(Duration::from_millis(900));
+        // The compositor scales what is under the root, so it needs one around it to be seen like on the screen.
+        let around = gfx.compositor.CreateContainerVisual()?;
+        around.SetSize(windows_numerics::Vector2 { X: view.screen.area.w as f32, Y: view.screen.area.h as f32 })?;
+        around.Children()?.InsertAtTop(&f.scenes[0].root)?;
+        keep(to, &format!("easel-{name}"), &seen(&around)?)?;
+    }
+    Ok(())
 }
 
 /// Bytes that belong to this program alone, and what of it is in memory.

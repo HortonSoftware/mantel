@@ -2,7 +2,9 @@
 //! is made again from them.
 use crate::png;
 use crate::shots::Picture;
+use mantel_protocol::files::{File, FileKind, Files, LATEST, PAGE};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,6 +14,8 @@ use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 const LIST: &str = "index.json";
+/// Small pictures of the pictures, each called like its file. They can be made anew at any time.
+const THUMBS: &str = "thumbs";
 /// What every name begins with.
 const NAME: &str = "Capture ";
 
@@ -23,6 +27,9 @@ pub struct Entry {
     pub h: u32,
     /// Milliseconds since 1970.
     pub time: u64,
+    /// 0 in a list from before this was kept, until it is looked up.
+    #[serde(default)]
+    pub bytes: u64,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct List {
@@ -30,6 +37,20 @@ struct List {
     /// Ids are never used twice.
     next: u64,
     pictures: Vec<Entry>,
+}
+
+/// A picture as the files that will be on the disk.
+pub struct Made {
+    w: u32,
+    h: u32,
+    png: Vec<u8>,
+    thumb: Option<Vec<u8>>,
+}
+impl Made {
+    pub fn of(p: &Picture) -> io::Result<Made> {
+        // Without a small one the large one is shown, only slower.
+        Ok(Made { w: p.w, h: p.h, png: png::encode(p).map_err(io::Error::other)?, thumb: png::thumb(p).ok() })
+    }
 }
 
 pub struct Store {
@@ -73,25 +94,34 @@ impl Store {
     fn meet(&mut self) -> io::Result<()> {
         let was = self.list.pictures.clone();
         let folder = self.folder.clone();
-        self.list.pictures.retain(|e| folder.join(&e.file).is_file());
+        // One look at the folder and not one for each file, because there may be thousands.
+        let mut there: HashMap<String, fs::Metadata> = fs::read_dir(&folder)?.flatten().filter_map(|f| Some((f.file_name().into_string().ok()?, f.metadata().ok().filter(|m| m.is_file())?))).collect();
+        self.list.pictures.retain_mut(|e| {
+            there.remove(&e.file).is_some_and(|m| {
+                e.bytes = m.len();
+                true
+            })
+        });
         self.list.next = self.list.next.max(1 + self.list.pictures.iter().map(|e| e.id).max().unwrap_or(0));
         let mut new = vec![];
-        for f in fs::read_dir(&folder)?.flatten() {
-            let Ok(name) = f.file_name().into_string() else { continue };
-            if !name.to_ascii_lowercase().ends_with(".png") || self.list.pictures.iter().any(|e| e.file == name) {
-                continue;
-            }
+        for (name, m) in there.into_iter().filter(|(name, _)| name.to_ascii_lowercase().ends_with(".png")) {
             let mut head = [0; 24];
-            let size = fs::File::open(f.path()).and_then(|mut f| f.read_exact(&mut head)).ok().and_then(|()| png::size(&head));
-            let time = f.metadata().and_then(|m| m.modified()).map_or(0, since);
-            new.extend(size.map(|(w, h)| Entry { id: 0, file: name, w, h, time }));
+            let size = fs::File::open(folder.join(&name)).and_then(|mut f| f.read_exact(&mut head)).ok().and_then(|()| png::size(&head));
+            let time = m.modified().map_or(0, since);
+            new.extend(size.map(|(w, h)| Entry { id: 0, file: name, w, h, time, bytes: m.len() }));
         }
-        new.sort_by_key(|e| e.time);
+        new.sort_by(|a, b| (a.time, &a.file).cmp(&(b.time, &b.file)));
         for e in new {
             self.list.pictures.push(Entry { id: self.list.next, ..e });
             self.list.next += 1;
         }
-        self.list.pictures.sort_by_key(|e| e.time);
+        self.list.pictures.sort_by_key(|e| (e.time, e.id));
+        for f in fs::read_dir(folder.join(THUMBS)).into_iter().flatten().flatten() {
+            let of = f.file_name().to_string_lossy().trim_end_matches(".jpg").to_string();
+            if !folder.join(of).is_file() {
+                let _ = fs::remove_file(f.path());
+            }
+        }
         if self.list.pictures != was {
             self.keep()?;
         }
@@ -113,13 +143,50 @@ impl Store {
         self.list.pictures.iter().find(|e| e.id == id)
     }
 
-    pub fn add(&mut self, p: &Picture) -> io::Result<Entry> {
-        self.add_file(p.w, p.h, &png::encode(p).map_err(io::Error::other)?, now())
+    fn thumb(&self, e: &Entry) -> PathBuf {
+        self.folder.join(THUMBS).join(format!("{}.jpg", e.file))
+    }
+    /// As others see it.
+    fn file(&self, e: &Entry) -> File {
+        let text = |p: PathBuf| p.to_string_lossy().into_owned();
+        let name = Path::new(&e.file).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        File {
+            id: e.id,
+            kind: FileKind::Picture,
+            path: text(self.path(e)),
+            thumb: Some(self.thumb(e)).filter(|t| t.is_file()).map(text),
+            name,
+            time: e.time,
+            width: e.w,
+            height: e.h,
+            bytes: e.bytes,
+            seconds: None,
+        }
+    }
+    /// The newest ones, and how many there are.
+    pub fn latest(&self) -> Files {
+        Files { files: self.list.pictures.iter().rev().take(LATEST).map(|e| self.file(e)).collect(), count: Some(self.list.pictures.len() as u64) }
+    }
+    /// The next ones after a picture, newest first. `None` if there is no such picture any more.
+    pub fn older(&self, before: Option<u64>, limit: usize) -> Option<Files> {
+        let end = match before {
+            Some(id) => self.list.pictures.iter().position(|e| e.id == id)?,
+            None => self.list.pictures.len(),
+        };
+        Some(Files { files: self.list.pictures[..end].iter().rev().take(limit.min(PAGE)).map(|e| self.file(e)).collect(), count: None })
+    }
+
+    pub fn add(&mut self, p: &Made) -> io::Result<Entry> {
+        let e = self.add_file(p.w, p.h, &p.png, now())?;
+        if let Some(t) = &p.thumb {
+            let _ = fs::create_dir_all(self.folder.join(THUMBS)).and_then(|()| write(&self.thumb(&e), t));
+        }
+        Ok(e)
     }
     fn add_file(&mut self, w: u32, h: u32, file: &[u8], time: u64) -> io::Result<Entry> {
         let name = name(time);
         let free = (1..).map(|n| if n == 1 { format!("{name}.png") } else { format!("{name} ({n}).png") }).find(|f| !self.folder.join(f).exists());
-        let e = Entry { id: self.list.next, file: free.unwrap_or_default(), w, h, time };
+        let e = Entry { id: self.list.next, file: free.unwrap_or_default(), w, h, time, bytes: file.len() as u64 };
         write(&self.path(&e), file)?;
         self.list.next += 1;
         self.list.pictures.push(e.clone());
@@ -134,6 +201,7 @@ impl Store {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
+        let _ = fs::remove_file(self.thumb(&e));
         self.list.pictures.retain(|e| e.id != id);
         self.keep()?;
         Ok(true)
@@ -226,6 +294,36 @@ mod tests {
         assert!(folder.join("index.broken.json").exists());
         let left: Vec<_> = fs::read_dir(&folder).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().ends_with(".new")).collect();
         assert!(left.is_empty(), "nothing half written stays");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+    #[test]
+    fn files_are_offered_newest_first_and_in_pages() {
+        let folder = scratch("offered");
+        let mut s = Store::open(&folder).unwrap();
+        let made = Made::of(&Picture { w: 1200, h: 600, bgra: vec![200; 1200 * 600 * 4] }).unwrap();
+        let first = s.add(&made).unwrap();
+        // The same time for all of the rest, so the ids decide.
+        for _ in 0..LATEST + 10 {
+            s.add_file(2, 1, &small(), first.time + 5000).unwrap();
+        }
+        let latest = s.latest();
+        assert_eq!((latest.files.len(), latest.count), (LATEST, Some(LATEST as u64 + 11)));
+        assert!(latest.files.windows(2).all(|w| mantel_protocol::files::newer(&w[0]) > mantel_protocol::files::newer(&w[1])));
+        let rest = s.older(latest.files.last().map(|f| f.id), 500).unwrap();
+        assert_eq!(rest.files.iter().map(|f| f.id).collect::<Vec<_>>(), (1..=11).rev().collect::<Vec<_>>());
+        assert_eq!(s.older(Some(6), 2).unwrap().files.iter().map(|f| f.id).collect::<Vec<_>>(), [5, 4]);
+        assert!(s.older(Some(9999), 2).is_none());
+        let one = rest.files.last().unwrap();
+        assert_eq!((one.width, one.height, one.bytes), (1200, 600, fs::metadata(&one.path).unwrap().len()));
+        assert!(one.name.starts_with(NAME) && !one.name.ends_with(".png"));
+        let small = png::load(Path::new(one.thumb.as_ref().unwrap())).unwrap();
+        assert_eq!((small.w, small.h), (480, 240));
+        // The small one goes with the large one, also if somebody else took that away.
+        assert!(s.delete(1).unwrap() && !Path::new(one.thumb.as_ref().unwrap()).exists());
+        let e = s.add(&made).unwrap();
+        fs::remove_file(s.path(&e)).unwrap();
+        let s = Store::open(&folder).unwrap();
+        assert!(!s.thumb(&e).exists() && s.get(e.id).is_none());
         fs::remove_dir_all(&folder).unwrap();
     }
     #[test]

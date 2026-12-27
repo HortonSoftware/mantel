@@ -55,7 +55,7 @@ pub struct Front {
 
 impl Front {
     pub fn new(gfx: &Rc<Gfx>, session: Session, tokens: Tokens, glass: bool) -> Result<Front> {
-        let scenes = (0..session.screens.len()).map(|i| Scene::new(gfx, &session.shots, i, &tokens)).collect::<Result<_>>()?;
+        let scenes = (0..session.screens.len()).map(|i| Scene::new(gfx, &session.shots.0[i], session.screens[i], &tokens)).collect::<Result<_>>()?;
         let mut f = Front { gfx: gfx.clone(), session, tokens, glass, scenes, bars: HashMap::new(), over: None, held: None, keys: None, rest: None, warm: false, copied: false, trouble: None };
         f.refresh()?;
         Ok(f)
