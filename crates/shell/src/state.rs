@@ -1046,7 +1046,9 @@ impl State {
     fn installed(&self, key: &str) -> Option<&os::apps::App> {
         let same = |a: &str| a.eq_ignore_ascii_case(key);
         let id = |a: &&os::apps::App| same(&a.id) || a.id.split_once('!').is_some_and(|(p, _)| same(p));
-        self.apps.iter().find(id).or_else(|| self.apps.iter().find(|a| same(&a.name)))
+        // A module of ours that is called the same is another thing.
+        let all = || self.apps.iter().filter(|a| !a.id.starts_with(smooth_core::ext::APP));
+        all().find(id).or_else(|| all().find(|a| same(&a.name)))
     }
     /// What a click on a notice is, wherever it is shown.
     pub fn click(&self, at: &ItemRef, n: &Notice) -> Act {
@@ -1297,7 +1299,7 @@ mod tests {
         });
         st.ext.hear(News::Items("phone".into(), read(&all)));
         let app = |id: &str, name: &str| os::apps::App { id: id.into(), name: name.into(), ..Default::default() };
-        st.apps = vec![app("maker.chat_1a2b!App", "Chat for you"), app("two", "Chat Two"), app("Maker.Chat_1a2bc!App", "Chats")];
+        st.apps = vec![app("maker.chat_1a2b!App", "Chat for you"), app("two", "Chat Two"), app("Maker.Chat_1a2bc!App", "Chats"), app(&format!("{}gone", smooth_core::ext::APP), "Gone")];
         st.gather();
         let click = |st: &State, id: &str| st.click(&at("phone", id), st.notice(&at("phone", id)).unwrap());
         assert!(matches!(click(&st, "package"), Act::Lead(_, Lead::App(a), Some(_)) if a == "maker.chat_1a2b!App"));
