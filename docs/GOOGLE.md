@@ -36,7 +36,8 @@ An account of a company or school may not be allowed to do this. That is up to i
 client ID and secret stay for the next time; `sign_out` with `{"client": true}` deletes them, too. To be rid of all of it, also delete the project in the
 Google console.
 
-If Google could not be told, the access can be removed at <https://myaccount.google.com/connections>.
+If Google could not be told, `sign_out` once more tries it again until Mantel ends. The access can also be removed at
+<https://myaccount.google.com/connections>.
 
 ## What it may do and what it keeps
 
@@ -60,10 +61,15 @@ Google has not confirmed. Mails, events and tasks are only in memory. There is n
   Gmail: `history.list`; 404 leads to a full look. The next 13 days of the calendar are known, and the 25 newest unread mails.
 - **Changes made here** show at once. Each is written down before it is sent. If the answer is lost, Google is asked whether it was
   done, and only if not it is sent again, five times at most. A new event has an id from here, so it cannot come twice. A new task cannot
-  have one; it is found by its name and day among those that were not there before.
+  have one; it is found by its name and day among those that were not there before, for which Google is asked just before it is
+  sent. Of two new tasks with the same name the second waits for the first.
+- **Undone elsewhere while the answer was lost.** That stays. Gmail tells it by its history. For tasks and events nobody can tell it
+  from another change, so it is not sent again and a notice says so.
+- **Archiving** takes the conversation as it was shown. A reply that came since stays in the inbox.
+- **Reminders** have a thread of their own and do not wait for answers of Google.
 - **Changed on both sides.** Different fields: both stay. The same time or title of an event: Google's stays, and a notice says so. The
   same field of a task: the last one wins, for Google offers nothing better there.
-- **Events with guests** are not changed from here, for that would concern others.
+- **Events with guests** are not changed from here, for that would concern others. If guests came after the last look, a notice says so.
 - **Tasks have no time.** Google throws it away, so there are no reminders for them.
 - **Dismissing a mail notice** only hides it. *Mark read* is a button of its own. What is read elsewhere loses its notice at the next
   look.
