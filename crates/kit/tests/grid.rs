@@ -15,18 +15,19 @@ struct Desk {
     st: State,
     keys: Vec<u64>,
     asked: usize,
+    eager: bool,
     rec: Record<Do>,
     _drawing: system::Drawing,
 }
 impl Desk {
     fn new(n: u64) -> Self {
         let drawing = system::prepare_thread().unwrap();
-        let mut d = Self { gfx: Gfx::new().unwrap(), st: State::default(), keys: (0..n).collect(), asked: 0, rec: Record::default(), _drawing: drawing };
+        let mut d = Self { gfx: Gfx::new().unwrap(), st: State::default(), keys: (0..n).collect(), asked: 0, eager: false, rec: Record::default(), _drawing: drawing };
         d.pass();
         d
     }
     fn pass(&mut self) {
-        let (keys, asked) = (&self.keys, &mut self.asked);
+        let (keys, asked, eager) = (&self.keys, &mut self.asked, self.eager);
         // Seven to a day, three to a row.
         let parts: Vec<usize> = keys.chunks(7).map(<[u64]>::len).collect();
         let cells = Rc::new(Cells::new(330.0, 100.0, 0.5, 10.0, 10.0, 30.0, &parts));
@@ -37,6 +38,9 @@ impl Desk {
                 *asked += 1;
                 ui.cell(id, r, 8.0, &format!("File {}", keys[i]), "", false, Do::Cell(keys[i]));
             });
+            if eager {
+                ui.eager("grid");
+            }
         })
         .unwrap();
     }
@@ -98,4 +102,18 @@ fn a_cell_is_pulled_out_and_a_click_beside_the_cells_is_told() {
     d.st.pointer_down(&d.rec, 300.0, 290.0, NONE);
     assert_eq!(d.st.pointer_up(&d.rec, 300.0, 290.0).act.map(|a| a.action), Some(Do::Beside));
     assert_eq!(d.focus(), "File 1", "the focus stays");
+}
+#[test]
+fn in_an_eager_grid_every_arrow_and_a_right_click_beside_the_cells_are_told() {
+    let mut d = Desk::new(8);
+    d.press(Key::Tab, NONE);
+    assert_eq!(d.press(Key::Right, NONE), None);
+    assert_eq!(d.st.context(&d.rec, 300.0, 290.0).menu, None);
+    d.eager = true;
+    d.pass();
+    assert_eq!(d.press(Key::Right, NONE), Some((Do::Beside, Some(Value::Span(1, 2)))));
+    assert_eq!((d.st.way(), d.focus()), (Way::Key(Key::Right, NONE), "File 2".into()));
+    let grid = "grid".into();
+    assert_eq!(d.st.context(&d.rec, 300.0, 290.0).menu, Some((grid, Do::Beside, 300.0, 290.0)));
+    assert_eq!(d.focus(), "File 2", "the focus stays");
 }

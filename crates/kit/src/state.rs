@@ -24,6 +24,11 @@ pub enum Key {
     Menu,
     Delete,
     Backspace,
+    /// The two buttons at the side of a mouse, and the keys for them that some keyboards have.
+    Back,
+    Forward,
+    /// F1 to F12.
+    F(u8),
     Char(char),
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -42,7 +47,7 @@ pub enum Value {
     Pick(usize),
     /// The letter of a field in front of which the caret should go. With `true` the mark reaches from where it was to there.
     Letter(usize, bool),
-    /// In a grid: the Shift key and an arrow went from the first to the second.
+    /// In a grid: the Shift key and an arrow went from the first to the second. In an eager one any arrow does, see [`crate::Ui::eager`].
     Span(usize, usize),
     /// All of a field at once, from a screen reader or a program that dictates.
     Text(String),
@@ -429,8 +434,9 @@ impl State {
     }
     pub fn context<A: Clone>(&mut self, rec: &Record<A>, x: f32, y: f32) -> Step<A> {
         let Some((id, action)) = rec.hit(x, y, self).filter(|s| s.can_act()).and_then(|s| Some((s.id, s.action.clone()?))) else { return Step::default() };
-        if rec.group(id).is_some() {
-            return Step::default();
+        if let Some(g) = rec.group(id) {
+            // Beside the cells. The focus stays on one of them.
+            return if g.eager { Step { menu: Some((id, action, x, y)), paint: true, ..Step::used() } } else { Step::default() };
         }
         self.focus_on(rec, id);
         Step { menu: Some((id, action, x, y)), paint: true, ..Step::used() }
@@ -550,7 +556,7 @@ impl State {
             GroupKind::Grid => {
                 let to = g.cells.as_ref()?.step(i, key, rec.strip(g.id).map_or(0.0, |s| s.view.h))?;
                 let paint = self.focus_row(rec, g.id, to);
-                let mark = rec.spot(g.id).filter(|_| shift).and_then(|s| s.action.clone());
+                let mark = rec.spot(g.id).filter(|_| shift || g.eager).and_then(|s| s.action.clone());
                 Some(mark.map_or_else(|| Step { paint, ..Step::used() }, |a| Step::act(g.id, a, Some(Value::Span(i, to)))))
             }
             GroupKind::Choice => {

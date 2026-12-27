@@ -41,6 +41,12 @@ pub trait App: 'static {
     /// Draw into `area`, which lies below the title. Called again whenever something may look different, so it changes nothing.
     fn view(&mut self, ui: &mut Ui<Self::Action>, area: Rect);
     fn act(&mut self, act: Act<Self::Action>, st: &mut State, window: Handle);
+    /// Once before each painting. Here a program takes in what is new, and moves scrolling and focus along with it.
+    fn before(&mut self, _st: &mut State, _window: Handle) {}
+    /// What the window is called now, if that changes. Asked after [`App::before`].
+    fn title(&self) -> Option<String> {
+        None
+    }
     /// A key that no control had a use for, such as a letter for the field with the focus. True if it changed something.
     fn key(&mut self, _key: Key, _mods: Mods, _st: &mut State, _window: Handle) -> bool {
         false
@@ -80,10 +86,12 @@ pub struct Options {
     pub words: [String; 4],
     /// How the bar looks, if that is known before the window is there. Later it is [`Handle::look`].
     pub look: Option<Look>,
+    /// Keys that the program wants when Alt is held. The others stay with Windows.
+    pub alts: Vec<Key>,
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { title: String::new(), size: (760.0, 560.0), least: (360.0, 240.0), resizable: true, words: ["Minimise", "Maximise", "Restore", "Close"].map(Into::into), look: None }
+        Self { title: String::new(), size: (760.0, 560.0), least: (360.0, 240.0), resizable: true, words: ["Minimise", "Maximise", "Restore", "Close"].map(Into::into), look: None, alts: vec![] }
     }
 }
 
@@ -208,6 +216,7 @@ struct Shell<P: App> {
     inside: Cell<bool>,
     high: Cell<Option<u16>>,
     least: (f32, f32),
+    alts: Vec<Key>,
     /// Outside of the host, because screen readers also ask while that is busy, and "nothing here" would be remembered.
     uia: OnceCell<Arc<Shared>>,
 }
@@ -260,6 +269,7 @@ impl<P: App> Window<P> {
                 inside: Default::default(),
                 high: Default::default(),
                 least: options.least,
+                alts: options.alts.clone(),
                 uia: OnceCell::new(),
             });
             let mut style = WS_OVERLAPPEDWINDOW;
@@ -608,6 +618,12 @@ impl<P: App> Host<P> {
             return Ok(());
         }
         let now = now();
+        self.app.before(&mut self.state, self.window);
+        if let Some(t) = self.app.title().filter(|t| *t != self.options.title) {
+            // SAFETY: the text lives through the call.
+            let _ = unsafe { SetWindowTextW(self.hwnd(), &HSTRING::from(&t)) };
+            self.options.title = t;
+        }
         let (size, maximised) = (self.size, self.maximised());
         let (app, o) = (&mut self.app, &self.options);
         self.rec = self.stage.paint(&self.tokens, self.live, &mut self.state, now, &mut |ui| {
@@ -731,8 +747,12 @@ pub fn key_of(vk: u16, m: Mods) -> Option<Key> {
         VK_BACK => Key::Backspace,
         VK_APPS => Key::Menu,
         VK_F10 if m.shift => Key::Menu,
-        // With Alt as well it is AltGr, which types.
-        VIRTUAL_KEY(c @ (0x30..=0x39 | 0x41..=0x5a)) if m.ctrl && !m.alt => Key::Char((c as u8 as char).to_ascii_lowercase()),
+        VK_BROWSER_BACK => Key::Back,
+        VK_BROWSER_FORWARD => Key::Forward,
+        // F10 is for the menu of a window.
+        VIRTUAL_KEY(f @ 0x70..=0x7b) if f != VK_F10.0 => Key::F((f - 0x6f) as u8),
+        // With both it is AltGr, which types.
+        VIRTUAL_KEY(c @ (0x30..=0x39 | 0x41..=0x5a)) if m.ctrl != m.alt => Key::Char((c as u8 as char).to_ascii_lowercase()),
         _ => return None,
     })
 }
@@ -869,6 +889,11 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
                 done
             }
             WM_CAPTURECHANGED => put(Event::Lost),
+            // Said to be handled, or Windows would turn it into a command for the program once more.
+            WM_XBUTTONUP | WM_NCXBUTTONUP => {
+                put(Event::Key(Some(if (wp.0 >> 16) as u16 == XBUTTON1 { Key::Back } else { Key::Forward }), mods()));
+                Some(LRESULT(1))
+            }
             WM_RBUTTONUP => put(Event::Context(here.0, here.1)),
             // To Windows the button that maximises is a part of the frame.
             WM_NCMOUSEMOVE => {
@@ -911,7 +936,7 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
                 let held = mods();
                 let k = key_of(wp.0 as u16, held);
                 let system = m == WM_SYSKEYDOWN && k != Some(Key::Menu);
-                put(Event::Key(k.filter(|_| !system), Mods { repeat: lp.0 & (1 << 30) != 0, ..held }));
+                put(Event::Key(k.filter(|k| !system || (held.alt && sh.alts.contains(k))), Mods { repeat: lp.0 & (1 << 30) != 0, ..held }));
                 // Alt+F4 and Alt+Space are for Windows.
                 if system {
                     None
@@ -919,6 +944,8 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
                     done
                 }
             }
+            // The letter of a key that the program has had already. Windows would look for a menu and beep.
+            WM_SYSCHAR if char::from_u32(wp.0 as u32).is_some_and(|c| sh.alts.contains(&Key::Char(c.to_ascii_lowercase()))) => done,
             WM_CHAR => {
                 let unit = wp.0 as u16;
                 let before = sh.high.take();
@@ -1027,6 +1054,9 @@ mod tests {
         assert_eq!(key_of(0x51, Mods { alt: true, ..ctrl }), None, "AltGr+Q types a sign");
         assert_eq!(key_of(VK_F10.0, Mods { shift: true, ..Default::default() }), Some(Key::Menu));
         assert_eq!(key_of(VK_F10.0, Mods::default()), None);
+        assert_eq!((key_of(VK_F5.0, Mods::default()), key_of(VK_F12.0, Mods::default())), (Some(Key::F(5)), Some(Key::F(12))));
+        assert_eq!(key_of(0x44, Mods { alt: true, ..Default::default() }), Some(Key::Char('d')), "only for a program that wants it");
+        assert_eq!(key_of(VK_BROWSER_BACK.0, Mods::default()), Some(Key::Back));
     }
     #[test]
     fn screen_readers_follow_the_focus_and_scrolling_without_painting() {

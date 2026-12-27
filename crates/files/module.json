@@ -6,7 +6,8 @@
   "program": "mantel-files.exe",
   "data_version": 1,
   "commands": [
-    { "name": "open", "about": "Opens a window on a folder, or on the start page.", "input": { "type": "object", "additionalProperties": false, "properties": { "folder": { "type": "string", "minLength": 1 } } }, "sensitive": true }
+    { "name": "open", "about": "Opens a window on a folder, or on the start page.", "input": { "type": "object", "additionalProperties": false, "properties": { "folder": { "type": "string", "minLength": 1 } } }, "sensitive": true },
+    { "name": "find", "about": "Finds folders and drives by name, or the folder of a path.", "sensitive": true, "search": true }
   ],
   "events": [{ "name": "items", "about": "Files in Start." }],
   "needs": [{ "what": "files", "why": "To show what is in the folders you open." }, { "what": "clipboard", "why": "To copy files for other programs." }]

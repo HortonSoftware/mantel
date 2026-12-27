@@ -126,6 +126,8 @@ pub struct Group {
     /// The row that had the focus last, looked up anew in every pass because lists change.
     pub current: Option<(usize, Id)>,
     pub cells: Option<Rc<Cells>>,
+    /// See [`crate::Ui::eager`].
+    pub eager: bool,
 }
 impl Group {
     /// From where to where one of a list or a grid reaches, from the top of the content.

@@ -289,7 +289,7 @@ impl<A: Clone> Ui<'_, '_, A> {
         self.surface_as(r, Corner::Control, well, self.t.edge(Fill::Well));
         let (radius, count) = (self.t.corner(Corner::Inner), options.len());
         self.spot(id, r, Role::Choice, name);
-        self.rec.groups.push(Group { id, kind: GroupKind::Choice, count, step: 0.0, current: None, cells: None });
+        self.rec.groups.push(Group { id, kind: GroupKind::Choice, count, step: 0.0, current: None, cells: None, eager: false });
         let cells = r.inset(3.0, 3.0).columns(count.max(1), 0.0);
         if let Some(c) = cells.get(chosen).filter(|_| chosen < count) {
             self.mover(id, *c, self.t.fill(Fill::Raised), Shape::Slab { radius, under: true });
@@ -311,7 +311,7 @@ impl<A: Clone> Ui<'_, '_, A> {
     pub fn signs(&mut self, id: impl Into<Id>, r: Rect, name: &str, all: &[(Rect, String, bool)], action: A) {
         let id = id.into();
         self.spot(id, r, Role::Choice, name);
-        self.rec.groups.push(Group { id, kind: GroupKind::Choice, count: all.len(), step: 0.0, current: None, cells: None });
+        self.rec.groups.push(Group { id, kind: GroupKind::Choice, count: all.len(), step: 0.0, current: None, cells: None, eager: false });
         for (i, (r, name, on)) in all.iter().enumerate() {
             self.member(id, i, |ui| {
                 let s = ui.spot(id.with(i as u64), *r, Role::Option, name);
@@ -451,7 +451,7 @@ impl<A: Clone> Ui<'_, '_, A> {
         // The row with the focus may have moved. It is only looked for if it is not where it was.
         let current = self.st.current(id).and_then(|(i, k)| if i < rows.count && key(i) == k { Some(i) } else { (0..rows.count).find(|i| key(*i) == k) }.map(|i| (i, k)));
         self.spot(id, view, Role::List, name);
-        self.rec.groups.push(Group { id, kind: GroupKind::List, count: rows.count, step, current, cells: None });
+        self.rec.groups.push(Group { id, kind: GroupKind::List, count: rows.count, step, current, cells: None, eager: false });
         self.strip(id, view, Some(total), |ui, (from, to)| {
             let first = (from / step).floor().max(0.0) as usize;
             for i in (first..rows.count).take_while(|i| (*i as f32) * step < to) {
@@ -481,7 +481,7 @@ impl<A: Clone> Ui<'_, '_, A> {
         let of = |i: usize| id.with(key(i));
         let current = self.st.current(id).and_then(|(i, k)| if i < count && of(i) == k { Some(i) } else { (0..count).find(|i| of(*i) == k) }.map(|i| (i, k)));
         self.spot(id, view, Role::List, name).action = Some(action);
-        self.rec.groups.push(Group { id, kind: GroupKind::Grid, count, step: 0.0, current, cells: Some(cells.clone()) });
+        self.rec.groups.push(Group { id, kind: GroupKind::Grid, count, step: 0.0, current, cells: Some(cells.clone()), eager: false });
         self.strip(id, view, Some(cells.total), |ui, (from, to)| {
             for (i, r) in cells.heads(from, to) {
                 head(ui, i, r);
@@ -491,6 +491,15 @@ impl<A: Clone> Ui<'_, '_, A> {
             }
             cells.total
         });
+    }
+    /// For a grid in which the arrows choose, as with files. Every arrow in it comes as [`Value::Span`](crate::Value::Span), and
+    /// [`State::way`](crate::State::way) tells whether the Shift key was down; and a right click beside the cells asks for a menu with the
+    /// action of the grid. Call it after the grid.
+    pub fn eager(&mut self, id: impl Into<Id>) {
+        let id = id.into();
+        if let Some(g) = self.rec.groups.iter_mut().rev().find(|g| g.id == id) {
+            g.eager = true;
+        }
     }
     /// One of the cells of a grid. What is drawn there is up to the program.
     #[allow(clippy::too_many_arguments)]
@@ -516,7 +525,7 @@ impl<A: Clone> Ui<'_, '_, A> {
         let id = id.into();
         let t = self.t;
         self.spot(id, r, Role::Menu, name);
-        self.rec.groups.push(Group { id, kind: GroupKind::Menu, count: lines.len(), step: 0.0, current: self.st.current(id), cells: None });
+        self.rec.groups.push(Group { id, kind: GroupKind::Menu, count: lines.len(), step: 0.0, current: self.st.current(id), cells: None, eager: false });
         let mut a = r.inset(MENU_PAD, MENU_PAD);
         for (i, l) in lines.iter().enumerate() {
             if l.apart && i > 0 {
