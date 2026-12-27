@@ -1,12 +1,14 @@
 //! Everything the module can do, without the bar and without a window of its own. One thread opens sets; it sleeps until it is asked, and
 //! between two steps until something happens.
 use crate::desk::World;
-use crate::geom::Screen;
+use crate::geom::{pair, Screen};
 use crate::lock;
 use crate::matching::*;
 use crate::opening::{words, Opening, Order};
 use crate::set::*;
 use crate::store::{lived, Snap, Store, GONE};
+use crate::tiles::{asks, tiles, Tiles};
+use mantel_protocol::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -42,6 +44,7 @@ enum Word {
 }
 
 type Told = Box<dyn Fn(bool) + Send + Sync>;
+type Tiling = Arc<dyn Fn(&str, Value) -> Option<Value> + Send + Sync>;
 
 pub struct Work {
     pub store: Mutex<Store>,
@@ -57,6 +60,8 @@ pub struct Work {
     change: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Told when windows are about to be placed, and when that is over.
     busy: Mutex<Vec<Told>>,
+    /// Asks something of the module that arranges windows. It need not be there.
+    tiling: Mutex<Option<Tiling>>,
 }
 
 /// Between two looks at all windows.
@@ -80,6 +85,7 @@ impl Work {
             last: Mutex::default(),
             change: Mutex::default(),
             busy: Mutex::default(),
+            tiling: Mutex::default(),
         });
         let me = w.clone();
         std::thread::spawn(move || me.serve(from));
@@ -90,6 +96,28 @@ impl Work {
     }
     pub fn on_busy(&self, f: impl Fn(bool) + Send + Sync + 'static) {
         lock(&self.busy).push(Box::new(f));
+    }
+    pub fn on_tiling(&self, f: impl Fn(&str, Value) -> Option<Value> + Send + Sync + 'static) {
+        *lock(&self.tiling) = Some(Arc::new(f));
+    }
+    fn ask_tiling(&self, command: &str, input: Value) -> Option<Value> {
+        let f = lock(&self.tiling).clone()?;
+        f(command, input)
+    }
+    /// How windows are arranged on these screens now.
+    pub fn tiles(&self, screens: &[Screen]) -> Vec<Tiles> {
+        self.ask_tiling("state", json!({})).map(|s| tiles(&s, screens)).unwrap_or_default()
+    }
+    /// The windows are in their places. What was arranged is so again, with its stacks.
+    fn arrange(&self, o: &Opening) {
+        if o.set.tiles.is_empty() {
+            return;
+        }
+        if let Some(state) = self.ask_tiling("state", json!({})) {
+            for ask in asks(&o.set.tiles, &o.set.screens, &self.world.screens(), &state, &o.windows()) {
+                self.ask_tiling("set", ask);
+            }
+        }
     }
     fn changed(&self) {
         let f = lock(&self.change).clone();
@@ -202,12 +230,15 @@ impl Work {
             return Err("No windows are open.".into());
         }
         let key = lock(&self.store).free_key();
-        self.save(Set { id: 0, name: name.into(), key, screens, items })
+        let tiles = self.tiles(&screens);
+        self.save(Set { id: 0, name: name.into(), key, screens, items, tiles })
     }
     /// The windows of a set stay where they are now.
     pub fn update(&self, id: u64) -> Result<(), String> {
         let set = lock(&self.store).get(id).cloned().ok_or(GONE)?;
-        self.save(as_now(set, self.world.screens(), &self.world.windows())).map(drop)
+        let set = as_now(set, self.world.screens(), &self.world.windows());
+        let tiles = self.tiles(&set.screens);
+        self.save(Set { tiles, ..set }).map(drop)
     }
     pub fn open_now(&self) -> (Vec<Screen>, Vec<Item>) {
         let (screens, seen) = (self.world.screens(), self.world.windows());
@@ -235,7 +266,8 @@ impl Work {
             return;
         }
         let items = items_of(&seen, self.world.starts(&seen), &screens);
-        let set = Set { name: "Last windows".into(), screens, items, ..Set::default() };
+        let tiles = self.tiles(&screens);
+        let set = Set { name: "Last windows".into(), screens, items, tiles, ..Set::default() };
         {
             let mut store = lock(&self.store);
             // It took a moment to ask for all of it.
@@ -329,6 +361,10 @@ impl Work {
                 Err(RecvTimeoutError::Disconnected) => other = Some(Word::End),
             }
         }
+        if other.is_none() {
+            // Before anything is moved again, or it would be put where it was a moment ago.
+            self.arrange(&o);
+        }
         self.tell_busy(false);
         let ours = !matches!(other, Some(Word::Open(_)));
         if ours {
@@ -359,6 +395,7 @@ pub fn items_of(seen: &[Seen], starts: Vec<Option<What>>, screens: &[Screen]) ->
             place: Some(place_of(s, screens)),
             hand: false,
             lofty: s.lofty,
+            tile: Some(s.window),
         })
     };
     seen.iter().zip(starts).filter_map(one).collect()
@@ -367,10 +404,11 @@ pub fn items_of(seen: &[Seen], starts: Vec<Option<What>>, screens: &[Screen]) ->
 /// The set with the places of now. What is not open keeps its own, carried over to the screens of now.
 pub fn as_now(mut set: Set, screens: Vec<Screen>, seen: &[Seen]) -> Set {
     let there = found(&set, &screens, seen);
-    let targets = targets(&set, &screens);
+    let (targets, to) = (targets(&set, &screens), pair(&set.screens, &screens));
+    set.tiles.iter_mut().for_each(|t| t.screen = to.get(t.screen).copied().unwrap_or(0));
     for (i, item) in set.items.iter_mut().enumerate() {
         if let Some(s) = there.iter().find(|t| t.0 == i).map(|t| &seen[t.1]) {
-            (item.place, item.title, item.class) = (Some(place_of(s, &screens)), s.title.clone(), s.class.clone());
+            (item.place, item.title, item.class, item.tile) = (Some(place_of(s, &screens)), s.title.clone(), s.class.clone(), Some(s.window));
             // From now on it is known by more than its name.
             if !matches!(item.what, What::Folder { .. }) {
                 item.program = s.program.clone();
@@ -479,6 +517,44 @@ pub(crate) mod tests {
         assert_eq!((at("write.exe"), at("mail.exe"), lock(&m.starts).len()), (area(0, 100, 900, 600), area(-1900, 100, 900, 600), 1));
         assert_eq!((w.note(), lock(&busy).clone(), lock(&m.raised).len()), (None, vec![true, false], 1));
         assert!(w.open_key(2).is_err() && w.open(77).is_err());
+    }
+    #[test]
+    fn what_was_stacked_is_stacked_again() {
+        let f = Folder::new();
+        let (w, m) = made(&f);
+        lock(&m.windows)[1].area = area(0, 700, 900, 600);
+        // In the place of the module that arranges windows.
+        let asked = Arc::new(Mutex::new(vec![]));
+        let (a, busy) = (asked.clone(), Arc::new(AtomicBool::new(false)));
+        let b = busy.clone();
+        w.on_busy(move |on| b.store(on, Ordering::SeqCst));
+        w.on_tiling(move |command, input| {
+            if command == "set" {
+                assert!(busy.load(Ordering::SeqCst), "while nothing is moved");
+                lock(&a).push(input);
+            }
+            let tree = json!({ "across": false, "parts": [[1.0, 1], [2.0, 2]] });
+            Some(json!({ "screens": { "MAIN": { "on": true, "layout": "hand", "area": [0, 0, 2560, 1440], "windows": [1, 2], "sizes": {}, "tree": tree } } }))
+        });
+        let id = w.make("Work").unwrap();
+        // One comes back as another window.
+        lock(&m.windows).remove(1);
+        w.open(id).unwrap();
+        wait("the end", || w.going().is_none());
+        let new = lock(&m.windows).iter().find(|s| s.program.path == "mail.exe").unwrap().window;
+        let tree = json!({ "across": false, "parts": [[1.0, 1], [2.0, new]] });
+        assert_eq!(*lock(&asked), [json!({ "screen": "MAIN", "on": true, "layout": "hand", "windows": [1, new], "sizes": {}, "tree": tree, "floats": [] })]);
+        // It takes over the windows of now, and one from before stacks were kept asks for nothing.
+        w.update(id).unwrap();
+        let set = lock(&w.store).get(id).unwrap().clone();
+        assert_eq!((set.items[1].tile, set.tiles.len()), (Some(new), 1));
+        let mut old = serde_json::to_value(&set).unwrap();
+        old.as_object_mut().unwrap().remove("tiles");
+        old["items"].as_array_mut().unwrap().iter_mut().for_each(|i| drop(i.as_object_mut().unwrap().remove("tile")));
+        w.save(serde_json::from_value(old).unwrap()).unwrap();
+        w.open(id).unwrap();
+        wait("the end", || w.going().is_none());
+        assert_eq!(lock(&asked).len(), 1);
     }
     #[test]
     fn it_can_be_stopped_and_another_one_goes_first() {

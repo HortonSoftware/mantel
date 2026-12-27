@@ -212,10 +212,11 @@ pub(crate) mod tests {
             place: Some(Place { screen: screen_of(&a, &three()), area: a, ..Place::default() }),
             hand: false,
             lofty: false,
+            tile: None,
         }
     }
     pub fn set(items: Vec<Item>) -> Set {
-        Set { id: 1, name: "Work".into(), key: None, screens: three(), items }
+        Set { id: 1, name: "Work".into(), key: None, screens: three(), items, tiles: vec![] }
     }
 
     #[test]
@@ -247,7 +248,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn folders_files_and_projects_have_to_be_the_very_ones() {
-        let by_hand = |what| Item { name: String::new(), what, program: Program::default(), class: String::new(), title: String::new(), place: None, hand: true, lofty: false };
+        let by_hand = |what| Item { name: String::new(), what, program: Program::default(), class: String::new(), title: String::new(), place: None, hand: true, lofty: false, tile: None };
         let folder = by_hand(What::Folder { path: r"C:\Work\".into() });
         let ex = |f: &str| Seen { folder: Some(f.into()), ..seen(1, "explorer.exe", "Work") };
         assert!(score(&folder, &ex(r"c:\work"), None, false).is_some() && score(&folder, &ex(r"C:\Work\A"), None, false).is_none());

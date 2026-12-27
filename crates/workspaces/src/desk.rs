@@ -595,7 +595,7 @@ impl World for Real {
             let args = lines.get(&o.pid).cloned().unwrap_or_default();
             let with = What::Program { path: path.clone(), args, folder: None };
             // One program with several windows was started with the document of only one of them.
-            let about = Item { name: String::new(), what: with.clone(), program: Program::default(), class: String::new(), title: String::new(), place: None, hand: false, lofty: false };
+            let about = Item { name: String::new(), what: with.clone(), program: Program::default(), class: String::new(), title: String::new(), place: None, hand: false, lofty: false, tile: None };
             match about.wants() {
                 Some(w) if !says(&s.title.to_lowercase(), &w) => Some(What::Program { path: path.clone(), args: vec![], folder: None }),
                 _ => Some(with),

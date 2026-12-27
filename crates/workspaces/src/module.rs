@@ -317,6 +317,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let stream = connect(&PipeName::named(&launch.pipe)?, SHORT)?;
     let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };
     let conn = Connection::open(stream.ends()?, &Hello::new("Workspaces", env!("CARGO_PKG_VERSION"), role), Arc::new(side), SHORT)?;
+    let c = conn.clone();
+    work.on_tiling(move |command, input| match c.call(Call::new("tiling", command, input)).wait_for(Duration::from_secs(1)) {
+        Some(Outcome::Ok { value }) => Some(value),
+        _ => None,
+    });
     let (c, held) = (conn.clone(), Mutex::new(None));
     work.on_busy(move |on| hold(&c, on, &held));
     let watch = if dry { None } else { watch::start(work.clone(), signed, watch::Pace::default()) };

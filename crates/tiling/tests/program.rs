@@ -18,6 +18,7 @@ fn the_checker_of_mantel_is_content() {
         ("focus".into(), json!({ "to": "left" })),
         ("swap".into(), json!({ "to": "up" })),
         ("main".into(), json!({})),
+        ("stack".into(), json!({})),
         ("size".into(), json!({ "to": "wider" })),
         ("even".into(), json!({ "screen": "DISPLAY1" })),
         ("hold".into(), json!({ "seconds": 1 })),

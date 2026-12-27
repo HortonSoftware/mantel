@@ -35,7 +35,7 @@ Each step looks at all windows, matches them to the set, and says what to start 
 - After 60 seconds it is over. What did not come stands in the panel until that has been read.
 - If the screens are others than when it was made, each finds its like by the screen itself, then by size and position. Halves stay halves, and nothing ends up outside.
 - Windows of other programs cannot be put on another virtual desktop in a documented way. Those that lie on one are left there.
-- If the module `tiling` is there, it is asked to `hold` while windows are placed, and to `release` after.
+- If the module `tiling` is there, it is asked to `hold` while windows are placed, and to `release` after. How it had each screen, with stacks, is kept in the set as it says it, and it is asked for the same before the release, with the windows of now. Screens on which nothing was arranged then, and sets from before this was kept, ask for nothing.
 
 ## Yesterday
 

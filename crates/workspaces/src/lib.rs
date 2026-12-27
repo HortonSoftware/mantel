@@ -13,6 +13,7 @@ pub mod opening;
 pub mod page;
 pub mod set;
 pub mod store;
+pub mod tiles;
 pub mod watch;
 pub mod work;
 

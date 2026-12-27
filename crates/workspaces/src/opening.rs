@@ -6,6 +6,7 @@
 use crate::geom::Screen;
 use crate::matching::*;
 use crate::set::*;
+use crate::tiles::Placed;
 use std::collections::HashMap;
 
 /// In milliseconds, like all times here.
@@ -339,6 +340,15 @@ impl Opening {
     /// The windows that are in their places and can be seen, the front one first.
     pub fn shown(&self) -> Vec<isize> {
         (0..self.phases.len()).filter(|i| self.targets[*i].is_some_and(|t| !t.hidden)).filter_map(|i| if let Phase::Done(w) = self.phases[i] { w } else { None }).collect()
+    }
+    /// The items that have a window, with it.
+    pub fn windows(&self) -> Vec<Placed> {
+        let one = |(i, p): (usize, &Phase)| {
+            let (item, Phase::Done(Some(window))) = (&self.set.items[i], *p) else { return None };
+            let place = item.place?;
+            Some(Placed { tile: item.tile, window, screen: place.screen, hidden: place.hidden })
+        };
+        self.phases.iter().enumerate().filter_map(one).collect()
     }
     pub fn gone(&self) -> Vec<(&Item, Why)> {
         self.phases.iter().enumerate().filter_map(|(i, p)| if let Phase::Gone(w) = p { Some((&self.set.items[i], *w)) } else { None }).collect()

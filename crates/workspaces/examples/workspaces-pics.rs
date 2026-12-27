@@ -106,7 +106,7 @@ fn sets() -> Vec<Set> {
     let mut read = of(&[3]);
     let r = read[0].place.as_mut().expect("it has one");
     (r.area, r.state, r.screen) = (area(500, 0, 1560, 1392), State::Normal, 0);
-    let set = |id, name: &str, key, items| Set { id, name: name.into(), key, screens: screens.clone(), items };
+    let set = |id, name: &str, key, items| Set { id, name: name.into(), key, screens: screens.clone(), items, tiles: vec![] };
     vec![set(1, "Work", Some(1), of(&[0, 1, 2, 3, 4])), set(2, "Code", Some(2), code), set(3, "Reading", None, read)]
 }
 

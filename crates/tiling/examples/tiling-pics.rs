@@ -1,6 +1,6 @@
 //! `cargo run -p mantel-tiling --example tiling-pics -- <folder>`: every layout as a picture, and what the bar shows as `items-tiling.json`,
-//! which `mantel --render module out.png items=<file>` draws. The preview of a drag is `tiling-preview-dark.bmp` and `-light`. It opens no
-//! window and moves none.
+//! which `mantel --render module out.png items=<file>` draws. The preview of a drag is `tiling-preview-above-dark.bmp` and so on. It
+//! opens no window and moves none.
 use mantel_kit::compose::Gfx;
 use mantel_kit::shapes;
 use mantel_kit::shapes::color::rgb;
@@ -8,8 +8,9 @@ use mantel_kit::system::prepare_thread;
 use mantel_kit::Tokens;
 use mantel_protocol::json;
 use mantel_tiling::bubble::Skin;
-use mantel_tiling::engine::{Engine, View};
+use mantel_tiling::engine::{Before, Engine, Hand, Seen, Shape, Step, View};
 use mantel_tiling::geom::{rect, Rect};
+use mantel_tiling::kind::Kind;
 use mantel_tiling::layout::{Room, Sizes, LAYOUTS};
 use mantel_tiling::module::{items, Shown};
 use mantel_tiling::world::{Dry, World};
@@ -35,8 +36,10 @@ fn save(to: PathBuf, px: &[u8], wide: i32, high: i32) {
     std::fs::write(to, b).expect("it can be written");
 }
 
-/// Three windows that are arranged, and one in hand that would go between two of them. At half its size, as on a screen at 100%.
-fn preview(gfx: &Gfx, dark: bool, contrast: bool) -> Vec<u8> {
+/// Three windows that are arranged, and one in hand at some side of the one in the middle, or at the far edge of the screen. At half its
+/// size, as on a screen at 100%. The engine itself says where the place is.
+fn preview(gfx: &Gfx, dark: bool, contrast: bool, at: At) -> Vec<u8> {
+    let (places, place, hand) = held(at);
     let accent = rgb(0x4c8dff);
     let t = Tokens::new(dark, accent);
     let t = if contrast { t.with_contrast(mantel_kit::Contrast::sample()) } else { t };
@@ -53,13 +56,38 @@ fn preview(gfx: &Gfx, dark: bool, contrast: bool) -> Vec<u8> {
                 p.fill(shapes::rect(w.x + 40.0, w.y + 90.0 + i as f32 * 52.0, (w.w - 80.0) * [0.9, 0.7, 0.8, 0.45][i % 4], 14.0), 7.0, ink);
             }
         };
-        let none = Sizes::new();
-        let room = Room { layout: LAYOUTS[0].0, sizes: &none, work: rect(0, 48, 3440, 1392), gap: 8, scale: 1.0 };
-        room.arrange(&[(0, 0); 3]).places.into_iter().flatten().for_each(win);
-        skin.draw(p, r(room.arrange(&[(0, 0); 4]).places[1].expect("it has room")));
-        win(rect(1180, 620, 1000, 640));
+        places.into_iter().for_each(win);
+        skin.draw(p, r(place));
+        win(hand);
     })
     .expect("it can be painted")
+}
+
+type At = fn(Rect) -> (i32, i32);
+/// The windows that are there, the place that is shown, and the window in hand.
+fn held(at: At) -> (Vec<Rect>, Rect, Rect) {
+    let mut v = View { screens: Dry.screens(), ..View::default() };
+    let own = rect(1300, 400, 1000, 640);
+    let one = |id: isize| {
+        let place = rect(100 + 800 * id as i32, 200, 700, 500);
+        Seen { id, pid: 7, kind: Kind::Tile, shape: Shape::Normal, here: true, screen: 0, place, snapped: false, least: (300, 200), busy: false, before: Before { outer: place, large: false } }
+    };
+    v.seen = (0..3).map(|i| one(i + 1)).collect();
+    let mut e = Engine::default();
+    e.see(1, v.clone());
+    e.set_on("made-up-1", true);
+    e.steps().into_iter().for_each(|s| {
+        if let Step::Place(id, r) = s {
+            v.seen.iter_mut().filter(|w| w.id == id).for_each(|w| w.place = r);
+        }
+    });
+    v.seen.insert(0, Seen { place: own, ..one(9) });
+    e.see(1000, v.clone());
+    e.grab(9, own);
+    let p = at(v.seen[2].place);
+    let hand = rect(p.0 - 420, p.1 - 24, own.w, own.h);
+    let place = e.preview(&Hand { place: hand, large: false, pointer: p, shift: false }).expect("it has a place there");
+    (v.seen[1..].iter().map(|s| s.place).collect(), place, hand)
 }
 
 fn main() {
@@ -75,7 +103,7 @@ fn main() {
         for (at, n) in counts.iter().enumerate() {
             let (x, y) = (at as i32 * (w + 20) + 10, row as i32 * (h + 20) + 10);
             window(&mut px, wide, rect(x, y, w, h), [0x40, 0x2a, 0x30]);
-            let room = Room { layout: l.0, sizes: &none, work: rect(0, 48, w * k, h * k - 48), gap: 8, scale: 1.0 };
+            let room = Room { layout: l.0, sizes: &none, work: rect(0, 48, w * k, h * k - 48), gap: 8, scale: 1.0, made: None };
             for (i, r) in room.arrange(&vec![(0, 0); *n]).places.into_iter().flatten().enumerate() {
                 window(&mut px, wide, rect(x + r.x / k, y + r.y / k, r.w / k, r.h / k), colors[i]);
             }
@@ -85,8 +113,11 @@ fn main() {
 
     let _drawing = prepare_thread().expect("it can draw");
     let gfx = Gfx::new().expect("it can draw");
+    let sides: [(&str, At); 4] = [("above", |r| (r.centre().0, r.y + 90)), ("below", |r| (r.centre().0, r.bottom() - 90)), ("beside", |r| (r.x + 60, r.centre().1)), ("edge", |_| (3425, 700))];
     for (name, dark, contrast) in [("dark", true, false), ("light", false, false), ("contrast", true, true)] {
-        save(to.join(format!("tiling-preview-{name}.bmp")), &preview(&gfx, dark, contrast), 1720, 720);
+        for (side, at) in sides {
+            save(to.join(format!("tiling-preview-{side}-{name}.bmp")), &preview(&gfx, dark, contrast, at), 1720, 720);
+        }
     }
 
     let mut e = Engine::default();

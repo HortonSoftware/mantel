@@ -134,7 +134,7 @@ fn hidden_new_windows_float_until_they_are_dropped() {
     assert_eq!(bubble(), None);
 
     // Held over the left part of the second one, and over its middle.
-    let at = |x: f32| (b.seen().x + (b.seen().w as f32 * x) as i32, b.seen().y + 200);
+    let at = |x: f32| (b.seen().x + (b.seen().w as f32 * x) as i32, b.seen().centre().1);
     let over = |p: (i32, i32)| rect(p.0 - 200, p.1 - 10, own.w, own.h);
     c.hold();
     l.pointer.go(at(0.1));
@@ -188,6 +188,56 @@ fn hidden_new_windows_float_until_they_are_dropped() {
     l.ask(move |d| d.press(a.0, Way::Down, false));
     wait("small", || a.small());
     l.columns("alone", &[b]);
+}
+
+#[test]
+fn hidden_windows_are_stacked_where_they_are_dropped() {
+    if !hidden("hidden_windows_are_stacked_where_they_are_dropped") {
+        return;
+    }
+    let mut p = Program::start();
+    let l = Lab::new("stack");
+    let (a, b) = (p.window("plain", 100, 100, 700, 500), p.window("plain", 900, 100, 700, 500));
+    l.on(true);
+    l.columns("two", &[a, b]);
+    let c = p.window("plain", 600, 300, 800, 600);
+    wait("it is known", || l.floating() == [c]);
+    // Held over the upper, the lower and the right edge of the second one, and dropped there.
+    let gap = (8.0 * l.screen.scale).round() as i32;
+    let drop_at = |w: Win, at: &dyn Fn(Rect) -> (i32, i32)| {
+        let (p, own) = (at(b.seen()), w.outer());
+        let to = rect(p.0 - 200, p.1 - 10, own.w, own.h);
+        w.hold();
+        l.pointer.go(p);
+        w.put(to);
+        wait("the preview", || l.shown().is_some());
+        wait("and its window", || bubble().is_some());
+        let said = l.shown().unwrap();
+        w.drop();
+        wait("where the preview was", || w.seen() == said);
+        said
+    };
+    let two = b.seen();
+    let above = drop_at(c, &|r| (r.centre().0, r.y + 60));
+    assert_eq!((above.x, above.y, above.w), (two.x, two.y, two.w));
+    wait("the other one below it", || b.seen().y == above.bottom() + gap && b.seen().bottom() == two.bottom());
+    assert_eq!(l.order(), [a, c, b]);
+    let below = drop_at(c, &|r| (r.centre().0, r.bottom() - 60));
+    assert_eq!((below.x, below.bottom()), (two.x, two.bottom()));
+    wait("and above it", || b.seen().y == two.y && b.seen().bottom() == below.y - gap);
+    // The edge between them, and the keys.
+    let (r, s) = (b.outer(), b.seen());
+    l.pointer.go((s.centre().0, s.bottom() + 80));
+    b.drag(Rect { h: r.h + 80, ..r });
+    wait("both sides", || b.seen().h == s.h + 80 && c.seen().y == below.y + 80);
+    let was = [a, b, c].map(Win::seen);
+    c.show(SW_MINIMIZE);
+    l.columns("two again", &[a, b]);
+    c.show(SW_SHOWNOACTIVATE);
+    wait("as it was", || [a, b, c].map(Win::seen) == was);
+    // One for the whole height at the edge of the screen.
+    drop_at(c, &|_| (l.screen.work.right() - 5, 500));
+    l.columns("three", &[a, b, c]);
 }
 
 #[test]

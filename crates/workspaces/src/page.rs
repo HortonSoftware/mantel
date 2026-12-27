@@ -66,6 +66,8 @@ pub struct Draft {
     args: Line,
     /// Something other than the name is different.
     touched: bool,
+    /// The places are those of now, and not of when it was saved.
+    now: bool,
 }
 impl Draft {
     fn changed(&self) -> bool {
@@ -93,7 +95,7 @@ fn last(path: &str) -> String {
     path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path).to_string()
 }
 fn by_hand(name: String, what: What) -> Item {
-    Item { name, what, program: Program::default(), class: String::new(), title: String::new(), place: None, hand: true, lofty: false }
+    Item { name, what, program: Program::default(), class: String::new(), title: String::new(), place: None, hand: true, lofty: false, tile: None }
 }
 /// What stands below its name.
 fn detail(i: &Item) -> String {
@@ -165,6 +167,7 @@ impl Page {
             path: Line::default(),
             args: Line::default(),
             touched: false,
+            now: id.is_none(),
         });
     }
     fn came(&mut self) {
@@ -428,6 +431,7 @@ impl Page {
                         d.set = as_now(std::mem::take(&mut d.set), w.world.screens(), &w.world.windows());
                         d.set.items.extend(new);
                         d.screens = d.set.screens.clone();
+                        d.now = true;
                     }
                     _ => {}
                 }
@@ -449,7 +453,10 @@ impl Page {
         }
         let mut on = d.on.iter();
         set.items.retain(|_| *on.next().unwrap_or(&true));
-        set.items.extend(added);
+        set.items.extend(added.map(|i| Item { tile: i.tile.filter(|_| d.now), ..i }));
+        if d.now {
+            set.tiles = self.work.tiles(&set.screens);
+        }
         self.work.save(set)?;
         self.draft = None;
         Ok(())

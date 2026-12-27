@@ -13,12 +13,13 @@
     },
     {
       "name": "layout",
-      "about": "Changes the layout of a screen. Without a value: the next one.",
-      "input": { "type": "object", "properties": { "screen": { "type": "string" }, "value": { "enum": ["columns", "main", "middle", "grid", "spiral"] } } }
+      "about": "Changes the layout of a screen. Without a value: the next one. By hand is what the person has put together, or how the windows are now.",
+      "input": { "type": "object", "properties": { "screen": { "type": "string" }, "value": { "enum": ["columns", "main", "middle", "grid", "spiral", "hand"] } } }
     },
     { "name": "focus", "about": "Goes to the next window on that side.", "input": { "type": "object", "required": ["to"], "properties": { "to": { "enum": ["left", "right", "up", "down"] } } } },
     { "name": "swap", "about": "The active window changes places with the next one on that side.", "input": { "type": "object", "required": ["to"], "properties": { "to": { "enum": ["left", "right", "up", "down"] } } } },
     { "name": "main", "about": "Puts the active window into the main place.", "input": { "type": "object" } },
+    { "name": "stack", "about": "Puts the active window under the one beside it, or out of its stack again.", "input": { "type": "object" } },
     { "name": "size", "about": "Changes the size of the active window.", "input": { "type": "object", "required": ["to"], "properties": { "to": { "enum": ["wider", "narrower", "higher", "lower"] } } } },
     { "name": "even", "about": "Gives the windows of a screen the sizes of the layout again.", "input": { "type": "object", "properties": { "screen": { "type": "string" } } } },
     {
@@ -43,9 +44,11 @@
         "properties": {
           "screen": { "type": "string" },
           "on": { "type": "boolean" },
-          "layout": { "enum": ["columns", "main", "middle", "grid", "spiral"] },
+          "layout": { "enum": ["columns", "main", "middle", "grid", "spiral", "hand"] },
           "windows": { "type": "array", "maxItems": 200, "items": { "type": "integer" } },
-          "sizes": { "type": "object" }
+          "sizes": { "type": "object" },
+          "tree": { "type": "object" },
+          "floats": { "type": "array", "maxItems": 200, "items": { "type": "integer" } }
         }
       }
     }
@@ -68,6 +71,7 @@
     { "id": "focus-up", "title": "Go to the window above", "command": "focus", "input": { "to": "up" }, "keys": "Ctrl+Alt+Shift+Up" },
     { "id": "focus-down", "title": "Go to the window below", "command": "focus", "input": { "to": "down" }, "keys": "Ctrl+Alt+Shift+Down" },
     { "id": "main", "title": "Put the window into the main place", "command": "main", "keys": "Ctrl+Alt+Shift+Enter" },
+    { "id": "stack", "title": "Stack the window, or take it out of its stack", "words": ["above", "below", "vertical", "unstack"], "command": "stack", "keys": "Ctrl+Alt+Shift+S" },
     { "id": "wider", "title": "Make the window wider", "command": "size", "input": { "to": "wider" }, "keys": "Ctrl+Alt+Shift+PageUp" },
     { "id": "narrower", "title": "Make the window narrower", "command": "size", "input": { "to": "narrower" }, "keys": "Ctrl+Alt+Shift+PageDown" },
     { "id": "higher", "title": "Make the window higher", "command": "size", "input": { "to": "higher" } },

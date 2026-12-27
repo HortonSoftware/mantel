@@ -4,6 +4,17 @@ A module, `tiling`, that lets the open windows of a screen share it, with a smal
 
 Layouts: columns, main and stack, main in the middle, grid, spiral. On a screen that is higher than wide, rows and columns change places.
 
+## By hand
+
+Windows can be put above and below each other, more than two, and beside and stacked in each other as deep as there is room. As long as the layout of the screen can say the same, such as one more column, it stays. If not, the screen is "By hand" from then on, and that is one more choice among its layouts for as long as it exists.
+
+- Every window keeps its place in it while it is minimised, floats, or is on another virtual desktop, and the others have its room meanwhile. If its screen goes, all of it is there again when the screen is back.
+- A window that closes leaves its room to its neighbours in the stack. The last one left in a stack has all of it.
+- A window that is arranged without being dropped somewhere stands behind the others, as a column of its own.
+- Another layout can be chosen, and By hand again: it is as it was, also with the windows that came and went. A new one made by hand takes the place of the old one. Once fewer than two of its windows are left, the screen has the layout from before.
+- A dragged edge changes the shares of the split it belongs to, in a stack as anywhere. One more window gets as much as the others in its split have on average. Made even again, all shares are the same and the stacks stay.
+- If a screen is turned, rows and columns change places here as well.
+
 ## Keys
 
 | | |
@@ -12,9 +23,10 @@ Layouts: columns, main and stack, main in the middle, grid, spiral. On a screen 
 | Ctrl+Alt+Shift+G | Next layout |
 | Ctrl+Alt+Shift+arrows | Go to the window on that side, also on the next screen |
 | Ctrl+Alt+Shift+Enter | Into the main place |
+| Ctrl+Alt+Shift+S | Under the window beside it, the one on the left if there is one. From a stack: out of it, and beside it. On a high screen a stack lies across |
 | Ctrl+Alt+Shift+Page Up, Page Down | Wider, narrower |
 | Ctrl+Alt+Shift+F | Float, or arrange again |
-| Win+Left, Right | An arranged window changes places with the next one; at the edge it goes on to the next screen |
+| Win+Left, Right | An arranged window changes places with the next one; at the edge it goes on to the next screen. By hand it comes in there with the full height |
 | Win+Shift+Left, Right | An arranged window goes to the other screen |
 | Win+Up, Down | An arranged window: as large as the screen, and back into its place; from its place, minimised |
 
@@ -26,8 +38,12 @@ Win and the arrows are as always for a window that floats.
 
 While a window is dragged by its title, a tinted shape shows the place it will get. No shape: it stays where it is dropped, and floats.
 
-- An arranged window changes places with the one under the pointer, or with the nearest one at the edge of the screen. From another screen it goes before or after it, by the half under the pointer.
-- A floating one goes before or after the one under the pointer. Over the middle third of a window nothing happens, so it can be moved about without being arranged. A place was chosen for this and not a time to wait: one sees it, and it is the same each time.
+- Near an edge of a window it goes to that side of it: beside it, above it or below it. The nearest edge counts. Near is a quarter of the shorter side of the window, and 240 pixels at most.
+- In the middle an arranged window changes places with the one that is there. A floating one can be moved about freely there: nothing happens. One that is arranged on another screen goes to that side of it where the pointer is.
+- Within 32 pixels of the left or right edge of a screen it becomes a column with the full height, also where there is a stack. On a high screen that is the upper and lower edge, and a row.
+- The zone from before still counts for 12 pixels beyond its border, so that the shape does not flicker.
+- Nobody has to go for a window that is dropped. If there is no room for it on that side, two arranged ones change places, and a floating one goes on floating.
+- On an empty screen a floating window is arranged in the outer thirds.
 - With Shift it is the other way round: an arranged one floats where it is dropped, and a floating one stays floating anywhere. One of a program that always floats is arranged only with Shift.
 - Esc, or back where it was: nothing changes.
 - What was shown last counts, also if Shift goes up together with the button. A tab that is pulled out of a window gets its shape as soon as it is known; dropped before that, it floats.
@@ -49,9 +65,9 @@ The panel shows the active window as arranged, floating, or always floating. The
 
 ## How it is made
 
-- `layout`: every layout is a tree of rows and columns. `engine`: what has to be done, from a picture of the desktop. Both know only numbers, and have the tests.
+- `layout`: every layout is a tree of rows and columns. `tree`: the one that was made by hand, with handles at its ends. `engine`: what has to be done, from a picture of the desktop. Both know only numbers, and have the tests.
 - `world`: all that talks to Windows. `desk`: the one thread. It hears of changes through `SetWinEventHook`, out of context, and only while something is arranged. Movements are heard only from the threads of arranged windows, so the pointer wakes nobody.
-- `Engine::landing` decides what comes of a drop. The preview and the drop both ask it, and a test with 4000 made-up desktops compares them.
+- `Engine::landing` decides what comes of a drop. The preview and the drop both ask it, and a test with 4000 made-up desktops compares them, stacks in stacks too.
 - `bubble`: the shape. A window of its own, on its own thread, right below the one in hand, that lets clicks through and is left out of screen captures. During a drag the thread of the dragged window is heard as well. If its program hangs, the shape goes after a second.
 - `keys`: Win and the arrows. A low-level hook, because Explorer has registered these keys. It is there only while a window is arranged, keeps only these keys and only over an arranged window, and is here and not in Core because only this module knows which windows those are. If it misses one, what Windows did is understood as above, and the hook is renewed.
 - Windows are moved all at once with `DeferWindowPos` and `SWP_ASYNCWINDOWPOS`, so one that hangs holds nobody up. They jump and do not glide: many programs paint too slowly for that.
@@ -69,7 +85,8 @@ The panel shows the active window as arranged, floating, or always floating. The
 ```
 
 - `windows` are handles in the order of the layout; the first has the main place. `waits`: a program covers the whole screen.
-- `set` takes `screen` and any of `on`, `layout`, `windows` and `sizes`. Windows that are named are arranged, also if they floated. To place windows: `hold`, move them, `set`, `release`.
+- `state` also has `tree` if there is something made by hand, whether the `layout` is `hand` now or not. A window is a number, and each part comes with its share: `{"across": true, "parts": [[1, 66052], [2, {"across": false, "parts": [[1, 131590], [1, 197126]]}]]}`. Those that are minimised or float are in it too.
+- `set` takes `screen` and any of `on`, `layout`, `windows`, `sizes`, `tree` and `floats`. Windows that are named in `windows` or `tree` are arranged, also if they floated; those in `floats` float. A `tree` without a `layout` is shown at once. `windows` alone on a screen that is By hand puts them into its places in this order. To place windows: `hold`, move them, `set`, `release`.
 
 ## Tests
 

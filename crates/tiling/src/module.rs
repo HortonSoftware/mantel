@@ -3,8 +3,9 @@ use crate::desk::{Desk, Door};
 use crate::engine::{names as names_of, Engine, Id, Wants};
 use crate::geom::Way;
 use crate::kind::programs;
-use crate::layout::{Layout, Sizes, LAYOUTS};
+use crate::layout::{Layout, Sizes, HAND, LAYOUTS};
 use crate::store::Store;
+use crate::tree::Tree;
 use crate::world::{dry, Dry, Real, World};
 use mantel_protocol::item::*;
 use mantel_protocol::look::Look;
@@ -57,7 +58,8 @@ pub fn items(e: &Engine, window: Option<&Shown>, floating: &[Shown]) -> Items {
         let (on, what) = (e.on(&s.key), json!({ "screen": s.name }));
         let mut end = vec![];
         if on {
-            end.push(choice("Layout", LAYOUTS.iter().map(|l| (l.1, l.2)).collect(), e.layout(&s.key).id(), Action::with("layout", what.clone())));
+            let hand = e.made(&s.key).map(|_| HAND);
+            end.push(choice("Layout", LAYOUTS.iter().chain(&hand).map(|l| (l.1, l.2)).collect(), e.layout(&s.key).id(), Action::with("layout", what.clone())));
         }
         end.push(Part::Switch { label: "Arrange windows".into(), on, action: Action::with("toggle", what) });
         let detail = (on && e.full(&s.key)).then(|| "Waits for the full screen program".to_string());
@@ -102,6 +104,9 @@ pub fn state(e: &Engine, sizes: bool) -> Value {
             let mut v = json!({ "on": e.on(&s.key), "layout": e.layout(&s.key).id(), "area": r(s.area), "work": r(s.work), "windows": e.windows(&s.key), "waits": e.full(&s.key) });
             if sizes {
                 v["sizes"] = json!(e.sizes(&s.key));
+                if let Some(t) = e.made(&s.key) {
+                    v["tree"] = json!(t);
+                }
             }
             (s.name.clone(), v)
         })
@@ -133,7 +138,7 @@ const JOIN: &str = "Join at once";
 pub fn settings(v: &Value) -> (Wants, Vec<String>) {
     let (d, text) = (Wants::default(), |k: &str| v[k].as_str().unwrap_or_default());
     let gap = text("gap").parse().ok().filter(|g| (0..=64).contains(g)).unwrap_or(d.gap);
-    (Wants { gap, layout: Layout::read(text("layout")).unwrap_or(d.layout), join: text("new") == JOIN }, programs(text("float")))
+    (Wants { gap, layout: Layout::read(text("layout")).filter(|l| *l != Layout::Hand).unwrap_or(d.layout), join: text("new") == JOIN }, programs(text("float")))
 }
 
 fn failed(why: &str) -> Outcome {
@@ -174,9 +179,9 @@ pub fn command(d: &mut Desk, name: &str, input: &Value) -> Option<Outcome> {
             if !e.on(&key) {
                 return failed(OFF);
             }
-            let l = Layout::read(&word("value")).unwrap_or(e.layout(&key).next());
+            let l = Layout::read(&word("value")).unwrap_or(e.next_layout(&key));
             e.set_layout(&key, l);
-            Outcome::ok(json!({ "layout": l.id() }))
+            Outcome::ok(json!({ "layout": e.layout(&key).id() }))
         }),
         "even" => d.change(|e| {
             let Some(key) = screen(e) else { return failed(GONE) };
@@ -186,6 +191,11 @@ pub fn command(d: &mut Desk, name: &str, input: &Value) -> Option<Outcome> {
         "focus" => there(d, &|e| way.into_iter().for_each(|w| e.focus(w))),
         "swap" => there(d, &|e| way.into_iter().for_each(|w| e.swap(w))),
         "main" => there(d, &|e| e.main()),
+        "stack" => d.change(|e| match (e.any_on(), e.any_on() && e.stack()) {
+            (false, _) => failed(OFF),
+            (_, false) => failed(ROOM),
+            _ => Outcome::ok(Value::Null),
+        }),
         "size" => {
             let (across, more) = match word("to").as_str() {
                 "wider" => (true, true),
@@ -219,18 +229,33 @@ pub fn command(d: &mut Desk, name: &str, input: &Value) -> Option<Outcome> {
                 Some(Ok(s)) => Some(s),
                 None => None,
             };
+            let tree = match input.get("tree").map(|t| serde_json::from_value::<Tree>(t.clone())) {
+                Some(Err(_)) => return Outcome::failed(code::BAD_INPUT, "The tree is not as state has it."),
+                Some(Ok(t)) => Some(t),
+                None => None,
+            };
+            let ids = |k: &str| input[k].as_array().map(|w| w.iter().filter_map(|v| v.as_i64().map(|v| v as Id)).collect::<Vec<_>>());
             if let Some(on) = input["on"].as_bool() {
                 e.set_on(&key, on);
-            }
-            if let Some(l) = Layout::read(&word("layout")) {
-                e.set_layout(&key, l);
             }
             if let Some(s) = sizes {
                 e.set_sizes(&key, s);
             }
-            if let Some(w) = input["windows"].as_array() {
-                e.set_order(&key, &w.iter().filter_map(|v| v.as_i64().map(|v| v as Id)).collect::<Vec<_>>());
+            let layout = Layout::read(&word("layout"));
+            if let Some(l) = layout.filter(|l| *l != Layout::Hand) {
+                e.set_layout(&key, l);
             }
+            if let Some(w) = ids("windows") {
+                e.set_order(&key, &w);
+            }
+            if let Some(t) = tree {
+                e.set_made(&key, t);
+            }
+            // The tree may only be kept for later.
+            if let Some(l) = layout {
+                e.set_layout(&key, l);
+            }
+            ids("floats").into_iter().flatten().for_each(|id| e.set_float(id, true));
             Outcome::ok(Value::Null)
         }),
         _ => return None,
@@ -406,7 +431,7 @@ mod tests {
         assert!(all.iter().all(|k| k.free().is_ok()));
         let n = all.len();
         all.dedup();
-        assert_eq!((n, all.len()), (10, 10));
+        assert_eq!((n, all.len()), (11, 11));
     }
     #[test]
     fn the_settings_of_the_manifest_are_the_ones_that_are_read() {
@@ -495,6 +520,39 @@ mod tests {
         assert_eq!(answer(command(&mut d, "layout", &Value::Null))["value"]["layout"], "main");
         assert_eq!(answer(command(&mut d, "toggle", &json!({ "screen": "DISPLAY9" })))["status"], "failed");
         assert_eq!(answer(command(&mut d, "set", &json!({ "screen": "DISPLAY1", "sizes": { "grid/2": "x" } })))["code"], "bad_input");
+        assert_eq!(answer(command(&mut d, "set", &json!({ "screen": "DISPLAY1", "tree": { "across": 1 } })))["code"], "bad_input");
         assert!(command(&mut d, "nothing", &Value::Null).is_none());
+    }
+    #[test]
+    fn what_was_made_by_hand_can_be_read_set_and_chosen() {
+        let mut d = desk();
+        d.world = Box::new(Crowd);
+        d.settle();
+        let tree = json!({ "across": true, "parts": [[1.0, 1], [2.0, { "across": false, "parts": [[1.0, 2], [3.0, 3]] }]] });
+        let set = json!({ "screen": "DISPLAY1", "on": true, "layout": "hand", "windows": [1, 2, 3], "sizes": {}, "tree": tree, "floats": [4, 5] });
+        assert_eq!(answer(command(&mut d, "set", &set))["status"], "ok");
+        let one = |d: &mut Desk| answer(command(d, "state", &Value::Null))["value"]["screens"]["DISPLAY1"].clone();
+        let s = one(&mut d);
+        assert_eq!((&s["layout"], &s["tree"], &s["windows"]), (&json!("hand"), &tree, &json!([1, 2, 3])));
+        let mut floats = d.engine.floating();
+        floats.sort_unstable();
+        assert_eq!(floats, [4, 5]);
+        assert!(state(&d.engine, false)["screens"]["DISPLAY1"].get("tree").is_none(), "the topic says no shares");
+        let names = |d: &Desk| serde_json::to_string(&items(&d.engine, None, &[])).unwrap().matches("By hand").count();
+        assert_eq!(names(&d), 1);
+        // Another layout, and back. It is kept meanwhile.
+        for (value, layout) in [(json!("spiral"), "spiral"), (Value::Null, "hand"), (Value::Null, "columns"), (json!("hand"), "hand")] {
+            let input = if value.is_null() { json!({ "screen": "DISPLAY1" }) } else { json!({ "screen": "DISPLAY1", "value": value }) };
+            assert_eq!(answer(command(&mut d, "layout", &input))["value"]["layout"], layout);
+            assert_eq!((&one(&mut d)["tree"], names(&d)), (&tree, 1));
+        }
+        // Somebody who knows nothing of trees names the windows in another order, and then another layout.
+        assert_eq!(answer(command(&mut d, "set", &json!({ "screen": "DISPLAY1", "windows": [3, 1] })))["status"], "ok");
+        let s = one(&mut d);
+        assert_eq!((&s["windows"], &s["layout"]), (&json!([3, 1, 2]), &json!("hand")));
+        assert_eq!(answer(command(&mut d, "set", &json!({ "screen": "DISPLAY1", "layout": "main", "windows": [2, 1, 3], "sizes": {} })))["status"], "ok");
+        let s = one(&mut d);
+        assert_eq!((&s["windows"], &s["layout"]), (&json!([2, 1, 3]), &json!("main")));
+        assert_eq!(settings(&json!({ "layout": "hand" })).0, Wants::default(), "no screen begins with it");
     }
 }

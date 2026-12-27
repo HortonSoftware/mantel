@@ -1,5 +1,6 @@
 //! What is kept: a set of windows with their places, and how each of them can be had again.
 use crate::geom::{Area, Screen};
+use crate::tiles::Tiles;
 use serde::{Deserialize, Serialize};
 
 pub const LONGEST: usize = 40;
@@ -90,6 +91,9 @@ pub struct Item {
     /// It ran as administrator: we can neither start nor move it.
     #[serde(default)]
     pub lofty: bool,
+    /// What its window is called in [`Set::tiles`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tile: Option<isize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -103,6 +107,9 @@ pub struct Set {
     pub screens: Vec<Screen>,
     /// The front one first.
     pub items: Vec<Item>,
+    /// The screens on which windows were arranged beside and above each other.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tiles: Vec<Tiles>,
 }
 
 /// What a program is like, as far as that matters here.
@@ -254,7 +261,7 @@ mod tests {
     }
     #[test]
     fn a_document_or_project_is_known_by_its_name() {
-        let item = |what| Item { name: String::new(), what, program: Program::default(), class: String::new(), title: String::new(), place: None, hand: false, lofty: false };
+        let item = |what| Item { name: String::new(), what, program: Program::default(), class: String::new(), title: String::new(), place: None, hand: false, lofty: false, tile: None };
         let run = |path: &str, args: &[&str]| What::Program { path: path.into(), args: args.iter().map(|a| a.to_string()).collect(), folder: None };
         assert_eq!(item(run("Code.exe", &["-n", r"C:\Work\Harbour\"])).wants().as_deref(), Some("harbour"));
         assert_eq!(item(run("notepad.exe", &[r"C:\Work\List.final.txt"])).wants().as_deref(), Some("list.final"));
