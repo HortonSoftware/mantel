@@ -9,11 +9,12 @@ mod lab;
 
 use lab::*;
 use mantel_browser::native;
-use mantel_miniplayer::dress::{screen_at, windows_of};
+use mantel_miniplayer::dress::{left_over, screen_at, windows_of, Edges, Small};
+use mantel_miniplayer::place::Rect;
 use serde_json::{json, Value};
 use std::process::{Command, Stdio};
-use std::time::Duration;
-use windows::Win32::UI::WindowsAndMessaging::{WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
+use std::time::{Duration, Instant};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
 const DRESSED: u32 = WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0;
 /// What the page knows about itself. `born` is made up when it loads.
@@ -210,10 +211,169 @@ fn whoever_dies_the_tab_goes_home_and_nothing_stays_on_top() {
     let w = l.worker.clone();
     l.browser.eval(&w, "void setTimeout(() => chrome.management.uninstallSelf(), 50)");
     settle(2500);
-    assert!(small.there() && clear(&l), "its frame is back, and it is not on top");
+    assert!(small.there() && clear(&l), "it is not on top");
+    assert!(left_over().is_empty() && l.shown_part(small).w == 0 && titled(&l, small), "its frame is back");
     let end = l.page_state(STATE);
     assert_eq!((&end["born"], &end["paused"], &end["pop"]), (&born, &json!(false), &Value::Null));
     l.capture(small, "miniplayer-left-alone");
+}
+
+/// Nothing is painted outside the page, neither by the browser nor by Windows, and all of the page is there.
+fn bare(l: &Lab, w: Small) -> bool {
+    let (page, all) = (l.shown_part(w), w.area());
+    let page = Rect { x: page.x - all.x, y: page.y - all.y, ..page };
+    page.y > 0 && page.w < all.w && l.picture(w).around(page) == 0
+}
+
+/// An ordinary window, with something in its upper edge.
+fn titled(l: &Lab, w: Small) -> bool {
+    let a = w.area();
+    l.picture(w).around(Rect { x: 0, y: 20, ..a }) > 0
+}
+
+#[test]
+#[ignore = "needs Chrome for Testing"]
+fn a_title_bar_never_stays() {
+    if !hidden("a_title_bar_never_stays") {
+        return;
+    }
+    let mut l = Lab::new("bar", "play.html");
+    let main = l.windows();
+    // Dressed by a module that died together with its extension. The next one gives it back.
+    let whole = main[0].area();
+    main[0].raise();
+    main[0].place(&Rect { x: 200, y: 200, w: 480, h: 270 }, &Edges::guess(1.0), 1.0, true);
+    assert_eq!((left_over().len(), l.styles(main[0]) & WS_EX_TOOLWINDOW.0), (1, WS_EX_TOOLWINDOW.0));
+    let (player, hand) = l.player();
+    wait("the frame of the one before is back", || left_over().is_empty());
+    settle(200);
+    assert_eq!((l.styles(main[0]) & DRESSED, l.shown_part(main[0]).w), (0, 0));
+    assert!(whole.w > 480 && titled(&l, main[0]));
+    wait("the video is offered", || player.face().can);
+
+    // How long the new window can be seen with a frame.
+    let (pid, before) = (l.browser.pid(), main.clone());
+    let start = std::thread::spawn(move || {
+        // Each time that Windows drew one, and each time that what the browser draws was not cut away.
+        let (mut since, mut all) = ([None; 2], [vec![], vec![]]);
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            let Some(w) = windows_of(pid).into_iter().find(|w| !before.contains(w) && w.there()) else { continue };
+            let a = w.area();
+            let cut = w.is_cut(&Rect { x: 0, y: 0, w: a.w - 16, h: a.h - 39 }, &Edges { left: 8, top: 31, right: 8, bottom: 8 });
+            for (i, bad) in [w.framed(), !cut].into_iter().enumerate() {
+                if bad {
+                    since[i].get_or_insert_with(Instant::now);
+                } else {
+                    all[i].extend(since[i].take().map(|s| s.elapsed()));
+                }
+            }
+        }
+        all
+    });
+    toggle(&player).unwrap();
+    let small = l.new_window(&main);
+    let framed = start.join().unwrap();
+    println!("a frame at the start: {framed:?}");
+    // Until the browser has painted for the first time, the second is not to be seen either.
+    let sum = |i: usize| framed[i].iter().sum::<Duration>();
+    assert!(sum(0) < Duration::from_millis(30) && sum(1) < Duration::from_millis(150), "{framed:?}");
+    let s = screen_at((0, 0));
+    let page = l.shown_part(small);
+    assert!((page.w - (480.0 * s.scale) as i32).abs() <= 1 && bare(&l, small));
+    l.capture(small, "miniplayer-bare");
+
+    let window = |l: &mut Lab, what: &str| {
+        let w = l.worker.clone();
+        l.browser.eval(&w, &format!("chrome.storage.local.get('home').then(h => chrome.windows.update(h.home.small, {what})).then(() => 1)"));
+    };
+    for what in ["shape", "frame", "both", "size", "largest", "smallest", "full screen", "full screen of the page", "theme", "shape after all"] {
+        match what {
+            "shape" | "shape after all" => l.unshape(small),
+            "frame" => l.frame(small),
+            "both" => {
+                l.frame(small);
+                l.unshape(small);
+            }
+            "size" => window(&mut l, "{ width: 900, height: 500 }"),
+            "largest" => l.post(small, WM_SYSCOMMAND, SC_MAXIMIZE as usize),
+            "smallest" => l.post(small, WM_SYSCOMMAND, SC_MINIMIZE as usize),
+            "full screen" => {
+                window(&mut l, "{ state: 'fullscreen' }");
+                settle(1500);
+                assert!(small.full() && small.area().w > 1000, "the browser may fill the screen");
+                assert_eq!(l.shown_part(small).w % small.area().w, 0, "and all of it is seen");
+                window(&mut l, "{ state: 'normal' }");
+            }
+            "full screen of the page" => {
+                window(&mut l, "{ focused: true }");
+                let p = l.page.clone();
+                let s = l.browser.session(&p);
+                let r = l.browser.call(
+                    "Runtime.evaluate",
+                    Some(&s),
+                    json!({ "expression": "document.documentElement.requestFullscreen().then(() => true)", "awaitPromise": true, "returnByValue": true, "userGesture": true }),
+                );
+                assert_eq!(r["result"]["value"], true);
+                settle(500);
+                assert!(small.full());
+                l.page_state("document.exitFullscreen().then(() => true)");
+            }
+            _ => {
+                for m in [WM_THEMECHANGED, WM_DWMCOMPOSITIONCHANGED, WM_SYSCOLORCHANGE] {
+                    l.post(small, m, 0);
+                }
+            }
+        }
+        let since = Instant::now();
+        // The browser may first have to come to it.
+        settle(20);
+        wait(what, || l.shown_part(small) == page && small.area().w < 600 && bare(&l, small));
+        let took = since.elapsed();
+        println!("{what}: bare again after {took:?}");
+        assert!(took < Duration::from_millis(1500), "{what}: {took:?}");
+        settle(1100);
+        assert!(l.shown_part(small) == page && bare(&l, small), "{what}: and it stays so");
+        assert_eq!(l.styles(small) & DRESSED, DRESSED, "{what}");
+    }
+    assert_eq!((l.is_at(small, page.x + 200, page.y + 100), l.is_at(small, page.x + 200, page.y - 10)), (true, false));
+    l.capture(small, "miniplayer-bare-after");
+    // Pulled larger and smaller: the upper edge of the window is never to be seen meanwhile.
+    hand.press((page.right(), page.bottom()));
+    l.mouse("mousePressed", page.w - 4, page.h - 4, 1);
+    settle(50);
+    let (mut looks, mut bad, mut sizes) = (0, 0, std::collections::BTreeSet::new());
+    for i in 0..80 {
+        let by = if i < 40 { -4 * i } else { -4 * (80 - i) };
+        hand.go((page.right() + by, page.bottom() + by * 9 / 16));
+        let until = Instant::now() + Duration::from_millis(10);
+        while Instant::now() < until {
+            let mut shown = l.shown_part(small);
+            if shown.w == 0 {
+                // Windows has no answer in the very moment of a change.
+                shown = l.shown_part(small);
+            }
+            looks += 1;
+            bad += usize::from(small.framed() || shown.w == 0 || shown.y != page.y);
+            sizes.insert(shown.w);
+        }
+    }
+    hand.release();
+    l.mouse("mouseReleased", page.w - 4, page.h - 4, 1);
+    settle(500);
+    println!("while it is pulled: {bad} of {looks} looks saw a frame, in {} sizes", sizes.len());
+    assert!(bad == 0 && sizes.len() > 20 && bare(&l, small));
+    // The clicks still arrive where they should.
+    let page = l.shown_part(small);
+    let mid = (page.w / 2, page.h / 2);
+    l.mouse("mouseMoved", mid.0 - 30, mid.1 - 60, 0);
+    settle(300);
+    l.click(mid.0, mid.1);
+    settle(200);
+    assert_eq!(l.page_state(STATE)["paused"], true);
+    toggle(&player).unwrap();
+    settle(600);
+    assert!(!small.there());
 }
 
 /// By hand, for a look at a real page: MANTEL_TEST_PAGE=<address>. It is opened once.
