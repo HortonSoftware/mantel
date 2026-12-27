@@ -1,0 +1,39 @@
+{
+  "id": "workspaces",
+  "name": "Workspaces",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-workspaces.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "open", "about": "Opens a workspace: starts what is missing and puts every window into its place.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "open.key", "about": "Opens the workspace that has this shortcut.", "input": { "type": "object", "required": ["key"], "properties": { "key": { "type": "integer", "minimum": 1, "maximum": 4 } } } },
+    { "name": "stop", "about": "Stops opening. What is there stays.", "input": { "type": "object" } },
+    { "name": "save", "about": "Makes a workspace from all windows that are open now.", "input": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 40 } } }, "sensitive": true },
+    { "name": "update", "about": "Takes over where the windows of a workspace are now.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "delete", "about": "Deletes a workspace. Its windows stay.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } }, "destructive": true },
+    { "name": "list", "about": "Lists the workspaces with their ids.", "input": { "type": "object" }, "sensitive": true },
+    { "name": "window", "about": "Opens the window with all workspaces.", "input": { "type": "object" } },
+    { "name": "new", "about": "Opens the window to make a workspace from what is open now.", "input": { "type": "object" } },
+    { "name": "edit", "about": "Opens the window to change a workspace.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "before.open", "about": "Brings back the windows that were open before the last sign-in.", "input": { "type": "object" } },
+    { "name": "before.dismiss", "about": "Takes away the offer to bring them back.", "input": { "type": "object" } },
+    { "name": "find", "about": "Finds workspaces by name.", "sensitive": true, "search": true }
+  ],
+  "events": [{ "name": "items", "about": "The button with the workspaces, and that one is being opened." }],
+  "settings": [
+    { "key": "yesterday", "title": "Offer the last windows after a restart", "value": { "type": "boolean" }, "default": true },
+    { "key": "editor", "title": "Editor for projects", "about": "The path of its program. Empty: the first one that is found.", "value": { "type": "string", "maxLength": 1000 }, "default": "" }
+  ],
+  "shortcuts": [
+    { "id": "open-1", "title": "Open workspace 1", "command": "open.key", "input": { "key": 1 }, "keys": "Ctrl+Alt+Shift+1" },
+    { "id": "open-2", "title": "Open workspace 2", "command": "open.key", "input": { "key": 2 }, "keys": "Ctrl+Alt+Shift+2" },
+    { "id": "open-3", "title": "Open workspace 3", "command": "open.key", "input": { "key": 3 }, "keys": "Ctrl+Alt+Shift+3" },
+    { "id": "open-4", "title": "Open workspace 4", "command": "open.key", "input": { "key": 4 }, "keys": "Ctrl+Alt+Shift+4" },
+    { "id": "new", "title": "Make a workspace", "command": "new" }
+  ],
+  "needs": [
+    { "what": "windows", "why": "To see which are open, and to put them into their places." },
+    { "what": "programs", "why": "To start those that are missing. Of how they were started only documents, folders and the profile of a browser are kept, sealed for you." }
+  ]
+}

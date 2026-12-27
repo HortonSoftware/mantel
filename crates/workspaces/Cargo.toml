@@ -1,0 +1,33 @@
+[package]
+name = "mantel-workspaces"
+description = "Module: keeps which programs are open and where they are, by name, and brings them back"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_workspaces"
+
+[[bin]]
+name = "mantel-workspaces"
+path = "src/main.rs"
+
+# Its own main, because copies of it are the small programs whose windows it places.
+[[test]]
+name = "windows"
+harness = false
+
+[dependencies]
+mantel-protocol.workspace = true
+mantel-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Wmi is the documented way to the command line of another program.
+windows = { workspace = true, features = ["Win32_System_Wmi"] }
+
+[dev-dependencies]
+# Runs the program as Core would.
+mantel-check = { path = "../check" }
+# A desktop of its own for the windows of the tests, and a job that ends with them.
+windows = { workspace = true, features = ["Win32_System_StationsAndDesktops", "Win32_System_JobObjects"] }
