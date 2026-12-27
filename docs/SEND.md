@@ -48,10 +48,16 @@ Neither server sees names, sizes or contents, only that two addresses talk to ea
 - **Names** lose folders, control characters, characters that turn the reading direction, `<>:"|?*`, and dots and spaces at the end.
   `CON` becomes `_CON`. More than 200 bytes are cut, but the ending stays.
 - **Nothing is overwritten:** the next free name is taken, `harbour (2).jpg`. Windows decides that in one step with the renaming.
-- **Zip files:** a path that leads out, a password, an unknown packing, a wrong sum, more than 200,000 files, or more bytes than
-  announced (and a tenth, and 16 MB) and nothing is kept. Links in it are only passed over.
+- **What is shown before the yes counts.** A zip file that is far longer than the size and number of files announced is refused before
+  anybody is asked: more than the bytes, a tenth and 16 MB, and 2 KB for each file.
+- **Zip files:** a path that leads out, a password, an unknown packing, a wrong sum, more than 200,000 files, or more than announced, and
+  nothing is kept. There is some room, because programs count differently: a tenth and 16 MB for the bytes, a tenth and 16 for the files,
+  and 10 folders for each file and 1,000. Links in it are only passed over.
 - **Half things** lie as `.mantel-xxxxxxxx.part` in the chosen folder and go away with every kind of end. If the program or the computer
-  dies, `unfinished.txt` in the module's folder says what to remove at the next start.
+  dies, or another program holds one open for more than a second, `unfinished.txt` in the module's folder says what to remove at the next
+  start. What does not go then either, for example because the drive is not connected, stays on the list.
+- **A flood of messages** does not fill the memory. More than 4 MB unread, and the line to the mailbox is cut, while the files go on; more
+  than 1 MB from the other side in all, and the transfer ends.
 - **A full disk** is noticed before the yes is passed on, and the space for the transfer is taken at once. A folder needs it twice for a
   moment, for the zip file and what comes out.
 - What was received carries the mark of Windows for files from elsewhere (`Zone.Identifier`), so programs are not started without a
@@ -79,6 +85,9 @@ An empty address means the usual one. The usual servers are run by the project f
 
 `open`, `send` (answers with the code), `receive` (answers with name and size), `accept`, `refuse`, `cancel`, `copy_code`, `show`, `hide`.
 See `crates/send/module.json`.
+
+`send` and `accept` need the word of the person, so no other program can send a file out or let one in by itself. Both need `confirmed`,
+except `accept` from the bar, where the person has pressed Save. The window does not go through Core and needs neither.
 
 ## Checks
 

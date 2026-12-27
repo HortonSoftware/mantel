@@ -30,6 +30,11 @@ fn answer(r: Result<Value, No>) -> Outcome {
         Err(No(code, text)) => Outcome::failed(code, text),
     }
 }
+/// Whether the person has agreed to a call that sends something away or lets something in. Core asks for it with `send`, which the
+/// manifest calls destructive. `accept` cannot be that, or the bar would ask a second time after its button, so it is looked at here.
+fn agreed(call: &Call) -> bool {
+    !["send", "accept"].contains(&call.command.as_str()) || call.confirmed || (call.command == "accept" && call.from == names::BAR)
+}
 fn which(call: &Call) -> Which {
     if call.input["what"] == "receive" {
         Which::Receive
@@ -51,6 +56,9 @@ impl Handler for Side {
         }
     }
     fn call(&self, _: &Connection, call: Call, reply: Reply) {
+        if !agreed(&call) {
+            return reply.finish(Outcome::denied("The person has to agree first."));
+        }
         let done = |r: Result<(), No>| answer(r.map(|()| Value::Null));
         let told = |reply: Reply| Box::new(move |r| reply.finish(answer(r)));
         let outcome = match call.command.as_str() {
@@ -133,4 +141,27 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     // Core has died: nobody could stop it any more, so it stops by itself.
     post.quit();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_goes_out_or_comes_in_without_the_person() {
+        let (manifest, _) = Manifest::read(MANIFEST).unwrap();
+        // Core holds back the first by itself. The second would be asked about twice in the bar.
+        assert!(manifest.command("send").unwrap().destructive && !manifest.command("accept").unwrap().destructive);
+        let call = |command: &str, from: &str| Call { from: from.into(), ..Call::new("send", command, Value::Null) };
+        for from in ["tool", "capture", "core", ""] {
+            for command in ["send", "accept"] {
+                assert!(!agreed(&call(command, from)), "{command} from {from}");
+                assert!(agreed(&call(command, from).confirmed()), "{command} from {from}");
+            }
+            for command in ["receive", "refuse", "cancel"] {
+                assert!(agreed(&call(command, from)), "{command} from {from}");
+            }
+        }
+        assert!(agreed(&call("accept", "bar")) && !agreed(&call("send", "bar")));
+    }
 }

@@ -11,6 +11,7 @@
       "name": "send",
       "about": "Sends files and folders, and answers with the code for the other side.",
       "input": { "type": "object", "required": ["paths"], "additionalProperties": false, "properties": { "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } } },
+      "destructive": true,
       "sensitive": true
     },
     {
@@ -19,7 +20,7 @@
       "input": { "type": "object", "required": ["code"], "additionalProperties": false, "properties": { "code": { "type": "string", "minLength": 1, "maxLength": 300 } } },
       "sensitive": true
     },
-    { "name": "accept", "about": "Saves what is offered.", "input": { "type": "object" } },
+    { "name": "accept", "about": "Saves what is offered. Only with the word of the person: from the bar, or confirmed.", "input": { "type": "object" } },
     { "name": "refuse", "about": "Says no to what is offered.", "input": { "type": "object" } },
     { "name": "cancel", "about": "Stops sending or receiving.", "input": { "type": "object", "required": ["what"], "properties": { "what": { "enum": ["send", "receive"] } } } },
     { "name": "copy_code", "about": "Copies the code for the other side.", "input": { "type": "object" } },
