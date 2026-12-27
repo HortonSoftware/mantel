@@ -15,7 +15,7 @@ pub fn crumbs(path: &Path, known: &[Shortcut]) -> Vec<(String, PathBuf)> {
         match c {
             Component::Prefix(_) => {}
             Component::RootDir => {
-                let own = known.iter().find(|s| s.path == at).map(|s| s.name.clone());
+                let own = known.iter().find(|s| same_path(&s.path, &at)).map(|s| s.name.clone());
                 let name = own.unwrap_or_else(|| plain(at.as_os_str()).trim_end_matches('\\').to_string());
                 out.push((name, at.clone()));
             }
@@ -43,6 +43,25 @@ pub fn above(place: &Place) -> Option<Place> {
 /// Whether it says everything there is to know about where it is. A share needs the name of its computer.
 pub fn whole(path: &Path) -> bool {
     path.is_absolute() && matches!(path.components().next(), Some(Component::Prefix(_)))
+}
+
+/// Large and small letters are the same in a path.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+/// The part of the path that Windows changes when a program hands it over as text, or nothing if it stays as it is. A dot or a space at
+/// the end of a name goes, and then it is the path of another file.
+pub fn changed(path: &Path) -> Option<OsString> {
+    if std::path::absolute(path).is_ok_and(|p| p.as_os_str() == path.as_os_str()) {
+        return None;
+    }
+    let odd = path.components().filter_map(|c| if let Component::Normal(n) = c { Some(n) } else { None }).find(|n| n.as_encoded_bytes().ends_with(b".") || n.as_encoded_bytes().ends_with(b" "));
+    Some(odd.or(path.file_name()).unwrap_or(path.as_os_str()).to_owned())
+}
+/// The name of a computer alone, in which nothing can be listed.
+pub fn no_share(text: &str) -> bool {
+    let text = text.trim().trim_matches('"').replace('/', "\\");
+    text.strip_prefix(r"\\").is_some_and(|r| !r.starts_with(['?', '.']) && r.split('\\').filter(|p| !p.is_empty()).count() < 2)
 }
 
 /// What somebody typed or pasted: maybe in quotes, with %variables%, with the slashes of the web, or from the folder that is open.
@@ -79,6 +98,10 @@ pub fn typed(text: &str, base: Option<&Path>, var: &dyn Fn(&str) -> Option<OsStr
     // "C:" is the folder in which some program happens to be on that drive. Nobody means that.
     if full.len() == 2 && full.as_encoded_bytes()[1] == b':' {
         full.push("\\");
+    }
+    // Windows would look for that on the drive at hand.
+    if no_share(&full.to_string_lossy()) {
+        return None;
     }
     let path = PathBuf::from(full);
     let path = if whole(&path) {
@@ -136,10 +159,21 @@ mod tests {
         ] {
             assert_eq!(t(from).as_deref(), Some(to), "{from}");
         }
-        for no in ["", "  ", "\"\"", "https://example.com/a", "shell:startup"] {
+        for no in ["", "  ", "\"\"", r"\\server", r"\\server\", "//server", "https://example.com/a", "shell:startup"] {
             assert_eq!(t(no), None, "{no}");
         }
         assert_eq!(typed("sails", None, &var), None, "from where?");
+    }
+    #[test]
+    fn names_that_windows_would_change_are_known() {
+        let c = |s: &str| changed(Path::new(s)).map(|n| n.to_string_lossy().into_owned());
+        for same in [r"C:\", r"C:\Harbour\boat.txt", r"C:\Harbour\.secret", r"C:\a b\c", r"\\server\share\x"] {
+            assert_eq!(c(same), None, "{same}");
+        }
+        for (path, name) in [(r"C:\Harbour\boat.txt.", "boat.txt."), (r"C:\Harbour\boat.txt ", "boat.txt "), (r"C:\Harbour\tools.\x.txt", "tools."), (r"\\server\share\x.", "x.")] {
+            assert_eq!(c(path).as_deref(), Some(name), "{path}");
+        }
+        assert!(same_path(Path::new(r"c:\harbour"), Path::new(r"C:\Harbour")));
     }
     #[test]
     fn the_way_to_a_folder_has_names() {

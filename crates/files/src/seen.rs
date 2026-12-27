@@ -72,6 +72,8 @@ pub struct Seen {
     pub how: How,
     /// Higher with every change of `items`.
     pub version: u64,
+    /// Hidden ones that are there and left out, as the order wants it.
+    pub left: usize,
 }
 
 /// An open folder. It is read and watched away from the caller, until it is dropped. Dropping never waits, not even for a server that
@@ -122,6 +124,8 @@ pub struct Pixels {
     pub width: u32,
     pub height: u32,
     pub bytes: Vec<u8>,
+    /// It shows what is in the file, and is no icon.
+    pub thumb: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Want {

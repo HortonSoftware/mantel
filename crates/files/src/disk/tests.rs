@@ -83,6 +83,7 @@ fn disk_reads_what_is_there() {
     run("cmd", &["/c", "mklink", "/J", &path("a-link"), &path("z")]);
     let w = open(&s.0);
     let seen = w.until_names(&["a-link", "z", "B2.txt", "b10.txt"]);
+    assert_eq!(seen.left, 1);
     let of = |n: usize| (seen.items[n].folder, seen.items[n].link, seen.items[n].away, seen.items[n].size);
     assert_eq!((0..4).map(of).collect::<Vec<_>>(), [(true, true, false, 0), (true, false, false, 0), (false, false, false, 0), (false, false, true, 5)]);
     assert!(seen.items.iter().all(|i| i.changed > 130_000_000_000_000_000));
@@ -90,7 +91,7 @@ fn disk_reads_what_is_there() {
     let reads = lock(&w.folder.0.todo).last;
     w.folder.order(Order { by: By::Size, down: true, hidden: true });
     let seen = w.until("in the other order", |s| names(s) == ["a-link", "z", "b10.txt", "secret", "B2.txt"]);
-    assert!(seen.items[3].hidden && seen.version > 1, "{seen:?}");
+    assert!(seen.items[3].hidden && seen.version > 1 && seen.left == 0, "{seen:?}");
     assert_eq!(lock(&w.folder.0.todo).last, reads);
     // The folder that is behind a link is shown by the path of the link.
     open(&s.0.join("a-link")).until_names(&["inner"]);
@@ -181,6 +182,7 @@ fn disk_lets_a_drive_go() {
     let w = open(&s.0);
     w.until_names(&["a"]);
     let watch = w.watch().unwrap();
+    assert!(!watch.is_far(), "a disk of this PC does not call itself one of a server");
     assert!(watch::can_ask_before_going(&watch), "Windows takes the question");
     for (go, stay) in [
         ((CM_NOTIFY_ACTION_DEVICEQUERYREMOVE, Default::default()), (CM_NOTIFY_ACTION_DEVICEQUERYREMOVEFAILED, Default::default())),

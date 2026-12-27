@@ -238,6 +238,10 @@ impl<A> Record<A> {
     pub fn strip(&self, id: Id) -> Option<&Strip> {
         self.strips.iter().find(|s| s.id == id)
     }
+    /// One of a grid in which choosing and opening are two things, see [`crate::Ui::eager`].
+    pub(crate) fn is_eager(&self, s: &Spot<A>) -> bool {
+        s.group.and_then(|g| self.group(g)).is_some_and(|g| g.eager)
+    }
     pub(crate) fn member(&self, group: Id, index: usize) -> Option<&Spot<A>> {
         self.spots.iter().find(|s| s.group == Some(group) && s.index == index && s.role != Role::Text)
     }

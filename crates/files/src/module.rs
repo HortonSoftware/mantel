@@ -6,7 +6,7 @@ use crate::pictures;
 use crate::places;
 use crate::seen::{Place, Shortcut, Sign, Told};
 use crate::window::{Parts, Shared};
-use crate::words::{key, plain};
+use crate::words::{plain, steady};
 use crate::{lock, page::Hands};
 use mantel_protocol::item::*;
 use mantel_protocol::message::{code, ItemRef, Stop};
@@ -15,7 +15,7 @@ use mantel_protocol::pipe::{connect, PipeName};
 use mantel_protocol::*;
 use std::error::Error;
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -48,12 +48,8 @@ fn row(title: String, icon: &str, to: Option<&Path>) -> Option<Row> {
         None => None,
     };
     let action = path.map_or_else(|| Action::new("open"), |p| Action::with("open", json!({ "folder": p })));
-    let id = to.map_or_else(|| "files".into(), |p| format!("at-{:x}", key(p.as_os_str())));
+    let id = to.map_or_else(|| "files".into(), |p| format!("at-{:x}", steady(p.as_os_str())));
     Some(Row { id, title, detail: path.map(|p| plain(p.as_ref())), icon: Some(Mark::Glyph(icon.into())), parts: vec![], action: Some(action) })
-}
-/// A computer that sleeps would keep everybody waiting, so a share is offered without asking for it.
-fn far(p: &Path) -> bool {
-    matches!(p.components().next(), Some(Component::Prefix(x)) if matches!(x.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)))
 }
 /// The window itself, folders and drives by the beginning of a word in their name, or the path that somebody types.
 pub fn find(query: &str, known: &[Shortcut], var: &dyn Fn(&str) -> Option<OsString>, there: &dyn Fn(&Path) -> Option<bool>) -> Results {
@@ -65,7 +61,8 @@ pub fn find(query: &str, known: &[Shortcut], var: &dyn Fn(&str) -> Option<OsStri
     if q.contains(['\\', '/', ':', '%', '~']) {
         if let Some(p) = typed(query, None, var) {
             // A file is shown in its folder.
-            let folder = if far(&p) { Some(true) } else { there(&p) };
+            // A computer that sleeps would keep everybody waiting, so what is on one is offered without asking for it.
+            let folder = if disk::is_far(&p) { Some(true) } else { there(&p) };
             let name = p.file_name().unwrap_or(p.as_os_str());
             out.extend(folder.and_then(|f| row(plain(name), if f { "folder" } else { "file" }, Some(&p))));
         }
@@ -83,7 +80,34 @@ pub fn find(query: &str, known: &[Shortcut], var: &dyn Fn(&str) -> Option<OsStri
     Results { results: out }
 }
 fn there(p: &Path) -> Option<bool> {
+    disk::prepare_thread();
     std::fs::metadata(p).ok().map(|m| m.is_dir())
+}
+
+/// Not more at once than this. A disk that has to wake up would otherwise gather a thread for every letter that is typed.
+const AT_ONCE: usize = 2;
+/// Who searches now, and the newest of those that have to wait. An older one nobody waits for any more.
+struct Turns<T> {
+    busy: usize,
+    next: Option<T>,
+}
+impl<T> Turns<T> {
+    /// What to begin with now, and what will never be.
+    fn come(&mut self, new: T) -> (Option<T>, Option<T>) {
+        if self.busy < AT_ONCE {
+            self.busy += 1;
+            return (Some(new), None);
+        }
+        (None, self.next.replace(new))
+    }
+    /// One is done. Whoever was takes this.
+    fn done(&mut self) -> Option<T> {
+        let next = self.next.take();
+        if next.is_none() {
+            self.busy -= 1;
+        }
+        next
+    }
 }
 
 /// Everything there is besides the windows.
@@ -92,11 +116,12 @@ pub struct Side {
     hands: Arc<dyn Hands>,
     hub: Hub,
     over: Mutex<Sender<()>>,
+    turns: Mutex<Turns<(String, Reply)>>,
     me: Weak<Side>,
 }
 impl Side {
     pub fn new(shared: Arc<Shared>, hands: Arc<dyn Hands>, over: Sender<()>) -> Arc<Side> {
-        let side = Arc::new_cyclic(|me| Side { shared, hands, hub: Hub::new(), over: Mutex::new(over), me: me.clone() });
+        let side = Arc::new_cyclic(|me| Side { shared, hands, hub: Hub::new(), over: Mutex::new(over), turns: Mutex::new(Turns { busy: 0, next: None }), me: me.clone() });
         // Nothing in the bar.
         let _ = side.hub.set(ITEMS, json!({}));
         side
@@ -130,11 +155,25 @@ impl Handler for Side {
             "find" => {
                 let text = serde_json::from_value::<SearchInput>(call.input).map(|s| s.query).unwrap_or_default();
                 let Some(me) = self.me.upgrade() else { return reply.finish(Outcome::Cancelled) };
+                let (now, never) = lock(&self.turns).come((text, reply));
+                if let Some((_, reply)) = never {
+                    reply.finish(Outcome::Cancelled);
+                }
                 // A disk that has to wake up first would hold up everything else.
-                std::thread::spawn(move || {
-                    let results = find(&text, &me.shared.parts.places.all(), &variable, &there);
-                    reply.finish(Outcome::ok(serde_json::to_value(results).unwrap_or_default()));
-                });
+                if now.is_some() {
+                    std::thread::spawn(move || {
+                        let mut next = now;
+                        while let Some((text, reply)) = next {
+                            if reply.is_cancelled() {
+                                reply.finish(Outcome::Cancelled);
+                            } else {
+                                let results = find(&text, &me.shared.parts.places.all(), &variable, &there);
+                                reply.finish(Outcome::ok(serde_json::to_value(results).unwrap_or_default()));
+                            }
+                            next = lock(&me.turns).done();
+                        }
+                    });
+                }
             }
             _ => reply.finish(Outcome::failed(code::UNKNOWN_COMMAND, "There is no such command here.")),
         }
@@ -216,6 +255,14 @@ mod tests {
         }
         let r = f("C:/Harbour");
         assert_eq!(serde_json::to_value(&r.results[0].action).unwrap()["input"]["folder"], r"C:\Harbour");
+    }
+    #[test]
+    fn only_the_newest_search_waits() {
+        let mut t = Turns { busy: 0, next: None };
+        assert_eq!((t.come(1), t.come(2)), ((Some(1), None), (Some(2), None)));
+        assert_eq!((t.come(3), t.come(4)), ((None, None), (None, Some(3))));
+        assert_eq!((t.done(), t.done(), t.done()), (Some(4), None, None));
+        assert_eq!(t.come(5), (Some(5), None));
     }
     #[test]
     fn it_opens_whole_paths_only() {

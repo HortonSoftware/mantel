@@ -217,7 +217,7 @@ impl Open {
             fails: AtomicU32::new(0),
             wanted: Mutex::new(order),
             rows: Mutex::default(),
-            seen: Mutex::new(Arc::new(Seen { items: Arc::default(), how: How::Reading, version: 0 })),
+            seen: Mutex::new(Arc::new(Seen { items: Arc::default(), how: How::Reading, version: 0, left: 0 })),
             todo: Mutex::new(Todo { read: true, ..Default::default() }),
             watch: Mutex::new(None),
         });
@@ -330,7 +330,7 @@ impl Open {
             let rows = lock(&self.rows);
             let failed = matches!(lock(&self.seen).how, How::Failed(_));
             if failed {
-                self.publish(rows.items.clone(), true, Some(How::Reading));
+                self.publish(rows.items.clone(), true, Some(How::Reading), None);
             }
             rows.items.is_empty()
         };
@@ -423,22 +423,25 @@ impl Open {
         if rows.order.is_none_or(|o| (o.by, o.down) != (wanted.by, wanted.down)) {
             rows.sort(wanted);
         }
-        let items = if wanted.hidden || !rows.items.iter().any(|i| i.hidden) { rows.items.clone() } else { Arc::new(rows.items.iter().filter(|i| !i.hidden).cloned().collect()) };
+        let left = if wanted.hidden { 0 } else { rows.items.iter().filter(|i| i.hidden).count() };
+        let items = if left == 0 { rows.items.clone() } else { Arc::new(rows.items.iter().filter(|i| !i.hidden).cloned().collect()) };
         // Compared before the window is made to wait. Whoever changes `seen` holds the lock of the rows, so it stays as it is.
         let now = lock(&self.seen).items.clone();
         let same = Arc::ptr_eq(&items, &now) || *items == *now;
-        self.publish(if same { now } else { items }, same, how);
+        self.publish(if same { now } else { items }, same, how, Some(left));
     }
-    fn publish(&self, items: Arc<Vec<Item>>, same: bool, how: Option<How>) {
+    /// Without `left` that is as it was.
+    fn publish(&self, items: Arc<Vec<Item>>, same: bool, how: Option<How>, left: Option<usize>) {
         {
             let mut seen = lock(&self.seen);
             let how = how.unwrap_or_else(|| seen.how.clone());
-            if same && how == seen.how {
+            let left = left.unwrap_or(seen.left);
+            if same && how == seen.how && left == seen.left {
                 return;
             }
             let version = seen.version + u64::from(!same);
             let items = if same { seen.items.clone() } else { items };
-            *seen = Arc::new(Seen { items, how, version });
+            *seen = Arc::new(Seen { items, how, version, left });
         }
         if !self.is_gone() {
             (self.told)();

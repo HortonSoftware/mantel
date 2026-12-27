@@ -1,62 +1,18 @@
 //! What leaves the window for other programs: files on the clipboard, files pulled out with the mouse, and videos to be played.
+use mantel_kit::out;
 use mantel_kit::window::Handle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use windows::core::*;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
-use windows::Win32::System::DataExchange::*;
-use windows::Win32::System::Memory::*;
-use windows::Win32::System::Ole::{OleInitialize, OleUninitialize, CF_HDROP, DROPEFFECT_COPY};
+use windows::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY};
 use windows::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 
-/// The files the way Explorer copies them: a header, then the paths, each with a zero, then one more.
-pub fn dropped(paths: &[PathBuf]) -> Vec<u8> {
-    use std::os::windows::ffi::OsStrExt;
-    let head = size_of::<DROPFILES>() as u32;
-    let mut out = vec![];
-    // Where the paths begin, a point that says nothing here, inside of a window: no, and letters of two bytes.
-    for v in [head, 0, 0, 0, 1] {
-        out.extend(v.to_le_bytes());
-    }
-    for p in paths {
-        out.extend(p.as_os_str().encode_wide().chain([0]).flat_map(u16::to_le_bytes));
-    }
-    out.extend([0, 0]);
-    out
-}
-
 pub fn copy(owner: Handle, paths: &[PathBuf]) -> Result<()> {
-    let bytes = dropped(paths);
-    // SAFETY: the memory is as large as what is written, and belongs to the clipboard once that has taken it.
-    unsafe {
-        // Another program may have it open for a moment.
-        let mut tries = 0;
-        while let Err(e) = OpenClipboard(Some(owner.hwnd())) {
-            tries += 1;
-            if tries == 10 {
-                return Err(e);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
-        let done = EmptyClipboard().and_then(|()| {
-            let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
-            let to = GlobalLock(h) as *mut u8;
-            if to.is_null() {
-                let _ = GlobalFree(Some(h));
-                return Err(Error::from_thread());
-            }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
-            let _ = GlobalUnlock(h);
-            SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(h.0))).map(drop).inspect_err(|_| {
-                let _ = GlobalFree(Some(h));
-            })
-        });
-        CloseClipboard()?;
-        done
-    }
+    out::put(owner, CF_HDROP, &out::dropped(paths))
 }
 
 /// The files as Explorer would hand them over, with all the forms that programs ask for. Those that are gone are left out.
@@ -82,13 +38,7 @@ pub fn data(paths: &[PathBuf]) -> Result<IDataObject> {
 
 /// Lasts until the person lets go. They are only ever copied: the files belong to their module.
 pub fn drag(window: HWND, paths: &[PathBuf]) -> Result<()> {
-    // SAFETY: the thread is the one of the window, and its loop goes on inside.
-    unsafe {
-        OleInitialize(None)?;
-        let done = data(paths).and_then(|d| SHDoDragDrop(Some(window), &d, None, DROPEFFECT_COPY)).map(drop);
-        OleUninitialize();
-        done
-    }
+    out::drag(window, DROPEFFECT_COPY, || data(paths))
 }
 
 /// Only what is known to be a video is handed to Windows to open. Anything else could be a program.
@@ -107,8 +57,10 @@ pub fn play(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::GlobalFree;
     use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
-    use windows::Win32::System::Ole::ReleaseStgMedium;
+    use windows::Win32::System::Memory::*;
+    use windows::Win32::System::Ole::{OleInitialize, ReleaseStgMedium};
 
     #[test]
     fn files_pulled_out_are_the_files_themselves() {
@@ -132,7 +84,7 @@ mod tests {
                 })
                 .collect();
             // What is put on the clipboard is read by the same function.
-            let bytes = dropped(&names);
+            let bytes = out::dropped(&names);
             let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(h) as *mut u8, bytes.len());
             let _ = GlobalUnlock(h);

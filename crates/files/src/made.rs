@@ -68,17 +68,18 @@ impl Disk for Folders {
 impl Folder for Open {
     fn seen(&self) -> Arc<Seen> {
         let all = lock(&self.all.0);
-        let Some(k) = all.get(&low(&self.path)) else { return Arc::new(Seen { items: Arc::default(), how: How::Failed(Why::Gone), version: 1 }) };
+        let Some(k) = all.get(&low(&self.path)) else { return Arc::new(Seen { items: Arc::default(), how: How::Failed(Why::Gone), version: 1, left: 0 }) };
         let (order, mut last) = (*lock(&self.order), lock(&self.last));
         if let Some((_, _, s)) = last.as_ref().filter(|l| (l.0, l.1) == (k.version, order)) {
             return s.clone();
         }
         let mut items: Vec<Item> = k.items.iter().filter(|i| order.hidden || !i.hidden).cloned().collect();
-        sort(&mut items, order);
+        crate::order::sort(&mut items, order);
+        let left = k.items.len() - items.len();
         // Like the disk: what looks the same is no news.
         let s = match last.as_ref() {
-            Some((_, _, s)) if *s.items == items && s.how == k.how => s.clone(),
-            l => Arc::new(Seen { items: Arc::new(items), how: k.how.clone(), version: l.map_or(1, |l| l.2.version + 1) }),
+            Some((_, _, s)) if *s.items == items && s.how == k.how && s.left == left => s.clone(),
+            l => Arc::new(Seen { items: Arc::new(items), how: k.how.clone(), version: l.map_or(1, |l| l.2.version + 1), left }),
         };
         *last = Some((k.version, order, s.clone()));
         s
@@ -90,20 +91,6 @@ impl Folder for Open {
         lock(&self.all.1).push(self.path.clone());
     }
 }
-fn sort(items: &mut [Item], o: Order) {
-    items.sort_by_cached_key(|i| i.name.to_string_lossy().to_lowercase());
-    match o.by {
-        By::Name => {}
-        By::Changed => items.sort_by_key(|i| i.changed),
-        By::Kind => items.sort_by_cached_key(|i| crate::path::ending(&i.name)),
-        By::Size => items.sort_by_key(|i| i.size),
-    }
-    if o.down {
-        items.reverse();
-    }
-    items.sort_by_key(|i| !i.folder);
-}
-
 pub struct Fixed(pub Arc<Vec<Shortcut>>);
 impl Fixed {
     pub fn some() -> Fixed {

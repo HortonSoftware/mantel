@@ -1,6 +1,6 @@
 //! How a window looks. Everything is painted from what [`Page`] knows, and nothing is decided here.
 use crate::page::{Do, Of, Page, Room, Verb, PATH, SEARCH};
-use crate::path::{crumbs, ending, START};
+use crate::path::{crumbs, ending, same_path, START};
 use crate::seen::*;
 use crate::words::{fit, items, key, kind, number, plain, size, sort, two, when, Sort, Today};
 use mantel_kit::compose::{Align, Bitmap, TextStyle};
@@ -8,6 +8,7 @@ use mantel_kit::shapes::color::Color;
 use mantel_kit::shapes::{rect, Rect};
 use mantel_kit::*;
 use std::collections::HashMap;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -37,7 +38,8 @@ impl Faces {
         self.all.retain(|_, e| e.2 == turn);
         self.turn += 1;
     }
-    fn get(&mut self, w: &Want) -> Option<Rc<Bitmap>> {
+    /// And whether it is what is in the file.
+    fn get(&mut self, w: &Want) -> Option<(Rc<Bitmap>, bool)> {
         let p = self.from.get(w)?;
         let turn = self.turn;
         // As long as we hold it, nothing else can be at its place.
@@ -47,7 +49,7 @@ impl Faces {
             (p.clone(), b, turn)
         });
         e.2 = turn;
-        Some(e.1.clone())
+        Some((e.1.clone(), p.thumb))
     }
     fn want(&mut self, all: Vec<Want>) {
         if all != self.wanted {
@@ -78,6 +80,20 @@ fn protocol_sign(name: &str) -> char {
 }
 fn is_drive(s: &Shortcut) -> bool {
     matches!(s.sign, Sign::Drive | Sign::Removable | Sign::Network)
+}
+/// Folders come first, and otherwise the order is not touched. With how many of those there are.
+fn in_parts(known: &[Shortcut]) -> (Vec<&Shortcut>, usize) {
+    let (drives, mut all): (Vec<_>, Vec<_>) = known.iter().partition(|s| is_drive(s));
+    let folders = all.len();
+    all.extend(drives);
+    (all, folders)
+}
+fn part_name(part: usize, folders: usize) -> &'static str {
+    if part == 0 && folders > 0 {
+        "Folders"
+    } else {
+        "Drives"
+    }
 }
 fn room_words(s: &Shortcut) -> String {
     s.room.map_or_else(String::new, |(free, all)| format!("{} free of {}", size(free), size(all)))
@@ -279,18 +295,15 @@ impl Page {
 
     fn places(&self, ui: &mut Ui<Do>, view: Rect, known: &[Shortcut]) {
         let t = *ui.t;
-        let folders = known.iter().filter(|s| !is_drive(s)).count();
-        // Folders come first in the list, and the order is not touched.
-        let order: Vec<&Shortcut> = known.iter().filter(|s| !is_drive(s)).chain(known.iter().filter(|s| is_drive(s))).collect();
+        let (order, folders) = in_parts(known);
         let row = t.line(Type::Body) + 16.0;
         let cells = Rc::new(Cells::new(view.w, view.w, 0.0, row, 1.0, t.line(Type::Label) + 14.0, &[folders, order.len() - folders]));
         let head = |ui: &mut Ui<Do>, i: usize, r: Rect| {
-            let name = if i == 0 && folders > 0 { "Folders" } else { "Drives" };
-            ui.text(rect(r.x + 10.0, r.y + 6.0, r.w - 10.0, r.h - 10.0), name, Type::Label, Ink::Dim);
+            ui.text(rect(r.x + 10.0, r.y + 6.0, r.w - 10.0, r.h - 10.0), part_name(i, folders), Type::Label, Ink::Dim);
         };
         ui.grid("places", view, "Places", &cells, &|i| key(order[i].path.as_os_str()), Do::Beside, head, |ui, i, id, r| {
             let s = order[i];
-            let on = matches!(&self.at, Place::Folder(p) if *p == s.path);
+            let on = matches!(&self.at, Place::Folder(p) if same_path(p, &s.path));
             if on {
                 chosen(ui, r, Corner::Inner);
             }
@@ -315,15 +328,13 @@ impl Page {
     /// Where nothing is open: the same places, large.
     fn start(&self, ui: &mut Ui<Do>, main: Rect, known: &[Shortcut]) {
         let t = *ui.t;
-        let order: Vec<&Shortcut> = known.iter().filter(|s| !is_drive(s)).chain(known.iter().filter(|s| is_drive(s))).collect();
-        let folders = known.iter().filter(|s| !is_drive(s)).count();
+        let (order, folders) = in_parts(known);
         let view = rect(main.x, main.y, main.w - 8.0, main.h - 8.0);
         let k = t.text_scale.min(1.75);
         let h = t.line(Type::Strong) + t.line(Type::Caption) + 34.0;
         let cells = Rc::new(Cells::new(view.w, 214.0 * k, 0.0, h, 10.0, t.line(Type::Label) + 16.0, &[folders, order.len() - folders]));
         let head = |ui: &mut Ui<Do>, i: usize, r: Rect| {
-            let name = if i == 0 && folders > 0 { "Folders" } else { "Drives" };
-            ui.text(rect(r.x + 2.0, r.y + 6.0, r.w, r.h - 12.0), name, Type::Label, Ink::Dim);
+            ui.text(rect(r.x + 2.0, r.y + 6.0, r.w, r.h - 12.0), part_name(i, folders), Type::Label, Ink::Dim);
         };
         ui.grid("start", view, "Folders and drives", &cells, &|i| key(order[i].path.as_os_str()), Do::Beside, head, |ui, i, id, r| {
             let s = order[i];
@@ -370,7 +381,7 @@ impl Page {
             a.cut_top(t.space(Space::Tight));
         }
         let view = rect(a.x, a.y, w, a.h);
-        self.height = view.h;
+        (self.area, self.height) = (view, view.h);
         let room = Room { w: view.w, tokens: t, grid: self.kept.grid, count };
         if self.cells.as_ref().is_none_or(|c| c.0 != room) {
             if self.cells.as_ref().is_none_or(|c| (c.0.w, c.0.tokens.text_scale, c.0.grid) != (room.w, t.text_scale, room.grid)) {
@@ -380,6 +391,10 @@ impl Page {
         }
         self.footer(ui, foot);
         if count == 0 {
+            // Nothing in it, but a right click there is one on the folder.
+            let cells = Rc::new(Cells::new(view.w, view.w, 0.0, 1.0, 0.0, 0.0, &[]));
+            ui.grid(self.list(), view, &self.list_name(), &cells, &|i| i as u64, Do::List, |_, _, _| {}, |_, _, _, _| {});
+            ui.eager(self.list());
             if failed || self.shown.how == How::Ready || self.shown.filtered() {
                 self.nothing(ui, view, edge);
             } else if self.waiting.is_none() {
@@ -394,6 +409,11 @@ impl Page {
             self.rows(ui, view, &columns, icon);
         }
         ui.eager(self.list());
+    }
+    /// A screen reader says it when one comes into the list.
+    fn list_name(&self) -> String {
+        let base = self.shown.folder().unwrap_or(Path::new(""));
+        format!("{}, {}", plain(base.file_name().unwrap_or(base.as_os_str())), items(self.shown.count()))
     }
     fn headings(&self, ui: &mut Ui<Do>, r: Rect, c: &Columns) {
         let t = *ui.t;
@@ -467,6 +487,7 @@ impl Page {
                 (if *why == Why::Denied { "lock" } else { "warning" }, why_words(why), Some(if *why == Why::Denied { ("Open in Explorer", Do::Explorer) } else { ("Try again", Do::Again) }))
             }
             _ if self.shown.filtered() => ("search", "Nothing found".into(), None),
+            _ if self.shown.left > 0 => ("folder", format!("Only hidden: {}", items(self.shown.left)), Some(("Show hidden", Do::Hidden))),
             _ => ("folder", "This folder is empty".into(), None),
         };
         let (size, line, gap) = (32.0, t.line(Type::Body), t.space(Space::Gap));
@@ -498,12 +519,11 @@ impl Page {
 
     fn rows(&mut self, ui: &mut Ui<Do>, view: Rect, c: &Columns, icon: f32) {
         let t = *ui.t;
-        let list = self.list();
+        let (list, name) = (self.list(), self.list_name());
         let Page { shown, chosen: picked, faces, cells: Some((_, cells)), cut, clock, .. } = self else { return };
         let Some(base) = shown.folder() else { return };
         let today = Today::at(clock());
         ui.wake(ui.now + today.left);
-        let name = format!("{}, {}", plain(base.file_name().unwrap_or(base.as_os_str())), items(shown.count()));
         let px = (icon * ui.scale()).ceil() as u32;
         let radius = t.corner(Corner::Inner);
         let mut near = vec![];
@@ -521,7 +541,7 @@ impl Page {
                 if on {
                     chosen(ui, r, Corner::Inner);
                 }
-                let w = Want { path: base.join(&item.name), folder: item.folder, away: item.away, changed: item.changed, size: px, thumb: false };
+                let w = want(base, item, px, false);
                 face(ui, faces, &w, item, rect(r.x + 10.0, r.cy() - icon / 2.0, icon, icon), on);
                 near.push((r.cy(), w));
                 // A cloud behind the name of what is not on this PC.
@@ -553,12 +573,11 @@ impl Page {
     }
     fn tiles(&mut self, ui: &mut Ui<Do>, view: Rect) {
         let t = *ui.t;
-        let list = self.list();
+        let (list, name) = (self.list(), self.list_name());
         let Page { shown, chosen: picked, faces, cells: Some((_, cells)), cut, clock, .. } = self else { return };
         let Some(base) = shown.folder() else { return };
         let today = Today::at(clock());
         ui.wake(ui.now + today.left);
-        let name = format!("{}, {}", plain(base.file_name().unwrap_or(base.as_os_str())), items(shown.count()));
         let radius = t.corner(Corner::Inner);
         let (line, scale) = (t.line(Type::Caption), ui.scale());
         let mut near = vec![];
@@ -580,7 +599,7 @@ impl Page {
                 let place = rect(r.x + 10.0, r.y + 10.0, r.w - 20.0, r.h - text - 24.0);
                 // Up to a whole number of eight, so that a window that is being resized does not read everything again at every step.
                 let px = ((place.w * scale / 8.0).ceil() as u32 * 8).max(16);
-                let w = Want { path: base.join(&item.name), folder: item.folder, away: item.away, changed: item.changed, size: px, thumb: true };
+                let w = want(base, item, px, true);
                 face(ui, faces, &w, item, place, on);
                 near.push((r.cy(), w));
                 let inner = rect(r.x + 7.0, place.bottom() + 7.0, r.w - 14.0, line);
@@ -637,6 +656,7 @@ impl Page {
         let inside = *of != Of::Chosen;
         let (label, glyph, keys) = match v {
             Verb::Open => ("Open", "open", if inside { "" } else { "Enter" }),
+            Verb::Window => ("Open in new window", "plus", if inside { "" } else { "Ctrl+Enter" }),
             Verb::Copy => ("Copy", "copy", "Ctrl+C"),
             Verb::CopyPath => ("Copy path", "link", if inside { "" } else { "Ctrl+Shift+C" }),
             Verb::Show => (if inside { "Open in Explorer" } else { "Show in Explorer" }, "folder", ""),
@@ -649,7 +669,7 @@ impl Page {
             glyph: Some(glyph),
             keys,
             strong: v == Verb::Open && !inside,
-            checked: v == Verb::Hidden && self.kept.order.hidden,
+            checked: v == Verb::Hidden && self.shows_hidden(),
             apart: matches!(v, Verb::Show | Verb::Hidden),
             ..Default::default()
         }
@@ -689,6 +709,9 @@ fn nearest(faces: &mut Faces, mut near: Vec<(f32, Want)>) {
     near.sort_by(|a, b| (a.0 - mid).abs().total_cmp(&(b.0 - mid).abs()));
     faces.want(near.into_iter().map(|n| n.1).collect());
 }
+fn want(base: &Path, i: &Item, size: u32, thumb: bool) -> Want {
+    Want { path: base.join(&i.name), folder: i.folder, away: i.away, changed: i.changed, size, thumb }
+}
 /// The picture of a thing inside `r`. Until it is there, and if there is none, a sign.
 fn face(ui: &mut Ui<Do>, faces: &mut Faces, w: &Want, item: &Item, r: Rect, on: bool) {
     let t = *ui.t;
@@ -703,13 +726,12 @@ fn face(ui: &mut Ui<Do>, faces: &mut Faces, w: &Want, item: &Item, r: Rect, on: 
     });
     let col = ink(&t, on, if item.folder { Ink::Accent } else { Ink::Dim });
     let faded = if item.hidden { 0.5 } else { 1.0 };
-    let framed = w.thumb && !item.folder && matches!(sort(&e), Sort::Picture | Sort::Video);
     ui.paint(|p| match &made {
-        Some(b) => {
+        Some((b, thumb)) => {
             // One pixel of it is never more than one of the screen, or it would be soft.
             let k = (r.w / b.w as f32).min(r.h / b.h as f32).min(1.0 / p.scale);
             let at = r.center(b.w as f32 * k, b.h as f32 * k);
-            if framed {
+            if *thumb {
                 p.image(b, at, 5.0, faded);
                 // Or a white page would have no end on a white window.
                 p.stroke(at, 5.0, 1.0, t.palette.line);
@@ -725,6 +747,30 @@ fn face(ui: &mut Ui<Do>, faces: &mut Faces, w: &Want, item: &Item, r: Rect, on: 
 mod tests {
     use super::*;
 
+    #[test]
+    fn what_is_in_a_file_has_a_frame_and_an_icon_has_none() {
+        struct One(Arc<Pixels>);
+        impl Pictures for One {
+            fn want(&self, _: Vec<Want>) {}
+            fn get(&self, _: &Want) -> Option<Arc<Pixels>> {
+                Some(self.0.clone())
+            }
+        }
+        let _drawing = system::prepare_thread().unwrap();
+        let gfx = mantel_kit::compose::Gfx::new().unwrap();
+        // How solid the very corner is. A frame is round there, and the window shines through.
+        let corner = |name: &str, thumb: bool| {
+            let mut faces = Faces::new(Arc::new(One(Arc::new(Pixels { width: 40, height: 40, bytes: vec![255; 40 * 40 * 4], thumb }))));
+            let item = crate::made::item(name, 1, 1);
+            let w = want(Path::new(r"C:\a"), &item, 40, true);
+            let t = Tokens::new(true, mantel_kit::shapes::color::rgb(0x8b7cff));
+            let mut st = State::default();
+            let px = offscreen::picture(&gfx, &t, &mut st, (40.0, 40.0), 1.0, 0, &|_| {}, &mut |ui: &mut Ui<Do>| face(ui, &mut faces, &w, &item, rect(0.0, 0.0, 40.0, 40.0), false)).unwrap().0;
+            px[3]
+        };
+        assert!(corner("boat.png", true) < 220 && corner("plan.pdf", true) < 220);
+        assert_eq!(corner("boat.png", false), 255, "the icon that stands in for it");
+    }
     #[test]
     fn columns_go_one_after_the_other() {
         let of = |w: f32| Columns::of(w, 20.0, 1.0);

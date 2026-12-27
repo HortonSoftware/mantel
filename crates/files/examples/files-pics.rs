@@ -7,27 +7,24 @@ use mantel_files::page::{Do, Page, SEARCH};
 use mantel_files::path::ending;
 use mantel_files::seen::*;
 use mantel_files::window::{Parts, Shared};
-use mantel_files::words::{now, sort, Sort};
-use mantel_files::{disk, keep, pictures, words::key};
+use mantel_files::words::{key, now, sort, steady, Sort};
+use mantel_files::{disk, keep, pictures};
 use mantel_kit::compose::{Gfx, Painter};
 use mantel_kit::shapes::color::{rgb, Color};
 use mantel_kit::shapes::{rect, Rect};
 use mantel_kit::stage::Stage;
 use mantel_kit::window::{title_area, App, Handle, Options};
 use mantel_kit::*;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result, HSTRING};
-use windows::Win32::Foundation::{GENERIC_WRITE, SIZE as Large};
-use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Foundation::GENERIC_WRITE;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Threading::GetCurrentProcess;
-use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE};
 
 const HOME: &str = r"C:\Users\someone";
@@ -35,63 +32,42 @@ const DAY: u64 = 864_000_000_000;
 
 /// Icons as Windows has them, and thumbnails that are painted here.
 struct Album {
-    icons: HashMap<String, Arc<Pixels>>,
-    small: HashMap<String, Arc<Pixels>>,
+    icons: pictures::Real,
     photos: Vec<Arc<Pixels>>,
-    /// How often it was asked for something else, for measuring.
-    asked: Mutex<usize>,
+}
+impl Album {
+    fn has_photo(w: &Want) -> bool {
+        w.thumb && !w.folder && matches!(sort(&ending(w.path.as_os_str())), Sort::Picture | Sort::Video)
+    }
+    /// Until all icons are there.
+    fn wait(&self) {
+        let end = Instant::now() + Duration::from_secs(30);
+        while !self.icons.quiet() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 impl Pictures for Album {
-    fn want(&self, _: Vec<Want>) {
-        *self.asked.lock().unwrap() += 1;
+    fn want(&self, all: Vec<Want>) {
+        self.icons.want(all.into_iter().filter(|w| !Album::has_photo(w)).collect());
     }
     fn get(&self, w: &Want) -> Option<Arc<Pixels>> {
-        let e = ending(w.path.file_name()?);
-        if w.thumb && !w.folder && matches!(sort(&e), Sort::Picture | Sort::Video) {
-            return Some(self.photos[key(w.path.as_os_str()) as usize % self.photos.len()].clone());
+        if Album::has_photo(w) {
+            return Some(self.photos[steady(w.path.as_os_str()) as usize % self.photos.len()].clone());
         }
-        let from = if w.size > 48 { &self.icons } else { &self.small };
-        from.get(if w.folder { "\\" } else { e.as_str() }).or_else(|| from.get("xyz")).cloned()
+        self.icons.get(w)
     }
 }
 const ENDINGS: [&str; 12] = ["txt", "pdf", "zip", "mp3", "exe", "docx", "xlsx", "html", "json", "png", "mp4", "xyz"];
-fn album(gfx: &Gfx, scratch: &Path) -> Result<Album> {
-    let icon = |path: &Path, size: i32| -> Result<Arc<Pixels>> {
-        // SAFETY: the bitmap is ours until it is deleted, and the room is as large as is said.
-        unsafe {
-            let f: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
-            let b = f.GetImage(Large { cx: size, cy: size }, SIIGBF_ICONONLY)?;
-            let mut i = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size, biHeight: -size, biPlanes: 1, biBitCount: 32, ..Default::default() },
-                ..Default::default()
-            };
-            let mut bytes = vec![0; (size * size * 4) as usize];
-            let dc = GetDC(None);
-            GetDIBits(dc, b, 0, size as u32, Some(bytes.as_mut_ptr() as _), &mut i, DIB_RGB_COLORS);
-            ReleaseDC(None, dc);
-            let _ = DeleteObject(b.into());
-            Ok(Arc::new(Pixels { width: size as u32, height: size as u32, bytes }))
-        }
-    };
-    let (mut icons, mut small) = (HashMap::new(), HashMap::new());
-    for e in ENDINGS {
-        let p = scratch.join(format!("a.{e}"));
-        std::fs::write(&p, "").expect("the file can be written");
-        icons.insert(e.into(), icon(&p, 256)?);
-        small.insert(e.into(), icon(&p, 40)?);
-    }
-    let folder = scratch.join("folder");
-    std::fs::create_dir_all(&folder).expect("the folder can be made");
-    icons.insert("\\".into(), icon(&folder, 256)?);
-    small.insert("\\".into(), icon(&folder, 40)?);
+fn album(gfx: &Gfx) -> Result<Album> {
     let tints = [0x3f6fd8, 0xe0874a, 0x2f9e7a, 0xb0517f, 0x7a62d9, 0x4b93a8];
     let shapes = [(256, 170), (170, 256), (256, 144), (256, 256), (256, 70)];
     let photos = (0..15).map(|i| {
         let ((w, h), tint) = (shapes[i % shapes.len()], rgb(tints[i % tints.len()]));
         let bytes = gfx.offscreen(w, h, 1.0, |p| photo(p, w as f32, h as f32, i, tint))?;
-        Ok(Arc::new(Pixels { width: w, height: h, bytes }))
+        Ok(Arc::new(Pixels { width: w, height: h, bytes, thumb: true }))
     });
-    Ok(Album { photos: photos.collect::<Result<_>>()?, icons, small, asked: Mutex::new(0) })
+    Ok(Album { photos: photos.collect::<Result<_>>()?, icons: pictures::Real::new(Arc::new(|| {})) })
 }
 fn photo(p: &mut Painter, w: f32, h: f32, i: usize, tint: Color) {
     let pale = if i % 4 == 3 { rgb(0xffffff) } else { rgb(0xeef0f4) };
@@ -130,6 +106,7 @@ fn folders() -> Folders {
     home.push(Item { link: true, ..item("Shared with the crew\\", 0, back(33.0)) });
     all.put(&format!(r"{HOME}\Documents"), home);
     all.put(&format!(r"{HOME}\Music"), vec![]);
+    all.put(&format!(r"{HOME}\Videos"), vec![item(".cache\\", 0, back(3.0)), Item { hidden: true, ..item("desktop.ini", 282, back(700.0)) }]);
     all.put(r"C:\Harbour office\Plans and drawings\2026\Third quarter\Eastern pier\Corrections", (0..40).map(|i| item(&format!("Sheet {i:02}.pdf"), 90_000 * (i + 1), back(i as f64))).collect());
     all.say(r"C:\System", None, How::Failed(Why::Denied));
     all.say(r"N:\", None, How::Failed(Why::Away));
@@ -143,19 +120,16 @@ fn main() -> Result<()> {
     }
     let arg = std::env::args().nth(1);
     let _drawing = system::prepare_thread()?;
-    let scratch = std::env::temp_dir().join(format!("mantel-files-pics-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch).expect("the folder can be made");
     let gfx = Gfx::new()?;
     if arg.as_deref() == Some("--real") {
         let to = std::env::args().nth(2).map_or_else(|| PathBuf::from("target/pics"), PathBuf::from);
         std::fs::create_dir_all(&to).expect("the folder can be made");
+        let scratch = std::env::temp_dir().join(format!("mantel-files-pics-{}", std::process::id()));
         let done = real(&gfx, &scratch, &to);
         let _ = std::fs::remove_dir_all(&scratch);
         return done;
     }
-    let album = album(&gfx, &scratch);
-    let _ = std::fs::remove_dir_all(&scratch);
-    let album = Arc::new(album?);
+    let album = Arc::new(album(&gfx)?);
     if arg.as_deref() == Some("--measure") {
         drop(gfx);
         measure(&album)
@@ -231,6 +205,7 @@ fn all(gfx: &Rc<Gfx>, album: &Arc<Album>, to: &Path) -> Result<()> {
         ("gone", &docs, false, wide, &[1.0], gone),
         ("many", &docs, false, wide, &[1.0], many),
         ("empty", &format!(r"{HOME}\Music"), false, wide, &[1.0], nothing),
+        ("only-hidden", &format!(r"{HOME}\Videos"), false, wide, &[1.0], nothing),
         ("denied", r"C:\System", false, wide, &[1.0], nothing),
         ("away", r"N:\", false, wide, &[1.0], nothing),
         ("deep", deep, false, wide, &[1.0], nothing),
@@ -246,6 +221,7 @@ fn all(gfx: &Rc<Gfx>, album: &Arc<Album>, to: &Path) -> Result<()> {
                 paint(gfx, &t, &mut page, &mut st, *size, *scale)?;
                 work(&mut page, &mut st);
                 paint(gfx, &t, &mut page, &mut st, *size, *scale)?;
+                album.wait();
                 let px = paint(gfx, &t, &mut page, &mut st, *size, *scale)?;
                 let name = format!("files-{what}-{}-{:.0}.png", if dark { "dark" } else { "light" }, scale * 100.0);
                 png(&to.join(name), (size.0 * scale).ceil() as u32, (size.1 * scale).ceil() as u32, &px)?;
@@ -259,6 +235,8 @@ fn all(gfx: &Rc<Gfx>, album: &Arc<Album>, to: &Path) -> Result<()> {
         let (mut page, mut st) = (page(disk.clone(), album, &docs, grid), State::default());
         paint(gfx, &t, &mut page, &mut st, wide, 1.0)?;
         choose(&mut page, &mut st);
+        paint(gfx, &t, &mut page, &mut st, wide, 1.0)?;
+        album.wait();
         let px = paint(gfx, &t, &mut page, &mut st, wide, 1.0)?;
         png(&to.join(format!("files-{what}.png")), wide.0 as u32, wide.1 as u32, &px)?;
     }

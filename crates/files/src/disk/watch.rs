@@ -192,9 +192,11 @@ pub fn begin(path: &Path, whose: Weak<Open>, far: bool, may_go: bool) -> Option<
         let _ = unsafe { CloseHandle(handle.0) };
         return None;
     }
+    // Behind a letter, or a link on a disk of this PC, there may be a server all the same. The open folder knows.
+    let far = far || is_remote(handle.0);
     let watch =
         Arc::new(Watch { whose, handle: Mutex::new(Some(handle)), drive: Mutex::new(None), far, armed: AtomicBool::new(false), guarded: AtomicBool::new(false), renewed: AtomicBool::new(false) });
-    if may_go {
+    if may_go && !far {
         watch.ask_before_going();
     }
     if watch.arm() {
@@ -203,6 +205,12 @@ pub fn begin(path: &Path, whose: Weak<Open>, far: bool, may_go: bool) -> Option<
         end(watch);
         None
     }
+}
+
+fn is_remote(folder: HANDLE) -> bool {
+    let mut about = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: the handle is open, and the room is as large as is said. On a disk of this PC it is an error.
+    unsafe { GetFileInformationByHandleEx(folder, FileRemoteProtocolInfo, (&raw mut about).cast(), size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32) }.is_ok()
 }
 
 impl Watch {
@@ -271,6 +279,10 @@ impl Watch {
         // SAFETY: ours, taken out under the lock, so nobody uses it any more. What Windows is still at comes back as aborted.
         let _ = unsafe { CloseHandle(h.0) };
         true
+    }
+    #[cfg(test)]
+    pub fn is_far(&self) -> bool {
+        self.far
     }
     pub fn is_open(&self) -> bool {
         lock(&self.handle).is_some()

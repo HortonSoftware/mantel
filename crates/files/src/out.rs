@@ -4,9 +4,10 @@
 //! to start something outside of a job. So this program starts itself once more outside of it, and that one asks Windows and goes.
 use crate::lock;
 use crate::page::{Hands, Tell};
-use crate::path::ending;
-use crate::seen::Place;
+use crate::path::{changed, ending};
+use crate::seen::{Item, Place};
 use crate::window::{self, Shared};
+use mantel_kit::out as kit;
 use mantel_kit::window::Handle;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
@@ -15,13 +16,11 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Weak};
-use std::time::Duration;
 use windows::core::*;
-use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, WIN32_FIND_DATAW};
 use windows::Win32::System::Com::*;
-use windows::Win32::System::DataExchange::*;
-use windows::Win32::System::Memory::*;
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::Threading::{CreateProcessW, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -61,7 +60,8 @@ pub fn helper(from: impl Read) {
     // SAFETY: the texts live through the calls. The thread waits until each has been handed over.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        for p in paths {
+        // Of a name that Windows would change another file would open.
+        for p in paths.into_iter().filter(|p| changed(p).is_none()) {
             let (file, folder) = (HSTRING::from(p.as_path()), HSTRING::from(p.parent().unwrap_or(&p)));
             let mut i = SHELLEXECUTEINFOW {
                 cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -72,6 +72,18 @@ pub fn helper(from: impl Read) {
                 ..Default::default()
             };
             i.Anonymous.hMonitor = HANDLE(screen as usize as _);
+            // By its place and not by its path: for `plain` Windows would also try `plain.bat`, and run that.
+            let ids = Ids::of(&p, None);
+            match &ids {
+                Ok(ids) => {
+                    i.fMask |= SEE_MASK_INVOKEIDLIST;
+                    i.lpIDList = ids.0[0] as _;
+                    i.lpFile = PCWSTR::null();
+                }
+                // It is gone or cannot be reached, and Windows says so. Without an ending that would again be another one.
+                Err(_) if p.extension().is_none() => continue,
+                Err(_) => {}
+            }
             let _ = ShellExecuteExW(&mut i);
         }
     }
@@ -130,75 +142,62 @@ pub fn leads(link: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_wide(&to[..n]))).filter(|p| p.is_absolute() && p.is_dir())
 }
 
-/// The files the way Explorer copies them: a header, then the paths, each with a zero, then one more.
-pub fn dropped(paths: &[PathBuf]) -> Vec<u8> {
-    let mut out = vec![];
-    // Where the paths begin, a point that says nothing here, inside of a window: no, and letters of two bytes.
-    for v in [size_of::<DROPFILES>() as u32, 0, 0, 0, 1] {
-        out.extend(v.to_le_bytes());
+/// Tells the shell what a file is, so that it does not look for one.
+#[implement(IFileSystemBindData)]
+struct Known(WIN32_FIND_DATAW);
+impl IFileSystemBindData_Impl for Known_Impl {
+    fn SetFindData(&self, _: *const WIN32_FIND_DATAW) -> Result<()> {
+        Ok(())
     }
-    for p in paths {
-        out.extend(p.as_os_str().encode_wide().chain([0]).flat_map(u16::to_le_bytes));
+    fn GetFindData(&self, to: *mut WIN32_FIND_DATAW) -> Result<()> {
+        // SAFETY: the shell gives room for one.
+        unsafe { to.write(self.0) };
+        Ok(())
     }
-    out.extend([0, 0]);
-    out
 }
-fn put(owner: Handle, format: CLIPBOARD_FORMAT, bytes: &[u8]) -> Result<()> {
-    // SAFETY: the memory is as large as what is written, and belongs to the clipboard once that has taken it.
+/// To be given to the shell with a path, which it then takes for this without asking a disk.
+pub(crate) fn taken_as(it: WIN32_FIND_DATAW) -> Result<IBindCtx> {
+    // SAFETY: both live as long as somebody has them.
     unsafe {
-        // Another program may have it open for a moment.
-        let mut tries = 0;
-        while let Err(e) = OpenClipboard(Some(owner.hwnd())) {
-            tries += 1;
-            if tries == 10 {
-                return Err(e);
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        let done = EmptyClipboard().and_then(|()| {
-            let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
-            let to = GlobalLock(h) as *mut u8;
-            if to.is_null() {
-                let _ = GlobalFree(Some(h));
-                return Err(Error::from_thread());
-            }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
-            let _ = GlobalUnlock(h);
-            SetClipboardData(format.0 as u32, Some(HANDLE(h.0))).map(drop).inspect_err(|_| {
-                let _ = GlobalFree(Some(h));
-            })
-        });
-        CloseClipboard()?;
-        done
+        let b = CreateBindCtx(0)?;
+        b.RegisterObjectParam(STR_FILE_SYS_BIND_DATA, &IFileSystemBindData::from(Known(it)))?;
+        Ok(b)
     }
 }
-
-/// Things of one folder as Explorer would hand them over, with all the forms that programs ask for. Those that are gone are left out.
-/// The thread needs COM.
-pub fn data(folder: &Path, names: &[OsString]) -> Result<IDataObject> {
-    struct Ids(Vec<*const ITEMIDLIST>);
-    impl Drop for Ids {
-        fn drop(&mut self) {
-            // SAFETY: each was given to us and is freed once.
-            self.0.iter().for_each(|p| unsafe { CoTaskMemFree(Some(*p as _)) });
-        }
+/// The places of things as the shell knows them, which is no text that could be read in another way.
+struct Ids(Vec<*const ITEMIDLIST>);
+impl Ids {
+    fn of(path: &Path, as_is: Option<&IBindCtx>) -> Result<Ids> {
+        let mut id: *mut ITEMIDLIST = std::ptr::null_mut();
+        // SAFETY: the text lives through the call, and what comes back is ours.
+        unsafe { SHParseDisplayName(&HSTRING::from(path), as_is, &mut id, 0, None)? };
+        Ok(Ids(vec![id]))
     }
+}
+impl Drop for Ids {
+    fn drop(&mut self) {
+        // SAFETY: each was given to us and is freed once.
+        self.0.iter().for_each(|p| unsafe { CoTaskMemFree(Some(*p as _)) });
+    }
+}
+/// Things of one folder as Explorer would hand them over, with all the forms that programs ask for. What they are is known from the list,
+/// so no disk is asked: a server that does not answer would hold up the window. The thread needs COM.
+pub fn data(folder: &Path, items: &[Item]) -> Result<IDataObject> {
+    let two = |v: u64| ((v >> 32) as u32, v as u32);
+    let is = |i: &Item| {
+        let kind = if i.folder { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+        let ((high, low), (late, early)) = (two(i.size), two(i.changed));
+        WIN32_FIND_DATAW { dwFileAttributes: kind.0, nFileSizeHigh: high, nFileSizeLow: low, ftLastWriteTime: FILETIME { dwLowDateTime: early, dwHighDateTime: late }, ..Default::default() }
+    };
     // SAFETY: the lists live until everything that is made from them has copies.
     unsafe {
-        let mut own = Ids(vec![]);
-        let mut id: *mut ITEMIDLIST = std::ptr::null_mut();
-        SHParseDisplayName(&HSTRING::from(folder), None, &mut id, 0, None)?;
-        own.0.push(id);
-        let from: IShellFolder = SHBindToObject(None, id, None)?;
+        let own = Ids::of(folder, Some(&taken_as(WIN32_FIND_DATAW { dwFileAttributes: FILE_ATTRIBUTE_DIRECTORY.0, ..Default::default() })?))?;
+        let from: IShellFolder = SHBindToObject(None, own.0[0], None)?;
         let mut all = Ids(vec![]);
-        for n in names {
+        for i in items {
             let mut id: *mut ITEMIDLIST = std::ptr::null_mut();
-            if from.ParseDisplayName(HWND::default(), None, &HSTRING::from(n.as_os_str()), None, &mut id, std::ptr::null_mut()).is_ok() && !id.is_null() {
-                all.0.push(id);
-            }
-        }
-        if all.0.is_empty() {
-            return Err(Error::from_hresult(windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.to_hresult()));
+            from.ParseDisplayName(HWND::default(), &taken_as(is(i))?, &HSTRING::from(i.name.as_os_str()), None, &mut id, std::ptr::null_mut())?;
+            all.0.push(id);
         }
         from.GetUIObjectOf(HWND::default(), &all.0, None)
     }
@@ -261,11 +260,11 @@ impl Hands for Real {
         });
     }
     fn copy(&self, window: Handle, paths: &[PathBuf]) -> std::result::Result<(), String> {
-        put(window, CF_HDROP, &dropped(paths)).map_err(|e| e.message())
+        kit::put(window, CF_HDROP, &kit::dropped(paths)).map_err(|e| e.message())
     }
     fn copy_text(&self, window: Handle, text: &OsStr) -> std::result::Result<(), String> {
         let bytes: Vec<u8> = text.encode_wide().chain([0]).flat_map(u16::to_le_bytes).collect();
-        put(window, CF_UNICODETEXT, &bytes).map_err(|e| e.message())
+        kit::put(window, CF_UNICODETEXT, &bytes).map_err(|e| e.message())
     }
     fn show(&self, path: PathBuf, inside: bool, tell: Tell) {
         allow();
@@ -284,16 +283,8 @@ impl Hands for Real {
         });
     }
     /// Lasts until the person lets go. A copy or a link, so whoever takes them cannot take them away.
-    fn drag(&self, window: Handle, folder: &Path, names: &[OsString]) -> std::result::Result<(), String> {
-        // SAFETY: the thread is the one of the window, and its loop goes on inside.
-        let done = unsafe {
-            OleInitialize(None).and_then(|()| {
-                let done = data(folder, names).and_then(|d| SHDoDragDrop(Some(window.hwnd()), &d, None, DROPEFFECT_COPY | DROPEFFECT_LINK)).map(drop);
-                OleUninitialize();
-                done
-            })
-        };
-        done.map_err(|e| e.message())
+    fn drag(&self, window: Handle, folder: &Path, items: &[Item]) -> std::result::Result<(), String> {
+        kit::drag(window.hwnd(), DROPEFFECT_COPY | DROPEFFECT_LINK, || data(folder, items)).map_err(|e| e.message())
     }
     fn window(&self, place: Place) {
         if let Some(me) = self.me.upgrade() {
@@ -335,8 +326,8 @@ impl Hands for Told {
     fn terminal(&self, folder: PathBuf, _: Tell) {
         self.say("terminal", &[folder]);
     }
-    fn drag(&self, _: Handle, folder: &Path, names: &[OsString]) -> std::result::Result<(), String> {
-        self.say("drag", &names.iter().map(|n| folder.join(n)).collect::<Vec<_>>());
+    fn drag(&self, _: Handle, folder: &Path, items: &[Item]) -> std::result::Result<(), String> {
+        self.say("drag", &items.iter().map(|i| folder.join(&i.name)).collect::<Vec<_>>());
         Ok(())
     }
     fn window(&self, place: Place) {
@@ -347,6 +338,9 @@ impl Hands for Told {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::made::item;
+    use windows::Win32::Foundation::GlobalFree;
+    use windows::Win32::System::Memory::*;
 
     fn scratch(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("mantel-files-window-{name}-{}", std::process::id()));
@@ -370,13 +364,16 @@ mod tests {
     #[test]
     fn files_pulled_out_are_the_files_themselves() {
         let folder = scratch("out");
-        let names: Vec<OsString> = ["one.png", "gone.png", "zw\u{f6}lf.txt"].iter().map(OsString::from).collect();
-        std::fs::write(folder.join(&names[0]), "x").unwrap();
-        std::fs::write(folder.join(&names[2]), "x").unwrap();
+        let items = [item("one.png", 1, 1), item(r"inner\", 0, 1), item("zw\u{f6}lf.txt", 1, 1)];
+        std::fs::write(folder.join(&items[0].name), "x").unwrap();
+        std::fs::create_dir_all(folder.join(&items[1].name)).unwrap();
+        std::fs::write(folder.join(&items[2].name), "x").unwrap();
         // SAFETY: what is read comes from Windows with its length.
         let got: Vec<PathBuf> = unsafe {
             OleInitialize(None).unwrap();
-            let d = data(&folder, &names).unwrap();
+            // One that is nowhere is handed over as well, so nobody has looked for it.
+            assert!(data(Path::new(r"C:\-\nowhere"), &[item("gone.txt", 1, 1)]).is_ok());
+            let d = data(&folder, &items).unwrap();
             let f = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
             let mut m = d.GetData(&f).unwrap();
             let read = |h: HDROP| {
@@ -391,17 +388,32 @@ mod tests {
             let got = read(HDROP(m.u.hGlobal.0));
             ReleaseStgMedium(&mut m);
             // What is put on the clipboard is read by the same function.
-            let bytes = dropped(&got);
+            let bytes = kit::dropped(&got);
             let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).unwrap();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), GlobalLock(h) as *mut u8, bytes.len());
             let _ = GlobalUnlock(h);
             assert_eq!(read(HDROP(h.0)), got);
             let _ = GlobalFree(Some(h));
-            assert!(data(&folder, &names[1..2]).is_err());
             got
         };
         let long = |p: PathBuf| std::fs::canonicalize(p).unwrap();
-        assert_eq!(got.into_iter().map(long).collect::<Vec<_>>(), [long(folder.join(&names[0])), long(folder.join(&names[2]))]);
+        assert_eq!(got.into_iter().map(long).collect::<Vec<_>>(), items.iter().map(|i| long(folder.join(&i.name))).collect::<Vec<_>>());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    #[test]
+    fn a_file_without_an_ending_is_not_taken_for_a_program() {
+        let folder = scratch("plain");
+        let (plain, bat) = (folder.join("plain"), folder.join("plain.bat"));
+        std::fs::write(&bat, "").unwrap();
+        let _com = Com::new();
+        assert!(Ids::of(&plain, None).is_err(), "there is only the program");
+        std::fs::write(&plain, "x").unwrap();
+        let ids = Ids::of(&plain, None).unwrap();
+        let mut b = [0; 260];
+        // SAFETY: room for as much as it writes.
+        assert!(unsafe { SHGetPathFromIDListW(ids.0[0], &mut b) }.as_bool());
+        let end = b.iter().position(|c| *c == 0).unwrap();
+        assert_eq!(Path::new(&OsString::from_wide(&b[..end])).file_name(), Some(OsStr::new("plain")));
         std::fs::remove_dir_all(&folder).unwrap();
     }
     #[test]

@@ -1,7 +1,10 @@
 //! How things are said: names, sizes, times and kinds.
 use crate::path::ending;
 use crate::seen::Item;
+use std::collections::hash_map::RandomState;
 use std::ffi::OsStr;
+use std::hash::BuildHasher;
+use std::sync::OnceLock;
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
@@ -20,8 +23,14 @@ pub fn plain(name: &OsStr) -> String {
         s.into_owned()
     }
 }
-/// The same for as long as something is called the same, whatever comes and goes around it.
+/// The same for as long as something is called the same, whatever comes and goes around it. Another one every time the program runs: with
+/// a number that anybody can work out, somebody could name two files so that they are taken for one.
 pub fn key(name: &OsStr) -> u64 {
+    static OURS: OnceLock<RandomState> = OnceLock::new();
+    OURS.get_or_init(RandomState::new).hash_one(name.as_encoded_bytes())
+}
+/// The same number every time, for what has to be known again later. Never to tell things apart.
+pub fn steady(name: &OsStr) -> u64 {
     name.as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
 }
 

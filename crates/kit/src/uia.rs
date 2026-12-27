@@ -2,7 +2,7 @@
 //! the focus and scrolling are kept up to date in it between passes. UI Automation asks on threads of
 //! its own and is answered from that copy at once, however busy the program is. What it wants done goes to the window as a message.
 use crate::record::*;
-use crate::state::State;
+use crate::state::{Choose, State};
 use smooth_shapes::Rect;
 use std::sync::{Arc, Mutex, MutexGuard};
 use windows::core::*;
@@ -32,6 +32,8 @@ pub struct Node {
     pub can_act: bool,
     pub focusable: bool,
     pub secret: bool,
+    /// Choosing it is something else than pressing it, and several can be chosen.
+    pub picks: bool,
     /// Its place in a list, counted from 1, and how long the list is.
     pub place: Option<(usize, usize)>,
 }
@@ -48,6 +50,7 @@ pub struct Tree {
 pub enum Ask {
     Press(Id),
     Focus(Id),
+    Choose(Id, Choose),
     Slide(Id, f32),
     Write(Id, String),
     Show(Id),
@@ -71,6 +74,7 @@ impl Tree {
             can_act: s.can_act(),
             focusable: s.can_act() && s.frame.is_none() && s.role != Role::List,
             secret: s.secret,
+            picks: rec.is_eager(s),
             place: s.group.and_then(|g| rec.group(g)).map(|g| (s.index + 1, g.count)),
         };
         Tree { name: name.into(), nodes: rec.spots.iter().map(node).collect(), focus: Self::focus_in(rec, st) }
@@ -308,6 +312,13 @@ impl Element {
         }
         self.all.ask(ask(n.id))
     }
+    fn change(&self, how: Choose) -> Result<()> {
+        if self.node()?.picks {
+            self.act(|id| Ask::Choose(id, how))
+        } else {
+            Err(Error::from_hresult(HRESULT(UIA_E_INVALIDOPERATION as i32)))
+        }
+    }
     fn range(&self) -> Result<Range> {
         self.node()?.range.ok_or_else(gone)
     }
@@ -508,18 +519,21 @@ impl IValueProvider_Impl for Element_Impl {
 }
 impl ISelectionItemProvider_Impl for Element_Impl {
     fn Select(&self) -> Result<()> {
-        // A row does something when it is pressed; choosing it only goes there.
-        if self.node()?.role == Role::Row {
+        let n = self.node()?;
+        // A row does something when it is pressed; choosing it only goes there, unless rows are there to be chosen.
+        if n.picks {
+            self.act(|id| Ask::Choose(id, Choose::Only))
+        } else if n.role == Role::Row {
             self.act(Ask::Focus)
         } else {
             self.act(Ask::Press)
         }
     }
     fn AddToSelection(&self) -> Result<()> {
-        Err(Error::from_hresult(HRESULT(UIA_E_INVALIDOPERATION as i32)))
+        self.change(Choose::Add)
     }
     fn RemoveFromSelection(&self) -> Result<()> {
-        Err(Error::from_hresult(HRESULT(UIA_E_INVALIDOPERATION as i32)))
+        self.change(Choose::Remove)
     }
     fn IsSelected(&self) -> Result<BOOL> {
         Ok((self.node()?.on == Some(true)).into())
@@ -555,6 +569,7 @@ mod tests {
             can_act: true,
             focusable: true,
             secret: false,
+            picks: false,
             place: None,
         }
     }
@@ -616,6 +631,26 @@ mod tests {
         // What a screen reader still holds when the control is gone says so instead of guessing.
         all.publish(Tree::default());
         assert_eq!(unsafe { switch.ToggleState() }.unwrap_err().code().0 as u32, UIA_E_ELEMENTNOTAVAILABLE);
+    }
+    #[test]
+    fn uia_chooses_without_opening_where_several_can_be_chosen() {
+        let all = Shared::new(HWND::default(), 0);
+        let row = |id: &str, picks| Node { on: Some(false), picks, ..node(id, None, Role::Row) };
+        all.publish(Tree { name: "Window".into(), nodes: vec![row("file", true), row("other", false)], focus: None });
+        let get = |id: &str| -> ISelectionItemProvider {
+            let e = all.element(Some(id.into())).cast::<IRawElementProviderSimple>().unwrap();
+            unsafe { e.GetPatternProvider(UIA_SelectionItemPatternId) }.unwrap().cast().unwrap()
+        };
+        let (file, other) = (get("file"), get("other"));
+        unsafe {
+            file.Select().unwrap();
+            file.AddToSelection().unwrap();
+            file.RemoveFromSelection().unwrap();
+            other.Select().unwrap();
+            assert!(other.AddToSelection().is_err() && other.RemoveFromSelection().is_err());
+        }
+        let of = |how| Ask::Choose("file".into(), how);
+        assert_eq!(all.asks(), [of(Choose::Only), of(Choose::Add), of(Choose::Remove), Ask::Focus("other".into())]);
     }
     #[test]
     fn uia_says_what_is_ticked_in_a_menu_and_what_opens_another() {

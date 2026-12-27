@@ -145,6 +145,39 @@ fn icons_and_thumbnails_of_windows_are_right() {
     assert_eq!(get(&want(&bad, 96, true)), get(&made("x.jpg", 96)), "the icon of its kind");
 }
 
+/// An icon of one size, all red.
+fn icon(to: &Path, side: u8) {
+    let n = side as u32;
+    let long = 40 + n * n * 4 + n.div_ceil(32) * 4 * n;
+    let mut b = vec![0, 0, 1, 0, 1, 0, side, side, 0, 0, 1, 0, 32, 0];
+    b.extend([long, 22, 40, n, n * 2].iter().flat_map(|v| v.to_le_bytes()));
+    b.extend([1, 0, 32, 0]);
+    b.extend([0u8; 24]);
+    b.extend([0, 0, 220, 255].repeat((n * n) as usize));
+    b.resize(22 + long as usize, 0);
+    std::fs::write(to, b).unwrap();
+}
+#[test]
+fn a_small_icon_is_not_stretched_and_a_picture_says_whether_it_is_the_content() {
+    let s = Scratch::new("small");
+    let r = real(Limits::default());
+    let (small, jpg) = (s.0.join("small.ico"), s.0.join("a.jpg"));
+    icon(&small, 32);
+    picture(&jpg, 400, 400, 1);
+    // Beside a photo with nearly the same name there is one that Windows would take for it.
+    let odd = s.0.join("a.jpg.");
+    std::fs::write(PathBuf::from(format!(r"\\?\{}", odd.display())), "x").unwrap();
+    let all = [want(&small, 112, true), want(&small, 24, false), want(&jpg, 112, true), want(&odd, 112, true), want(r"C:\-\x.jpg", 112, false)];
+    r.want(all.to_vec());
+    quiet(&r);
+    let get = |i: usize| r.get(&all[i]).unwrap_or_else(|| panic!("{:?}", all[i]));
+    assert_eq!((get(0).width, get(1).width, get(0).thumb), (32, 24, false));
+    assert!(at(&get(0), 0.5, 0.5)[2] > 200);
+    assert!(get(2).thumb && !get(4).thumb);
+    assert!(!get(3).thumb, "the other file is not shown for it");
+    std::fs::remove_file(format!(r"\\?\{}", odd.display())).unwrap();
+}
+
 /// With where it leads and the icon it names.
 fn shortcut(at: &Path, to: &str, icon: &str) {
     // SAFETY: calls into the shell with everything alive.

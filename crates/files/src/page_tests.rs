@@ -6,6 +6,7 @@ use crate::window::Parts;
 use mantel_kit::compose::Gfx;
 use mantel_kit::shapes::color::rgb;
 use mantel_kit::shapes::rect;
+use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE, WM_CLOSE};
 
 const SIZE: (f32, f32) = (900.0, 560.0);
 const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, repeat: false };
@@ -177,11 +178,263 @@ fn the_mouse_chooses_and_opens() {
     let s = d.st.pointer_up(&d.rec, 500.0, 500.0);
     d.took(s);
     assert_eq!(d.chosen().len(), 0);
-    // A screen reader looks without opening.
-    let id = d.rec.spots.iter().find(|s| s.name == "Sails").unwrap().id;
-    let s = d.st.press(&d.rec, id);
+}
+#[test]
+fn a_program_that_reads_the_screen_chooses_and_opens() {
+    let mut d = Desk::new(r"C:\Harbour");
+    let choose = |d: &mut Desk, name: &str, how: Choose| {
+        let id = d.rec.spots.iter().find(|s| s.name == name).unwrap().id;
+        let s = d.st.choose(&d.rec, id, how);
+        d.took(s);
+        d.chosen().join(" ")
+    };
+    assert_eq!(choose(&mut d, "boat.txt", Choose::Only), "boat.txt");
+    assert_eq!(choose(&mut d, "dock.txt", Choose::Add), "boat.txt dock.txt");
+    assert_eq!(choose(&mut d, "dock.txt", Choose::Add), "boat.txt dock.txt");
+    assert_eq!(choose(&mut d, "boat.txt", Choose::Remove), "dock.txt");
+    assert_eq!(choose(&mut d, "Sails", Choose::Only), "Sails");
+    assert_eq!((d.here().as_str(), d.told.all().len()), (r"C:\Harbour", 0));
+    for name in ["boat.txt", "Sails"] {
+        let id = d.rec.spots.iter().find(|s| s.name == name).unwrap().id;
+        let s = d.st.press(&d.rec, id);
+        d.took(s);
+    }
+    assert_eq!((d.told.all(), d.here().as_str()), (vec![r"open C:\Harbour\boat.txt".into()], r"C:\Harbour\Sails"));
+}
+#[test]
+fn names_made_to_be_taken_for_each_other_are_not() {
+    let pair = ["photo-lhql63a62ctwe.jpg", "setup-w7ze3csard2bk.exe"];
+    assert_eq!(words::steady(pair[0].as_ref()), words::steady(pair[1].as_ref()), "with a number that is always the same they would be");
+    let disk = Folders::default();
+    disk.put(r"C:\Mail", pair.map(|n| item(n, 1, 1)).to_vec());
+    let mut d = Desk::with(disk, r"C:\Mail");
+    d.click(pair[0], NONE);
+    assert_eq!(d.chosen(), [pair[0]]);
+    d.press(Key::Enter, NONE);
+    d.press(Key::Char('c'), CTRL);
+    assert_eq!(d.told.all(), [format!(r"open C:\Mail\{}", pair[0]), format!(r"copy C:\Mail\{}", pair[0])]);
+}
+#[test]
+fn what_windows_would_take_for_another_file_is_not_handed_over() {
+    let disk = Folders::default();
+    disk.put(r"C:\Odd", vec![item(r"tools\", 0, 1), item(r"tools.\", 0, 1), item("boat.txt", 1, 1), item("boat.txt.", 1, 1)]);
+    disk.put(r"C:\Odd\tools.", vec![item("rope.txt", 1, 1)]);
+    let mut d = Desk::with(disk, r"C:\Odd");
+    let refused = |d: &mut Desk, what: &str| {
+        assert_eq!(d.told.all(), [] as [String; 0], "{what}");
+        assert!(d.page.trouble.take().is_some_and(|t| t.contains("so nothing was handed over")), "{what}");
+        d.paint();
+    };
+    d.click("boat.txt.", NONE);
+    for (k, m) in [(Key::Enter, NONE), (Key::Char('c'), CTRL), (Key::Char('c'), Mods { shift: true, ..CTRL })] {
+        d.press(k, m);
+        refused(&mut d, &format!("{k:?}"));
+    }
+    d.right("boat.txt.");
+    d.click("Show in Explorer", NONE);
+    refused(&mut d, "show");
+    d.right("tools.");
+    d.click("Open in terminal", NONE);
+    refused(&mut d, "terminal");
+    // One of several is enough.
+    d.click("boat.txt", NONE);
+    d.click("boat.txt.", CTRL);
+    let (x, y) = d.at("boat.txt");
+    let s = d.st.pointer_down(&d.rec, x, y, NONE);
     d.took(s);
-    assert_eq!((d.here().as_str(), d.chosen()), (r"C:\Harbour", vec!["Sails".into()]));
+    let s = d.st.pointer_move(&d.rec, x + 30.0, y);
+    d.took(s);
+    refused(&mut d, "drag");
+    // Here such a folder opens like any other, but what is in it has the same trouble.
+    d.page.click = None;
+    d.twice("tools.");
+    assert_eq!(d.here(), r"C:\Odd\tools.");
+    d.twice("rope.txt");
+    refused(&mut d, "in it");
+    d.press(Key::Back, NONE);
+    d.page.click = None;
+    d.twice("boat.txt");
+    assert_eq!(d.told.all(), [r"open C:\Odd\boat.txt"]);
+}
+#[test]
+fn keys_do_nothing_with_the_neighbour_of_a_file_that_went() {
+    let mut d = Desk::new(r"C:\Harbour");
+    d.click("boat.txt", NONE);
+    d.disk.change(r"C:\Harbour", |a| a.retain(|i| i.name != "boat.txt"));
+    d.paint();
+    assert_eq!((d.focus(), d.chosen().len()), ("buoy.txt".into(), 0));
+    d.press(Key::Char('c'), CTRL);
+    d.press(Key::Enter, NONE);
+    assert_eq!((d.told.all().len(), d.chosen()), (0, vec!["buoy.txt".into()]), "the first time it only says which one it would be");
+    d.press(Key::Enter, NONE);
+    assert_eq!(d.told.all(), [r"open C:\Harbour\buoy.txt"]);
+    // Whoever goes on by an arrow knows where that leads.
+    d.disk.change(r"C:\Harbour", |a| a.retain(|i| i.name != "buoy.txt"));
+    d.paint();
+    d.press(Key::Down, NONE);
+    d.press(Key::Enter, NONE);
+    assert_eq!(d.told.all(), [r"open C:\Harbour\dock.txt"]);
+    // Nothing chosen, nothing copied, also with the focus on something.
+    d.press(Key::Escape, NONE);
+    d.press(Key::Char('c'), CTRL);
+    assert_eq!(d.told.all().len(), 0);
+}
+#[test]
+fn keys_reach_what_is_scrolled_away() {
+    let mut d = Desk::new(r"C:\Harbour\Ropes");
+    d.click("rope 003.txt", NONE);
+    let list = d.page.list();
+    let away = |d: &mut Desk| {
+        d.st.scroll_to(list, 9000.0);
+        d.paint();
+        assert!(!d.rec.spots.iter().any(|s| s.name == "rope 003.txt"));
+    };
+    away(&mut d);
+    d.press(Key::Enter, Mods { repeat: true, ..NONE });
+    assert_eq!(d.told.all().len(), 0, "a key that is held");
+    d.press(Key::Enter, NONE);
+    assert_eq!(d.told.all(), [r"open C:\Harbour\Ropes\rope 003.txt"]);
+    away(&mut d);
+    d.press(Key::Menu, NONE);
+    assert!(d.rec.popup.is_some() && d.seen().iter().any(|s| s.0 == "rope 003.txt"), "one sees what the menu is for");
+    assert_eq!(d.focus(), "Open");
+    d.press(Key::Escape, NONE);
+    assert_eq!(d.focus(), "rope 003.txt");
+}
+#[test]
+fn leaving_the_search_leads_back_to_where_one_was() {
+    let mut d = Desk::new(r"C:\Harbour\Ropes");
+    let list = d.page.list();
+    d.st.scroll_to(list, 9000.0);
+    d.paint();
+    let name = d.seen()[5].0.clone();
+    d.click(&name, NONE);
+    // The field first, with the number of the row in the short list.
+    d.press(Key::Char('f'), CTRL);
+    d.types(&name[5..8]);
+    assert!(d.names().len() < 20);
+    d.press(Key::Escape, NONE);
+    assert_eq!((d.names().len(), d.focus(), d.chosen()), (500, name.clone(), vec![name.clone()]));
+    assert!(d.seen().iter().any(|s| s.0 == name));
+    // And from the list.
+    d.press(Key::Char('f'), CTRL);
+    d.types("45");
+    d.press(Key::Enter, NONE);
+    d.press(Key::End, NONE);
+    assert_eq!(d.focus(), "rope 459.txt");
+    d.press(Key::Escape, NONE);
+    assert_eq!((d.names().len(), d.focus()), (500, "rope 459.txt".into()));
+    assert!(d.seen().iter().any(|s| s.0 == "rope 459.txt"));
+}
+#[test]
+fn who_has_begun_with_a_folder_is_not_called_back_while_it_is_read() {
+    for scrolls in [false, true] {
+        let mut d = Desk::new(r"C:\Harbour\Ropes");
+        let list = d.page.list();
+        d.st.scroll_to(list, 5000.0);
+        d.paint();
+        d.press(Key::Backspace, NONE);
+        let part = |n: u64| Some((0..n).map(|i| item(&format!("rope {i:03}.txt"), i, i)).collect::<Vec<_>>());
+        d.disk.say(r"C:\Harbour\Ropes", part(300), How::Reading);
+        d.press(Key::Back, NONE);
+        d.page.since = d.page.since.checked_sub(HOLD).unwrap();
+        d.paint();
+        let list = d.page.list();
+        assert!(d.page.jump.is_some() && d.st.scroll(list) > 4900.0, "{}", d.st.scroll(list));
+        // Without the person it stays where it leads, however much comes.
+        d.disk.say(r"C:\Harbour\Ropes", part(350), How::Reading);
+        d.paint();
+        assert!(d.page.jump.is_some() && d.st.scroll(list) > 4900.0);
+        d.st.scroll_to(list, 1000.0);
+        d.paint();
+        let name = d.seen()[4].0.clone();
+        if !scrolls {
+            d.click(&name, NONE);
+        }
+        let y = d.st.scroll(list);
+        d.disk.say(r"C:\Harbour\Ropes", part(500), How::Ready);
+        d.paint();
+        assert_eq!((d.page.shown.count(), d.st.scroll(list)), (500, y));
+        assert_eq!(d.chosen(), if scrolls { vec![] } else { vec![name] });
+    }
+}
+#[test]
+fn an_empty_folder_has_a_menu_and_says_what_is_hidden() {
+    let mut d = Desk::new(r"C:\Harbour\Sails");
+    let lines = ["Copy path", "Open in Explorer", "Open in terminal", "Hidden files"];
+    let has = |d: &Desk| d.rec.spots.iter().filter(|s| s.role == Role::MenuLine).map(|s| s.name.clone()).collect::<Vec<_>>();
+    let s = d.st.context(&d.rec, 600.0, 400.0);
+    d.took(s);
+    assert_eq!(has(&d), lines);
+    // A right click elsewhere closes it, and the next one is for what is there.
+    for open in [false, true] {
+        let s = d.st.context(&d.rec, 600.0, 200.0);
+        d.took(s);
+        assert_eq!(d.rec.popup.is_some(), open);
+    }
+    d.press(Key::Escape, NONE);
+    d.press(Key::Menu, NONE);
+    assert_eq!(has(&d), lines);
+    d.press(Key::Escape, NONE);
+    assert!(d.rec.spots.iter().any(|s| s.name == "This folder is empty"));
+    d.disk.put(r"C:\Harbour\Sails", vec![item(".one", 1, 1), item(".two", 1, 1)]);
+    d.paint();
+    assert!(d.rec.spots.iter().any(|s| s.name == "Only hidden: 2 items"));
+    d.click("Show hidden", NONE);
+    assert_eq!(d.names(), [".one", ".two"]);
+}
+#[test]
+fn a_hidden_file_can_be_gone_to_by_its_path() {
+    let mut d = Desk::new(r"C:\Harbour\Ropes");
+    let write = |d: &mut Desk, s: &str| {
+        d.press(Key::Char('l'), CTRL);
+        d.types(s);
+        d.press(Key::Enter, NONE);
+    };
+    write(&mut d, r"C:\Harbour\.secret");
+    assert_eq!((d.here().as_str(), d.chosen(), d.page.trouble.clone()), (r"C:\Harbour", vec![".secret".into()], None));
+    assert!(!d.page.shared.kept().order.hidden, "only for this visit");
+    d.click("Sort by size", NONE);
+    assert!(d.names().contains(&".secret".into()));
+    d.press(Key::Char('h'), CTRL);
+    assert_eq!((d.names().len(), d.page.shared.kept().order.hidden), (8, false));
+    d.press(Key::Back, NONE);
+    write(&mut d, r"C:\Harbour\.nothing");
+    assert_eq!((d.here().as_str(), d.page.trouble.as_deref()), (r"C:\Harbour\Ropes", Some("There is no \u{201c}.nothing\u{201d}.")));
+}
+#[test]
+fn shift_and_a_click_begin_where_the_focus_was() {
+    let mut d = Desk::new(r"C:\Harbour");
+    d.click("boat.txt", SHIFT);
+    assert_eq!(d.chosen(), ["Ropes", "Sails", "anchor.png", "boat.txt"]);
+}
+#[test]
+fn small_letters_lead_to_the_same_place() {
+    let mut d = Desk::new(r"C:\Harbour");
+    d.disk.put(r"C:\Users\someone\Music", vec![]);
+    d.press(Key::Char('l'), CTRL);
+    d.types(r"c:\users\SOMEONE\music");
+    d.press(Key::Enter, NONE);
+    let steps = d.page.back.len();
+    assert!(d.rec.spots.iter().any(|s| s.name == "Music" && s.on == Some(true)));
+    d.click("Music", NONE);
+    assert_eq!(d.page.back.len(), steps, "one is there already");
+}
+#[test]
+fn a_folder_opens_in_a_window_of_its_own() {
+    let mut d = Desk::new(r"C:\Harbour");
+    d.right("Ropes");
+    d.click("Open in new window", NONE);
+    d.press(Key::Enter, CTRL);
+    assert_eq!(d.told.all(), [r"window C:\Harbour\Ropes"; 2]);
+    d.click("boat.txt", NONE);
+    d.press(Key::Enter, CTRL);
+    assert_eq!((d.told.all().len(), d.here().as_str()), (0, r"C:\Harbour"));
+    // Without a window the word for it stays with this thread.
+    d.press(Key::Char('w'), CTRL);
+    let mut m = Default::default();
+    // SAFETY: a message of this thread.
+    assert!(unsafe { PeekMessageW(&mut m, None, WM_CLOSE, WM_CLOSE, PM_REMOVE) }.as_bool());
 }
 #[test]
 fn going_back_is_where_one_was() {
@@ -310,8 +563,14 @@ fn the_path_can_be_written() {
     assert_eq!((d.here().as_str(), d.page.trouble.as_deref()), (r"c:\harbour", Some("There is no \u{201c}Way\u{201d}.")));
     write(&mut d, "https://example.com");
     assert_eq!(d.page.trouble.as_deref(), Some("That is not the path of a folder."));
+    write(&mut d, r"\\server");
+    assert!(d.page.trouble.as_deref().is_some_and(|t| t.contains("share")), "{:?}", d.page.trouble);
     d.press(Key::Escape, NONE);
     assert!(d.page.path.is_none());
+    // As it was: there is nothing to do, and one is back in the list.
+    d.press(Key::Char('l'), CTRL);
+    d.press(Key::Enter, NONE);
+    assert_eq!((d.page.path.is_some(), d.focus(), d.here().as_str()), (false, "crew.zip".into(), r"c:\harbour"));
     // A click beside the parts does the same, and one on a part goes there.
     let r = d.rec.spot(PATH.into()).unwrap().area;
     for up in [false, true] {
@@ -351,7 +610,7 @@ fn a_menu_has_only_what_can_be_done() {
     let mut d = Desk::new(r"C:\Harbour");
     let lines = |d: &Desk| d.rec.spots.iter().filter(|s| s.role == Role::MenuLine).map(|s| s.name.clone()).collect::<Vec<_>>();
     d.right("Ropes");
-    assert_eq!((lines(&d), d.chosen()), (["Open", "Copy", "Copy path", "Show in Explorer", "Open in terminal"].map(String::from).to_vec(), vec!["Ropes".into()]));
+    assert_eq!((lines(&d), d.chosen()), (["Open", "Open in new window", "Copy", "Copy path", "Show in Explorer", "Open in terminal"].map(String::from).to_vec(), vec!["Ropes".into()]));
     d.click("Open in terminal", NONE);
     d.right("boat.txt");
     d.click("Show in Explorer", NONE);
@@ -374,7 +633,7 @@ fn a_menu_has_only_what_can_be_done() {
     d.press(Key::Char('h'), CTRL);
     assert_eq!(d.names().len(), 8);
     d.right("Downloads");
-    assert_eq!(lines(&d), ["Open", "Copy path", "Open in Explorer", "Open in terminal"]);
+    assert_eq!(lines(&d), ["Open", "Open in new window", "Copy path", "Open in Explorer", "Open in terminal"]);
     d.press(Key::Escape, NONE);
     assert!(lines(&d).is_empty());
 }

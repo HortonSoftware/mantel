@@ -499,6 +499,7 @@ impl<P: App> Host<P> {
                 for a in self.uia.asks() {
                     let step = match a {
                         Ask::Press(id) => self.state.press(&self.rec, id),
+                        Ask::Choose(id, how) => self.state.choose(&self.rec, id, how),
                         Ask::Slide(id, v) => self.state.slide(&self.rec, id, v),
                         Ask::Write(id, s) => self.state.write(&self.rec, id, s),
                         Ask::Show(id) => self.state.show(&self.rec, id),
@@ -527,7 +528,19 @@ impl<P: App> Host<P> {
             }
             Event::Down(x, y, m) => st.pointer_down(rec, x, y, m),
             Event::Up(x, y) => st.pointer_up(rec, x, y),
-            Event::Context(x, y) => st.context(rec, x, y),
+            Event::Context(x, y) => {
+                let step = st.context(rec, x, y);
+                if step.act.is_some() {
+                    // It has closed a menu. What lies there now may have one of its own.
+                    self.after(step)?;
+                    if self.showing() {
+                        self.paint()?;
+                    }
+                    let step = self.state.context(&self.rec, x, y);
+                    return if step.act.is_some() { Ok(()) } else { self.after(step) };
+                }
+                step
+            }
             Event::Wheel(x, y, by, m, across) => match wheel(&mut self.app, st, rec, (x, y, by), m, across) {
                 Some(step) => step,
                 None => {
@@ -762,10 +775,14 @@ pub fn key_of(vk: u16, m: Mods) -> Option<Key> {
         VK_BROWSER_FORWARD => Key::Forward,
         // F10 is for the menu of a window.
         VIRTUAL_KEY(f @ 0x70..=0x7b) if f != VK_F10.0 => Key::F((f - 0x6f) as u8),
-        // With both it is AltGr, which types.
-        VIRTUAL_KEY(c @ (0x30..=0x39 | 0x41..=0x5a)) if m.ctrl != m.alt => Key::Char((c as u8 as char).to_ascii_lowercase()),
+        // With Alt as well it is AltGr, which types.
+        VIRTUAL_KEY(c @ (0x30..=0x39 | 0x41..=0x5a)) if m.ctrl && !m.alt => Key::Char((c as u8 as char).to_ascii_lowercase()),
         _ => return None,
     })
+}
+/// The same with Alt held, for a window that has asked for such keys: here letters count, too.
+fn key_with_alt(vk: u16, m: Mods) -> Option<Key> {
+    key_of(vk, m).or_else(|| key_of(vk, Mods { ctrl: true, alt: false, ..m }).filter(|_| m.alt && !m.ctrl))
 }
 
 unsafe extern "system" fn procedure<P: App>(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -949,7 +966,7 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
 
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let held = mods();
-                let k = key_of(wp.0 as u16, held);
+                let k = key_with_alt(wp.0 as u16, held);
                 let system = m == WM_SYSKEYDOWN && k != Some(Key::Menu);
                 put(Event::Key(k.filter(|k| !system || (held.alt && sh.alts.contains(k))), Mods { repeat: lp.0 & (1 << 30) != 0, ..held }));
                 // Alt+F4 and Alt+Space are for Windows.
@@ -1070,7 +1087,10 @@ mod tests {
         assert_eq!(key_of(VK_F10.0, Mods { shift: true, ..Default::default() }), Some(Key::Menu));
         assert_eq!(key_of(VK_F10.0, Mods::default()), None);
         assert_eq!((key_of(VK_F5.0, Mods::default()), key_of(VK_F12.0, Mods::default())), (Some(Key::F(5)), Some(Key::F(12))));
-        assert_eq!(key_of(0x44, Mods { alt: true, ..Default::default() }), Some(Key::Char('d')), "only for a program that wants it");
+        let alt = Mods { alt: true, ..Default::default() };
+        assert_eq!(key_of(0x54, alt), None, "whoever asks for no such keys gets none");
+        assert_eq!((key_with_alt(0x44, alt), key_with_alt(VK_LEFT.0, alt)), (Some(Key::Char('d')), Some(Key::Left)));
+        assert_eq!((key_with_alt(0x51, Mods { alt: true, ..ctrl }), key_with_alt(0x41, Mods::default())), (None, None));
         assert_eq!(key_of(VK_BROWSER_BACK.0, Mods::default()), Some(Key::Back));
     }
     #[test]

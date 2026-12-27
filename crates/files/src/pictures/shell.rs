@@ -4,10 +4,14 @@
 //! could take forever, download, or tell a stranger's server who is asking.
 use super::helper::{Answer, Ask, What};
 use super::LARGEST;
+use crate::out::taken_as;
+use crate::path::changed;
 use crate::seen::Pixels;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::Read;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use windows::core::*;
@@ -16,9 +20,10 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::System::WindowsProgramming::GetPrivateProfileStringW;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, RT_GROUP_ICON};
 
 /// What Windows keeps ready. In every other size it would only shrink the next larger one.
 const READY: [u32; 4] = [16, 32, 48, 256];
@@ -84,7 +89,8 @@ fn is_near(folder: &Path) -> bool {
 }
 /// The path for the shell and the attributes, if it is here with all its content. It is not opened for that.
 fn here(p: &Path) -> Option<(PathBuf, u32)> {
-    let p = on_drive(p)?;
+    // The shell would drop a dot or a space at the end of a name, and show another file.
+    let p = on_drive(p).filter(|p| changed(p).is_none())?;
     let Some(folder) = p.parent() else { return is_here(&p).then_some((p, FILE_ATTRIBUTE_DIRECTORY.0)) };
     if !is_near(folder) {
         return None;
@@ -101,27 +107,12 @@ fn here(p: &Path) -> Option<(PathBuf, u32)> {
     (a & away == 0 && !link).then_some((p, a))
 }
 
-/// Tells the shell what a file is, so that it does not look for one.
-#[implement(IFileSystemBindData)]
-struct Told(WIN32_FIND_DATAW);
-impl IFileSystemBindData_Impl for Told_Impl {
-    fn SetFindData(&self, _: *const WIN32_FIND_DATAW) -> Result<()> {
-        Ok(())
-    }
-    fn GetFindData(&self, to: *mut WIN32_FIND_DATAW) -> Result<()> {
-        // SAFETY: the shell gives room for one.
-        unsafe { to.write(self.0) };
-        Ok(())
-    }
-}
 fn kind(ending: &str, folder: bool, size: u32) -> Option<Pixels> {
     let path = HSTRING::from(if folder || ending.is_empty() { r"C:\-\-".into() } else { format!(r"C:\-\-.{ending}") });
     let attributes = if folder { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
     // SAFETY: calls into the shell with everything alive.
     let item: IShellItem = unsafe {
-        let told = IFileSystemBindData::from(Told(WIN32_FIND_DATAW { dwFileAttributes: attributes.0, ..Default::default() }));
-        let b = CreateBindCtx(0).ok()?;
-        b.RegisterObjectParam(STR_FILE_SYS_BIND_DATA, &told).ok()?;
+        let b = taken_as(WIN32_FIND_DATAW { dwFileAttributes: attributes.0, ..Default::default() }).ok()?;
         SHCreateItemFromParsingName(&path, &b).ok()?
     };
     if !READY.contains(&size) {
@@ -167,8 +158,59 @@ fn expand(s: &OsStr) -> PathBuf {
         _ => s.into(),
     }
 }
-/// The icon in just this size.
+/// The largest size that an icon has, if that can be told. Asked for more, Windows would stretch it.
+fn largest(file: &Path, index: i32) -> Option<u32> {
+    // A side of 0 stands for 256. The entries of a file are longer than those in a program.
+    let most = |b: &[u8], long: usize| {
+        let n = u16::from_le_bytes([*b.get(4)?, *b.get(5)?]) as usize;
+        b.get(6..)?.chunks_exact(long).take(n).map(|e| if e[0] == 0 { 256 } else { e[0] as u32 }).max()
+    };
+    let mut b = vec![];
+    File::open(file).ok()?.take(6 + 16 * 256).read_to_end(&mut b).ok()?;
+    if let [0, 0, 1 | 2, 0, ..] = b[..] {
+        return most(&b, 16);
+    }
+    /// The number of the one that is looked for, counted down, and its name once it is there.
+    struct Nth(i32, Option<Vec<u16>>, u16);
+    unsafe extern "system" fn each(_: HMODULE, _: PCWSTR, name: PCWSTR, to: isize) -> BOOL {
+        // SAFETY: it is ours, and lives through the walk. A small number stands for itself, and anything else is a text.
+        unsafe {
+            let n = &mut *(to as *mut Nth);
+            if n.0 == 0 {
+                if name.0 as usize >> 16 == 0 {
+                    n.2 = name.0 as usize as u16;
+                } else {
+                    n.1 = Some(name.as_wide().iter().copied().chain([0]).collect());
+                }
+            }
+            n.0 -= 1;
+            BOOL::from(n.0 >= 0)
+        }
+    }
+    // SAFETY: only its data is mapped, nothing in it runs, and it is let go of after the last look at them.
+    unsafe {
+        let m = LoadLibraryExW(&wide(file), None, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE).ok()?;
+        let mut nth = Nth(index, None, index.unsigned_abs() as u16);
+        if index >= 0 {
+            nth.2 = 0;
+            let _ = EnumResourceNamesW(Some(m), RT_GROUP_ICON, Some(each), (&raw mut nth) as isize);
+        }
+        let name = nth.1.as_ref().map_or(PCWSTR(nth.2 as usize as _), |n| PCWSTR(n.as_ptr()));
+        let found = (!name.is_null()).then(|| FindResourceW(Some(m), name, RT_GROUP_ICON)).filter(|f| !f.is_invalid());
+        let side = found.and_then(|f| {
+            let (long, at) = (SizeofResource(Some(m), f) as usize, LockResource(LoadResource(Some(m), f).ok()?) as *const u8);
+            if at.is_null() {
+                return None;
+            }
+            most(std::slice::from_raw_parts(at, long), 14)
+        });
+        let _ = FreeLibrary(m);
+        side
+    }
+}
+/// The icon in just this size, or in its largest one if that is smaller.
 fn extract(file: &Path, index: i32, size: u32) -> Option<Pixels> {
+    let size = size.min(largest(file, index).unwrap_or(size));
     let mut i = HICON::default();
     // SAFETY: the icon is ours, and is given back.
     unsafe {
@@ -344,7 +386,7 @@ fn of_bitmap(b: HBITMAP) -> Option<Pixels> {
         let dc = CreateCompatibleDC(None);
         let got = GetDIBits(dc, b, 0, height, Some(bytes.as_mut_ptr().cast()), &mut head, DIB_RGB_COLORS);
         let _ = DeleteDC(dc);
-        (got as u32 == height).then_some(Pixels { width, height, bytes })
+        (got as u32 == height).then_some(Pixels { width, height, bytes, thumb: false })
     }
 }
 fn of_icon(i: HICON) -> Option<Pixels> {
@@ -397,7 +439,7 @@ mod tests {
 
     #[test]
     fn transparency_of_all_kinds_ends_up_premultiplied() {
-        let pixels = |b: &[u8]| Pixels { width: (b.len() / 4) as u32, height: 1, bytes: b.to_vec() };
+        let pixels = |b: &[u8]| Pixels { width: (b.len() / 4) as u32, height: 1, bytes: b.to_vec(), thumb: false };
         let p = |b: &[u8], a| settle(pixels(b), a).map(|p| p.bytes);
         assert_eq!(p(&[200, 100, 0, 128, 9, 9, 9, 0], Alpha::Straight), Some(vec![100, 50, 0, 128, 0, 0, 0, 0]));
         assert_eq!(p(&[200, 100, 0, 128], Alpha::Ready), Some(vec![100, 50, 0, 128]), "it only said so");
@@ -420,6 +462,14 @@ mod tests {
         let windows = std::env::var_os("SystemRoot").unwrap();
         assert!(here(&Path::new(&windows).join("explorer.exe")).is_some_and(|(_, a)| a & FILE_ATTRIBUTE_DIRECTORY.0 == 0));
         assert!(here(&Path::new(&windows).join("no such file.exe")).is_none());
+    }
+    #[test]
+    fn the_largest_size_of_an_icon_is_known() {
+        let system = Path::new(&std::env::var_os("SystemRoot").unwrap()).to_owned();
+        assert_eq!(largest(&system.join("explorer.exe"), 0), Some(256));
+        assert_eq!(largest(&system.join(r"System32\imageres.dll"), -3), Some(256));
+        assert_eq!(largest(&system.join(r"System32\imageres.dll"), 30_000), None);
+        assert_eq!(largest(&system.join("win.ini"), 0), None);
     }
     #[test]
     fn places_of_icons_are_read_with_their_number() {

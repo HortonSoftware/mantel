@@ -51,6 +51,17 @@ pub enum Value {
     Span(usize, usize),
     /// All of a field at once, from a screen reader or a program that dictates.
     Text(String),
+    /// A program that reads the screen chooses one of an eager grid, which does not open it.
+    Choose(Choose),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choose {
+    /// This one and no other.
+    Only,
+    /// It too.
+    Add,
+    /// Not any more.
+    Remove,
 }
 
 /// Something the person did.
@@ -315,6 +326,15 @@ impl State {
         self.way = Way::Other;
         rec.spot(id).map_or_else(Step::default, |s| self.act(s, None))
     }
+    /// Choose one of an eager grid. For screen readers.
+    pub fn choose<A: Clone>(&mut self, rec: &Record<A>, id: Id, how: Choose) -> Step<A> {
+        self.way = Way::Other;
+        let Some(s) = rec.spot(id).filter(|s| rec.is_eager(s)) else { return Step::default() };
+        if how == Choose::Only {
+            self.focus_on(rec, id);
+        }
+        self.act(s, Some(Value::Choose(how)))
+    }
     /// Give a slider a value. For screen readers.
     pub fn slide<A: Clone>(&mut self, rec: &Record<A>, id: Id, v: f32) -> Step<A> {
         self.way = Way::Other;
@@ -433,7 +453,13 @@ impl State {
         }
     }
     pub fn context<A: Clone>(&mut self, rec: &Record<A>, x: f32, y: f32) -> Step<A> {
-        let Some((id, action)) = rec.hit(x, y, self).filter(|s| s.can_act()).and_then(|s| Some((s.id, s.action.clone()?))) else { return Step::default() };
+        let Some((id, action)) = rec.hit(x, y, self).filter(|s| s.can_act()).and_then(|s| Some((s.id, s.action.clone()?))) else {
+            // Beside a menu it closes that. Whoever has the window asks once more after it, for what is there then.
+            return match &rec.popup {
+                Some(p) if !p.area.contains(x, y) => Step::act(p.id, p.dismiss.clone(), None),
+                _ => Step::default(),
+            };
+        };
         if let Some(g) = rec.group(id) {
             // Beside the cells. The focus stays on one of them.
             return if g.eager { Step { menu: Some((id, action, x, y)), paint: true, ..Step::used() } } else { Step::default() };

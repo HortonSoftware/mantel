@@ -247,7 +247,8 @@ impl Desk {
         self.suspects.remove(&s.job);
         let again = Some(now + limits.again);
         match answer {
-            Answer::Got(p) => {
+            Answer::Got(mut p) => {
+                p.thumb = matches!(s.job.ask().what, What::Thumb(_));
                 self.keep(s, Some(p), None, limits.bytes);
                 return true;
             }
@@ -468,7 +469,7 @@ mod tests {
         Want { path: format!(r"C:\a\{name}").into(), folder: false, away: false, changed: 1, size: 32, thumb: true }
     }
     fn picture(size: u32, v: u8) -> Pixels {
-        Pixels { width: size, height: size, bytes: vec![v; (size * size * 4) as usize] }
+        Pixels { width: size, height: size, bytes: vec![v; (size * size * 4) as usize], thumb: false }
     }
     fn is(p: Option<Arc<Pixels>>) -> Option<u8> {
         p.map(|p| p.bytes[0])

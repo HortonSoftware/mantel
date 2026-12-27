@@ -2,11 +2,11 @@
 use crate::keep::Kept;
 use crate::lock;
 use crate::order::find;
-use crate::path::{above, name, typed, variable};
+use crate::path::{above, changed, name, no_share, same_path, typed, variable};
 use crate::seen::*;
 use crate::view::Faces;
 use crate::window::{Shared, Slot};
-use crate::words::{self, key};
+use crate::words::{self, key, plain};
 use mantel_kit::window::{App, Handle};
 use mantel_kit::*;
 use std::collections::{HashMap, HashSet};
@@ -41,7 +41,7 @@ pub trait Hands: Send + Sync {
     /// In Explorer: what is `inside` of it, or itself among its neighbours.
     fn show(&self, path: PathBuf, inside: bool, tell: Tell);
     fn terminal(&self, folder: PathBuf, tell: Tell);
-    fn drag(&self, window: Handle, folder: &Path, names: &[OsString]) -> Result<(), String>;
+    fn drag(&self, window: Handle, folder: &Path, items: &[Item]) -> Result<(), String>;
     /// Another window.
     fn window(&self, place: Place);
 }
@@ -88,6 +88,8 @@ pub type Keys = HashSet<u64, BuildHasherDefault<AsIs>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verb {
     Open,
+    /// In a window of its own.
+    Window,
     Copy,
     CopyPath,
     Show,
@@ -117,6 +119,8 @@ pub enum Do {
     Item(u64),
     Again,
     Explorer,
+    /// Show what is hidden.
+    Hidden,
     Line(usize),
     Dismiss,
     Yes,
@@ -149,11 +153,23 @@ pub struct Shown {
     rows: Option<Vec<usize>>,
     words: String,
     pub how: How,
+    /// Hidden ones that are not among the items.
+    pub left: usize,
 }
 impl Shown {
     fn new(visit: u64, place: Place, seen: &Seen, words: &str) -> Shown {
         let rows = (!words.trim().is_empty()).then(|| find(&seen.items, words));
-        Shown { visit, place, version: seen.version, keys: seen.items.iter().map(|i| key(&i.name)).collect(), items: seen.items.clone(), rows, words: words.into(), how: seen.how.clone() }
+        Shown {
+            visit,
+            place,
+            version: seen.version,
+            keys: seen.items.iter().map(|i| key(&i.name)).collect(),
+            items: seen.items.clone(),
+            rows,
+            words: words.into(),
+            how: seen.how.clone(),
+            left: seen.left,
+        }
     }
     pub fn count(&self) -> usize {
         self.rows.as_ref().map_or(self.items.len(), Vec::len)
@@ -194,6 +210,7 @@ pub(crate) struct Trail {
     chosen: Keys,
     anchor: Option<u64>,
     cursor: Option<u64>,
+    peek: bool,
 }
 /// What to do once the folder is there.
 enum Jump {
@@ -232,10 +249,18 @@ pub struct Page {
     folder: Option<Box<dyn Folder>>,
     /// It was typed, so it may be a file or a mistake.
     typed: bool,
+    /// A hidden file was asked for by its path, so hidden ones show for as long as one is here.
+    peek: bool,
     pub(crate) shown: Shown,
     /// The next folder is being read, and the view waits for this much longer.
     pub(crate) waiting: Option<Duration>,
     jump: Option<Jump>,
+    /// Where that has put the list. If it is elsewhere by now, the person has scrolled.
+    leapt: f32,
+    /// The one with the focus went, and another has it now that nobody has looked at yet.
+    strayed: bool,
+    /// The focus goes back into the list, whatever is in that by then.
+    home: bool,
     pub(crate) back: Vec<Trail>,
     pub(crate) forward: Vec<Trail>,
     pub(crate) search: Line,
@@ -261,7 +286,8 @@ pub struct Page {
     /// The parts of the path for which there is no room, and where their menu goes.
     pub(crate) hidden_crumbs: Vec<(String, PathBuf)>,
     pub(crate) crumbs_at: (f32, f32),
-    /// How high the list was when it was painted.
+    /// Where the list was when it was painted, and how high.
+    pub(crate) area: shapes::Rect,
     pub(crate) height: f32,
     pub(crate) faces: Faces,
     /// Names that had to be cut, for the present width.
@@ -285,7 +311,7 @@ impl Page {
         let s = slot.clone();
         let told: Told = Arc::new(move || s.repaint());
         let kept = shared.kept();
-        let nothing = Seen { items: Arc::default(), how: How::Reading, version: 0 };
+        let nothing = Seen { items: Arc::default(), how: How::Reading, version: 0, left: 0 };
         let mut p = Page {
             faces: Faces::new((shared.parts.pictures)(told.clone())),
             tell: Tell { news: Arc::default(), told, visit: 0 },
@@ -299,9 +325,13 @@ impl Page {
             since: Instant::now(),
             folder: None,
             typed: false,
+            peek: false,
             shown: Shown::new(0, place.clone(), &nothing, ""),
             waiting: None,
             jump: None,
+            leapt: 0.0,
+            strayed: false,
+            home: false,
             back: vec![],
             forward: vec![],
             search: Line::default(),
@@ -321,6 +351,7 @@ impl Page {
             room: None,
             hidden_crumbs: vec![],
             crumbs_at: (0.0, 0.0),
+            area: shapes::rect(0.0, 0.0, 400.0, 400.0),
             height: 400.0,
             cut: HashMap::new(),
             clock: words::now,
@@ -360,6 +391,7 @@ impl Page {
             chosen: if here { self.chosen.clone() } else { Keys::default() },
             anchor: self.anchor.filter(|_| here),
             cursor: self.cursor.filter(|_| here),
+            peek: self.peek,
         }
     }
     /// The first item of which something can be seen.
@@ -374,7 +406,7 @@ impl Page {
     }
     fn go(&mut self, to: Place, jump: Jump, st: &State) {
         self.trouble = None;
-        if to == self.at {
+        if self.is_at(&to) {
             self.path = None;
             return self.again();
         }
@@ -385,13 +417,25 @@ impl Page {
         self.forward.clear();
         self.enter(to, jump);
     }
+    fn is_at(&self, to: &Place) -> bool {
+        same_place(&self.at, to)
+    }
+    /// With the hidden ones, if they show here.
+    fn order(&self) -> Order {
+        Order { hidden: self.kept.order.hidden || self.peek, ..self.kept.order }
+    }
+    pub(crate) fn shows_hidden(&self) -> bool {
+        self.order().hidden
+    }
     fn enter(&mut self, to: Place, jump: Jump) {
+        self.peek = matches!(&jump, Jump::Trail(t) if t.peek);
+        self.home = false;
         self.visit += 1;
         self.tell.visit = self.visit;
         self.since = Instant::now();
         self.folder = match &to {
             Place::Start => None,
-            Place::Folder(p) => Some(self.shared.parts.disk.open(p.clone(), self.kept.order, self.tell.told.clone())),
+            Place::Folder(p) => Some(self.shared.parts.disk.open(p.clone(), self.order(), self.tell.told.clone())),
         };
         if to == Place::Start {
             self.shared.parts.places.again();
@@ -429,22 +473,24 @@ impl Page {
         self.trouble = None;
         self.enter(t.place.clone(), Jump::Trail(Box::new(t)));
     }
-    fn go_typed(&mut self, st: &State) {
+    fn go_typed(&mut self, st: &mut State) {
         let Some(line) = &self.path else { return };
         let text = line.text();
-        if text.trim().eq_ignore_ascii_case(crate::path::START) {
-            return self.go(Place::Start, Jump::Top, st);
-        }
         let base = match &self.at {
             Place::Folder(p) => Some(p.as_path()),
             Place::Start => None,
         };
-        match typed(&text, base, &variable) {
-            Some(p) => {
-                self.go(Place::Folder(p), Jump::Top, st);
-                self.typed = self.shown.visit != self.visit;
+        let start = text.trim().eq_ignore_ascii_case(crate::path::START);
+        match if start { Some(Place::Start) } else { typed(&text, base, &variable).map(Place::Folder) } {
+            Some(to) => {
+                if self.is_at(&to) {
+                    self.leave_field(st);
+                }
+                self.go(to, Jump::Top, st);
+                self.typed = !start && self.shown.visit != self.visit;
             }
-            None if text.trim().is_empty() => self.path = None,
+            None if text.trim().is_empty() => self.leave_field(st),
+            None if no_share(&text) => self.trouble = Some(r"A computer is not a folder. Add the name of a share: \\computer\share".into()),
             None => self.trouble = Some("That is not the path of a folder.".into()),
         }
     }
@@ -474,7 +520,7 @@ impl Page {
         }
         let say = self.trouble.take().filter(|_| !there).unwrap_or(say);
         // Not twice the same on the way back.
-        let jump = match self.back.pop_if(|t| t.place == up) {
+        let jump = match self.back.pop_if(|t| same_place(&t.place, &up)) {
             Some(t) => Jump::Trail(Box::new(t)),
             None => Jump::Top,
         };
@@ -498,7 +544,7 @@ impl Page {
             let new = self.shown.visit != self.visit;
             let Some(folder) = &self.folder else {
                 if new {
-                    self.shown = Shown::new(self.visit, Place::Start, &Seen { items: Arc::default(), how: How::Ready, version: 0 }, "");
+                    self.shown = Shown::new(self.visit, Place::Start, &Seen { items: Arc::default(), how: How::Ready, version: 0, left: 0 }, "");
                     (self.cells, self.jump) = (None, None);
                     self.unpick();
                     st.go_to("start", 0, self.keys);
@@ -523,6 +569,17 @@ impl Page {
                 How::Ready => {
                     if let Some(Jump::Item(n, Some(say))) = &self.jump {
                         if !seen.items.iter().any(|i| same(&i.name, n)) {
+                            if seen.left > 0 {
+                                // It may be one of the hidden ones.
+                                if !std::mem::replace(&mut self.peek, true) {
+                                    folder.order(Order { hidden: true, ..self.kept.order });
+                                    continue;
+                                }
+                                self.waiting = SEEK.checked_sub(self.since.elapsed()).filter(|d| !d.is_zero());
+                                if self.waiting.is_some() {
+                                    return;
+                                }
+                            }
                             let (say, here) = (say.clone(), self.at.clone());
                             self.turn_back(say, here);
                             continue;
@@ -530,8 +587,11 @@ impl Page {
                     }
                 }
             }
-            if new || seen.version != self.shown.version || seen.how != self.shown.how || self.search.text() != self.shown.words {
+            if new || seen.version != self.shown.version || seen.how != self.shown.how || seen.left != self.shown.left || self.search.text() != self.shown.words {
                 self.show(&seen, st);
+            }
+            if std::mem::take(&mut self.home) {
+                self.go_home(st);
             }
             return;
         }
@@ -541,6 +601,11 @@ impl Page {
         let words = self.search.text();
         let searched = !new && words != self.shown.words;
         let was = st.scroll(self.list());
+        let most = self.cells.as_ref().map_or(0.0, |c| (c.1.total - self.height).max(0.0));
+        if searched || (!new && (was - self.leapt.min(most)).abs() > 1.0) {
+            self.jump = None;
+        }
+        let held = self.focused(st).map(|i| self.shown.key(i)).filter(|_| !new);
         let first = self.first(st).filter(|_| was > 0.0 && !new && !searched && self.jump.is_none());
         let old = std::mem::replace(&mut self.shown, Shown::new(self.visit, self.at.clone(), seen, &words));
         let before = self.cells.take();
@@ -551,6 +616,9 @@ impl Page {
         if new {
             (self.anchor, self.cursor) = (None, None);
             self.chosen.clear();
+            self.strayed = false;
+        } else if held.is_some_and(|k| self.shown.row(k).is_none()) {
+            self.strayed = !searched;
         }
         self.cut.clear();
         // What was at the upper edge stays there, or the next one that is still there.
@@ -563,7 +631,17 @@ impl Page {
                 st.scroll_to(list, now.place(to).y + over);
             }
         } else if searched {
-            st.scroll_to(list, 0.0);
+            // Back among all the others one still sees what one was at.
+            let at = held.or(self.cursor).filter(|_| words.trim().is_empty()).and_then(|k| self.shown.row(k));
+            let y = at.zip(self.cells.as_ref()).map_or(0.0, |(i, (_, cells))| {
+                let r = cells.place(i);
+                if r.bottom() + 18.0 <= self.height {
+                    0.0
+                } else {
+                    (r.cy() - self.height / 2.0).min(cells.total - self.height).max(0.0)
+                }
+            });
+            st.scroll_to(list, y);
         }
         let done = seen.how != How::Reading;
         self.leap(new, done, st);
@@ -622,10 +700,18 @@ impl Page {
         if stays {
             self.jump = Some(jump);
         }
+        self.leapt = st.scroll(list);
     }
 
     // Choosing.
 
+    /// The person has chosen something: whatever was still to be done here is not wanted any more.
+    fn mine(&mut self) {
+        self.strayed = false;
+        if self.shown.visit == self.visit {
+            self.jump = None;
+        }
+    }
     fn unpick(&mut self) {
         self.chosen.clear();
         self.picked = Picked::default();
@@ -655,6 +741,7 @@ impl Page {
     }
     /// Only this one.
     fn only(&mut self, row: usize) {
+        self.mine();
         let k = self.shown.key(row);
         self.chosen.clear();
         self.chosen.insert(k);
@@ -668,6 +755,7 @@ impl Page {
         st.go_to(self.list(), row, keys);
     }
     fn toggle(&mut self, k: u64) {
+        self.mine();
         if !self.chosen.remove(&k) {
             self.chosen.insert(k);
         }
@@ -675,7 +763,9 @@ impl Page {
         self.pick(false);
     }
     fn span(&mut self, to: usize, add: bool) {
-        let from = self.anchor.and_then(|a| self.shown.row(a)).unwrap_or(to);
+        self.mine();
+        // Before anything was chosen it is the first one that has the focus.
+        let from = self.anchor.or(self.cursor).map_or(0, |a| self.shown.row(a).unwrap_or(to));
         if !add {
             self.chosen.clear();
         }
@@ -732,11 +822,28 @@ impl Page {
                     self.toggle(k);
                 }
             }
-            // A program that reads the screen may look around without anything being opened.
-            Way::Other => self.only(row),
-            Way::Key(..) => {
-                let rows = if self.chosen.contains(&k) { self.picked_rows() } else { vec![row] };
-                self.open(rows, st);
+            // A program that reads the screen chooses in another way, so this is meant.
+            Way::Other => self.open(vec![row], st),
+            Way::Key(..) => self.enter_on(row, st),
+        }
+    }
+    fn enter_on(&mut self, row: usize, st: &State) {
+        // Nobody has asked for the neighbour of a file that has just gone.
+        if self.strayed {
+            return self.only(row);
+        }
+        let rows = if self.chosen.contains(&self.shown.key(row)) { self.picked_rows() } else { vec![row] };
+        self.open(rows, st);
+    }
+    /// What a program that reads the screen wants to be chosen.
+    fn choose_so(&mut self, k: u64, how: Choose) {
+        let Some(row) = self.shown.row(k) else { return };
+        match how {
+            Choose::Only => self.only(row),
+            Choose::Add | Choose::Remove => {
+                if self.chosen.contains(&k) != (how == Choose::Add) {
+                    self.toggle(k);
+                }
             }
         }
     }
@@ -787,9 +894,15 @@ impl Page {
         for (p, _) in folders {
             self.hands.window(Place::Folder(p));
         }
-        if !files.is_empty() {
+        if !files.is_empty() && self.can_leave(files.iter().map(|f| &f.0)) {
             self.hands.open(self.window, files.into_iter().map(|f| f.0).collect(), self.tell.clone());
         }
+    }
+    /// Other programs get a path as text, and Windows would make that of another file of some. Says so then.
+    fn can_leave<'a>(&mut self, mut all: impl Iterator<Item = &'a PathBuf>) -> bool {
+        let Some(name) = all.find_map(|p| changed(p)) else { return true };
+        self.trouble = Some(format!("For other programs Windows makes another name of \u{201c}{}\u{201d}, so nothing was handed over.", plain(&name)));
+        false
     }
     fn verbs(&self, of: &Of, st: &State) -> Vec<Verb> {
         match of {
@@ -797,6 +910,9 @@ impl Page {
                 let rows = self.targets(st);
                 let one = if let [i] = rows[..] { Some(self.shown.item(i)) } else { None };
                 let mut v = vec![Verb::Open, Verb::Copy, Verb::CopyPath];
+                if one.is_some_and(|i| i.folder) {
+                    v.insert(1, Verb::Window);
+                }
                 if one.is_some() {
                     v.push(Verb::Show);
                 }
@@ -805,7 +921,7 @@ impl Page {
                 }
                 v
             }
-            Of::Folder(_) => vec![Verb::Open, Verb::CopyPath, Verb::Show, Verb::Terminal],
+            Of::Folder(_) => vec![Verb::Open, Verb::Window, Verb::CopyPath, Verb::Show, Verb::Terminal],
             Of::Here(_) => vec![Verb::CopyPath, Verb::Show, Verb::Terminal, Verb::Hidden],
             Of::Crumbs(_) => vec![],
         }
@@ -826,7 +942,11 @@ impl Page {
             }
             return;
         };
+        if !matches!(v, Verb::Open | Verb::Window | Verb::Hidden) && !self.can_leave(paths.iter()) {
+            return;
+        }
         match v {
+            Verb::Window => self.hands.window(Place::Folder(first)),
             Verb::Open if of == Of::Chosen => self.open(rows, st),
             Verb::Open => self.go(Place::Folder(first), Jump::Top, st),
             Verb::Copy => self.said(self.hands.copy(self.window, &paths)),
@@ -849,13 +969,15 @@ impl Page {
         self.trouble = copied.err().map(|e| format!("Not copied: {e}"));
     }
     fn hidden(&mut self) {
-        self.reorder(Order { hidden: !self.kept.order.hidden, ..self.kept.order });
+        let hidden = !self.shows_hidden();
+        self.peek = false;
+        self.reorder(Order { hidden, ..self.kept.order });
     }
     fn reorder(&mut self, o: Order) {
         self.kept.order = o;
         self.shared.keep(|k| k.order = o);
         if let Some(f) = &self.folder {
-            f.order(o);
+            f.order(Order { hidden: o.hidden || self.peek, ..o });
         }
     }
     fn turn(&mut self, st: &mut State) {
@@ -890,6 +1012,14 @@ impl Page {
     }
     fn leave_field(&mut self, st: &mut State) {
         self.path = None;
+        self.go_home(st);
+        // The list may be another one once the search is.
+        self.home = true;
+    }
+    fn go_home(&mut self, st: &mut State) {
+        if self.shown.place == Place::Start {
+            return st.go_to("start", 0, true);
+        }
         let at = self.cursor.and_then(|k| self.shown.row(k)).unwrap_or(0);
         st.go_to(self.list(), at, true);
     }
@@ -955,6 +1085,12 @@ impl Page {
 /// Names in Windows are the same in capitals.
 fn same(a: &OsStr, b: &OsStr) -> bool {
     a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+fn same_place(a: &Place, b: &Place) -> bool {
+    match (a, b) {
+        (Place::Folder(a), Place::Folder(b)) => same_path(a, b),
+        _ => a == b,
+    }
 }
 /// `word` is in small letters.
 fn begins(name: &OsStr, word: &str) -> bool {
@@ -1058,17 +1194,24 @@ impl App for Page {
                     self.only(to);
                 }
             }
-            (Do::List, _) => self.unpick(),
+            (Do::List, _) => {
+                self.mine();
+                self.unpick();
+            }
+            (Do::Item(k), Some(Value::Choose(how))) => self.choose_so(k, how),
             (Do::Item(k), _) => self.pressed(k, st),
             (Do::Again, _) => {
                 self.trouble = None;
                 self.again();
             }
             (Do::Explorer, _) => {
-                if let Place::Folder(p) = &self.at {
-                    self.hands.show(p.clone(), true, self.tell.clone());
+                if let Place::Folder(p) = self.at.clone() {
+                    if self.can_leave([&p].into_iter()) {
+                        self.hands.show(p, true, self.tell.clone());
+                    }
                 }
             }
+            (Do::Hidden, _) => self.hidden(),
             (Do::Line(i), _) => {
                 let Some(m) = self.menu.take() else { return };
                 match (&m.of, m.verbs.get(i)) {
@@ -1089,7 +1232,7 @@ impl App for Page {
             }
         }
     }
-    fn key(&mut self, k: Key, m: Mods, st: &mut State, _: Handle) -> bool {
+    fn key(&mut self, k: Key, m: Mods, st: &mut State, window: Handle) -> bool {
         if self.menu.is_some() || self.asked.is_some() {
             return false;
         }
@@ -1119,20 +1262,63 @@ impl App for Page {
             }
             Key::Char('h') if m.ctrl => self.hidden(),
             Key::Char('n') if m.ctrl => self.hands.window(self.at.clone()),
+            Key::Char('w') if m.ctrl => window.close(),
             _ if path || search => return self.write(k, m, path, st),
             Key::Char('a') if m.ctrl => {
+                self.mine();
                 self.chosen = (0..self.shown.count()).map(|i| self.shown.key(i)).collect();
                 self.pick(false);
             }
             Key::Char('c') if m.ctrl => {
-                if self.targets(st).is_empty() {
+                // Only what was chosen, or it would replace what was copied before by something nobody meant.
+                if self.picked_rows().is_empty() {
                     return false;
                 }
                 self.verb(if m.shift { Verb::CopyPath } else { Verb::Copy }, Of::Chosen, st);
             }
+            // Of an item that is painted the kit has told already.
+            Key::Enter if m.repeat => {}
+            Key::Enter if m.ctrl => {
+                let folders: Vec<PathBuf> = self.paths(&self.targets(st).into_iter().filter(|i| self.shown.item(*i).folder).collect::<Vec<_>>());
+                if folders.is_empty() || self.strayed {
+                    return false;
+                }
+                if folders.len() > MANY {
+                    self.asked = Some(folders.into_iter().map(|p| (p, true)).collect());
+                } else {
+                    self.run(folders.into_iter().map(|p| (p, true)).collect());
+                }
+            }
+            Key::Enter => match self.focused(st) {
+                Some(row) => self.enter_on(row, st),
+                None => {
+                    let rows = self.picked_rows();
+                    if rows.is_empty() {
+                        return false;
+                    }
+                    self.open(rows, st);
+                }
+            },
+            Key::Menu => {
+                if self.shown.folder().is_none() {
+                    return false;
+                }
+                let at = self.focused(st).zip(self.cells.as_ref().map(|c| c.1.clone()));
+                let Some((row, cells)) = at else {
+                    self.menu(list, Do::List, self.area.x + 12.0, self.area.y + 8.0);
+                    return true;
+                };
+                let (r, was) = (cells.place(row), st.scroll(list));
+                let y = was.max(r.bottom() + 18.0 - self.height).min((r.y - 18.0).max(0.0));
+                st.scroll_to(list, y);
+                // It has the focus already. This has the menu take the next key.
+                st.set_focus(list.with(self.shown.key(row)), true);
+                self.menu(list, Do::Item(self.shown.key(row)), self.area.x + r.x + 12.0, self.area.y + r.bottom() - y);
+            }
             Key::Backspace => self.up(st),
             Key::Escape if self.shown.filtered() => self.search = Line::default(),
             Key::Escape => {
+                self.mine();
                 let some = !self.chosen.is_empty() || self.trouble.is_some();
                 self.unpick();
                 self.trouble = None;
@@ -1158,6 +1344,7 @@ impl App for Page {
                 } else if !m.ctrl {
                     self.only(to);
                 }
+                self.mine();
                 self.cursor = Some(self.shown.key(to));
                 st.go_to(list, to, true);
             }
@@ -1200,9 +1387,13 @@ impl App for Page {
         if !self.chosen.contains(&k) {
             self.only(row);
         }
-        let names: Vec<OsString> = self.picked_rows().iter().map(|i| self.shown.item(*i).name.clone()).collect();
+        let rows = self.picked_rows();
+        if !self.can_leave(self.paths(&rows).iter()) {
+            return;
+        }
+        let items: Vec<Item> = rows.iter().map(|i| self.shown.item(*i).clone()).collect();
         let Some(folder) = self.shown.folder() else { return };
-        if let Err(e) = self.hands.drag(window, folder, &names) {
+        if let Err(e) = self.hands.drag(window, folder, &items) {
             self.trouble = Some(format!("Not handed over: {e}"));
         }
     }

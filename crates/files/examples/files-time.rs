@@ -548,7 +548,9 @@ fn measure(dir: &Path) -> Result<()> {
     let _drawing = mantel_kit::system::prepare_thread()?;
     let only = std::env::args().any(|a| a == "--theirs");
     let (hidden, system) = shown();
+    let t = Instant::now();
     let mut mine = if only { None } else { Some(Ours::new(Order { hidden, ..Default::default() })?) };
+    let made_ours = t.elapsed();
     // This also fills the file cache for both.
     let count = |p: &Path| listed(p).map_or(0, |l| l.filter(|(_, m)| m.file_attributes() & 2 == 0 || hidden && (system || m.file_attributes() & 4 == 0)).count());
     let mut folders: Vec<(String, PathBuf, usize)> = COUNTS.iter().map(|n| (format!("{n} files"), dir.join(n.to_string()), 6)).collect();
@@ -565,7 +567,7 @@ fn measure(dir: &Path) -> Result<()> {
     let r = theirs.open(&rest, REST, false)?;
     println!("The very first folder of the process ({REST} files), all, ms: Explorer's view {} (and {} to make it)", ms(r.all), ms(Some(made)));
     if let Some(o) = &mut mine {
-        println!("  ours: {}", ms(o.open(&rest, false)?.all));
+        println!("  ours: {} (and {} to make it, with its first painting)", ms(o.open(&rest, false)?.all), ms(Some(made_ours)));
         if cfg!(debug_assertions) {
             println!("  Ours is not optimised in this build. Use --release.");
         }

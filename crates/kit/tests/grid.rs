@@ -117,3 +117,17 @@ fn in_an_eager_grid_every_arrow_and_a_right_click_beside_the_cells_are_told() {
     assert_eq!(d.st.context(&d.rec, 300.0, 290.0).menu, Some((grid, Do::Beside, 300.0, 290.0)));
     assert_eq!(d.focus(), "File 2", "the focus stays");
 }
+#[test]
+fn a_program_that_reads_the_screen_chooses_in_an_eager_grid_only() {
+    let mut d = Desk::new(8);
+    let id = d.rec.spots.iter().find(|s| s.name == "File 3").unwrap().id;
+    assert_eq!(d.st.choose(&d.rec, id, Choose::Only).act, None);
+    d.eager = true;
+    d.pass();
+    let act = |s: Step<Do>| s.act.map(|a| (a.action, a.value));
+    assert_eq!(act(d.st.choose(&d.rec, id, Choose::Only)), Some((Do::Cell(3), Some(Value::Choose(Choose::Only)))));
+    assert_eq!((d.focus(), d.st.way()), ("File 3".into(), Way::Other));
+    let other = d.rec.spots.iter().find(|s| s.name == "File 5").unwrap().id;
+    assert_eq!(act(d.st.choose(&d.rec, other, Choose::Add)), Some((Do::Cell(5), Some(Value::Choose(Choose::Add)))));
+    assert_eq!(d.focus(), "File 3");
+}

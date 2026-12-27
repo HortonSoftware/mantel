@@ -106,7 +106,7 @@ fn read_answer(from: &mut impl Read) -> Result<(u32, Answer)> {
         0 if (1..=LARGEST).contains(&width) && (1..=LARGEST).contains(&height) => {
             let mut bytes = vec![0; width as usize * height as usize * 4];
             from.read_exact(&mut bytes)?;
-            Answer::Got(Pixels { width, height, bytes })
+            Answer::Got(Pixels { width, height, bytes, thumb: false })
         }
         1 => Answer::Nothing,
         2 => Answer::Later,
@@ -248,7 +248,7 @@ fn made_up(ask: &Ask) -> Option<Answer> {
         "hang" => loop {
             std::thread::sleep(Duration::from_secs(60));
         },
-        "fine" => Some(Answer::Got(Pixels { width: 1, height: 1, bytes: vec![9; 4] })),
+        "fine" => Some(Answer::Got(Pixels { width: 1, height: 1, bytes: vec![9; 4], thumb: false })),
         _ => None,
     }
 }
@@ -277,7 +277,7 @@ mod tests {
             assert_eq!(read_ask(&mut from).unwrap(), (i as u32, a.clone()));
         }
         assert!(read_ask(&mut from).is_err());
-        let answers = [Answer::Got(Pixels { width: 2, height: 1, bytes: vec![1, 2, 3, 4, 5, 6, 7, 8] }), Answer::Nothing, Answer::Later, Answer::Never];
+        let answers = [Answer::Got(Pixels { width: 2, height: 1, bytes: vec![1, 2, 3, 4, 5, 6, 7, 8], thumb: false }), Answer::Nothing, Answer::Later, Answer::Never];
         let mut b = vec![];
         answers.iter().for_each(|a| write_answer(&mut b, 7, a).unwrap());
         let mut from = &b[..];
