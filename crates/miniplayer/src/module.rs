@@ -9,6 +9,7 @@ use mantel_protocol::message::{code, ItemRef, Stop, StopReason};
 use mantel_protocol::*;
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -42,20 +43,54 @@ struct Side {
     data: PathBuf,
     over: Mutex<Sender<()>>,
     since: Instant,
+    /// The person was told that the extension is not there, though it was once. Until it is, the bar offers the set-up again.
+    told: Arc<AtomicBool>,
 }
 /// The extension tries again every half minute.
 const DIALS: Duration = Duration::from_secs(40);
+/// Why no extension is connected.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Missing {
+    /// It never was, or the person was told and asks again.
+    SetUp,
+    /// Browser or module have only just been started.
+    Soon,
+    /// The browser that has it is not open. Another one may be.
+    Closed,
+    /// It was removed, or this is another profile, or Developer mode was switched off.
+    Gone,
+}
+/// `open`: for how long the browser that has it has been running. `here`: for how long we have.
+fn missing(known: bool, told: bool, open: Option<Duration>, here: Duration) -> Missing {
+    match open {
+        _ if !known => Missing::SetUp,
+        None => Missing::Closed,
+        Some(open) if open.min(here) < DIALS => Missing::Soon,
+        _ if told => Missing::SetUp,
+        _ => Missing::Gone,
+    }
+}
 /// Said once the extension has been here.
 pub const DONE: Done = ("The mini player works", "Play a video. The button for it is beside what is playing in the bar.");
 impl Side {
     fn toggle(&self, p: &Player, reply: Reply) {
-        let known = lock(&self.store).now.known;
         if !p.face().joined {
-            // It has been removed, or Developer mode was switched off. Or there is nobody who could answer.
-            if !known || native::runs() && self.since.elapsed() > DIALS {
-                return reply.finish(self.open());
-            }
-            let why = if native::runs() { "The browser is not connected yet. Try again in half a minute." } else { "Play a video in the browser first." };
+            let (known, browser) = {
+                let s = lock(&self.store);
+                (s.now.known, s.now.browser.clone())
+            };
+            let open = native::runs((!browser.is_empty()).then_some(browser.as_str()));
+            let name = native::called(&browser);
+            let why = match missing(known, self.told.load(SeqCst), open, self.since.elapsed()) {
+                Missing::SetUp => return reply.finish(self.open(browser.strip_suffix(".exe"))),
+                Missing::Soon => "The browser is not connected yet. Try again in half a minute.".into(),
+                Missing::Closed => format!("Play a video in {name} first."),
+                Missing::Gone => {
+                    self.told.store(true, SeqCst);
+                    let _ = self.hub.set(ITEMS, json!(items(p.face(), false)));
+                    format!("{name} is open without the mini player, perhaps in another profile. Try again to set it up there.")
+                }
+            };
             return reply.finish(Outcome::failed("failed", why));
         }
         p.toggle(Box::new(move |r| {
@@ -65,7 +100,7 @@ impl Side {
             })
         }));
     }
-    fn open(&self) -> Outcome {
+    fn open(&self, browser: Option<&str>) -> Outcome {
         let Some(p) = &self.player else { return Outcome::failed("taken", "Another Mantel is running, and it has the mini player.") };
         if p.face().joined {
             return Outcome::failed("done", "The mini player is set up. Play a video in the browser.");
@@ -77,8 +112,7 @@ impl Side {
         if native::register(&HOST, &program, &self.data).is_err() {
             return Outcome::failed("failed", "The browser could not be told about the mini player.");
         }
-        lock(&self.store).change(|s| s.known = false);
-        self.setup.open("Mini player", program.with_file_name("extension"));
+        self.setup.open("Mini player", program.with_file_name("extension"), native::browser(browser));
         if self.player.as_ref().is_some_and(|p| p.face().joined) {
             self.setup.done(DONE);
         }
@@ -108,7 +142,7 @@ impl Handler for Side {
     fn call(&self, _: &Connection, call: Call, reply: Reply) {
         match (call.command.as_str(), &self.player) {
             ("toggle", Some(p)) => self.toggle(p, reply),
-            ("toggle" | "open", _) => reply.finish(self.open()),
+            ("toggle" | "open", _) => reply.finish(self.open(call.input["browser"].as_str())),
             _ => reply.finish(Outcome::failed(code::UNKNOWN_COMMAND, "The mini player has no such command.")),
         }
     }
@@ -149,9 +183,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let (hub, setup) = (Hub::new(), Door::default());
     let known = lock(&store).now.known;
     let _ = hub.set(ITEMS, json!(items(Face::default(), known)));
-    let (h, s, d) = (hub.clone(), store.clone(), setup.clone());
+    let told = Arc::<AtomicBool>::default();
+    let (h, s, d, t) = (hub.clone(), store.clone(), setup.clone(), told.clone());
     let player = Player::start(&HOST, store.clone(), Box::new(Mouse), move |face| {
         if face.joined {
+            t.store(false, SeqCst);
             if !lock(&s).now.known {
                 lock(&s).change(|s| s.known = true);
             }
@@ -159,7 +195,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             d.done(DONE);
         }
         let known = lock(&s).now.known;
-        let _ = h.set(ITEMS, json!(items(face, known)));
+        let _ = h.set(ITEMS, json!(items(face, known && !t.load(SeqCst))));
     })
     .ok();
     if player.is_some() {
@@ -167,7 +203,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         let _ = std::env::current_exe().and_then(|p| native::register(&HOST, &p, &data));
     }
     let (over, wait) = channel();
-    let side = Arc::new(Side { hub, player, store, setup, data, over: Mutex::new(over), since: Instant::now() });
+    let side = Arc::new(Side { hub, player, store, setup, data, over: Mutex::new(over), since: Instant::now(), told });
     let stream = pipe::connect(&pipe::PipeName::named(&launch.pipe)?, SHORT)?;
     let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };
     let conn = Connection::open(stream.ends()?, &Hello::new("Mini player", env!("CARGO_PKG_VERSION"), role), side.clone(), SHORT)?;
@@ -181,6 +217,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn it_is_only_missing_where_it_was() {
+        let (long, short) = (Duration::from_secs(600), Duration::from_secs(5));
+        assert_eq!(missing(false, false, None, short), Missing::SetUp);
+        // Only another browser is open, which is not asked for here.
+        assert_eq!((missing(true, false, None, long), missing(true, true, None, long)), (Missing::Closed, Missing::Closed));
+        assert_eq!((missing(true, false, Some(short), long), missing(true, true, Some(long), short)), (Missing::Soon, Missing::Soon));
+        // First it is said, and then it is done.
+        assert_eq!((missing(true, false, Some(long), long), missing(true, true, Some(long), long)), (Missing::Gone, Missing::SetUp));
+    }
     #[test]
     fn the_bar_offers_it_only_while_there_is_something_to_do() {
         let (manifest, found) = Manifest::read(MANIFEST).unwrap();

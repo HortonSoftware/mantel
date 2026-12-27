@@ -7,12 +7,12 @@
   "data_version": 1,
   "commands": [
     { "name": "toggle", "about": "Takes the browser tab with the playing video into the mini player, or puts it back.", "input": { "type": "object" } },
-    { "name": "open", "about": "Sets the mini player up in the browser.", "input": { "type": "object" } }
+    { "name": "open", "about": "Sets the mini player up in the browser, which is chrome or msedge. Without one: the one that Windows opens pages with.", "input": { "type": "object", "properties": { "browser": { "type": "string" } } } }
   ],
   "events": [{ "name": "items", "about": "That there is a video to take, or one to put back." }],
   "settings": [],
   "shortcuts": [{ "id": "toggle", "title": "Mini player", "command": "toggle" }],
-  "words": ["youtube", "video", "pip", "picture in picture", "small window"],
+  "words": ["youtube", "video", "pip", "picture in picture", "small window", "floating", "pop out"],
   "needs": [
     { "what": "browser", "why": "Its extension finds the tab with the video and moves it. It says nothing about the page." }
   ]

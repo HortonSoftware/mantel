@@ -181,7 +181,8 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
     sort(&mut v);
     v
 }
-/// What of the modules goes by these words: below files, and above the web.
+/// What of the modules goes by these words: below files, and above the web only if it is called so. Whoever types "youtube" and Enter
+/// wants to go there, and still sees that there is something for it.
 fn offers(st: &State, q: &str) -> Vec<Hit> {
     let one = |(i, o): (usize, Offer)| {
         let (icon, kind, act, mut more) = match o.leads {
@@ -192,7 +193,8 @@ fn offers(st: &State, q: &str) -> Vec<Hit> {
             Leads::Setting(key) => (IconRef::Glyph(g::SETTINGS), tr("Settings"), Act::Find(o.module, key), vec![]),
         };
         more.extend(o.on.map(|a| (g::CHECK, tr("Turn on"), Act::Ask(a))));
-        Hit { more, offer: true, ..hit(&o.title, &o.sub, icon, kind, act, 58 - i as i32) }
+        let score = if o.named { 58 } else { 38 } - i as i32;
+        Hit { more, offer: true, ..hit(&o.title, &o.sub, icon, kind, act, score) }
     };
     st.ext.offers(q).into_iter().enumerate().map(one).collect()
 }
@@ -340,13 +342,22 @@ mod tests {
         st.ext.hear(News::Values(m.id, serde_json::json!({})));
         st.apps.push(smooth_platform::apps::App { id: "context".into(), name: "Context".into(), ..Default::default() });
         let mut v = results(&st, "context");
-        assert_eq!(v.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["Context", "Right-click menu", "context"]);
-        assert!(matches!(&v[1].act, Act::Find(m, Some(k)) if m == "menu" && k == "on") && v[1].more.iter().any(|x| x.1 == "Turn on"));
+        assert_eq!(v.iter().map(|h| h.title.as_str()).collect::<Vec<_>>(), ["Context", "context", "Right-click menu"]);
+        assert!(matches!(&v[2].act, Act::Find(m, Some(k)) if m == "menu" && k == "on") && v[2].more.iter().any(|x| x.1 == "Turn on"));
         for i in 0..20 {
             v.push(file_hit(&smooth_platform::files::Hit { name: format!("context {i:02}.txt"), path: format!(r"C:\context {i}.txt"), folder: false }));
         }
         sort(&mut v);
         assert_eq!((v[0].title.as_str(), v.iter().position(|h| h.offer)), ("Context", Some(crate::views::start::ROWS - 1)));
+        // Called so only as well, by a word of the manifest: Enter is still the web.
+        let (m, _) = mantel_protocol::Manifest::read(include_str!("../../miniplayer/module.json")).unwrap();
+        st.ext.hear(News::On([(m.id.clone(), m.name.clone()), ("menu".into(), "Right-click menu".into())].into()));
+        st.ext.hear(News::Installed(installed(
+            &serde_json::json!({ "miniplayer": { "state": "on", "name": m.name, "version": m.version }, "menu": { "state": "on", "name": "Right-click menu", "version": "0.1.0" } }),
+        )));
+        st.ext.hear(News::Listed(m.id.clone(), Listed::of(&m)));
+        let order = |q: &str| results(&st, q).iter().map(|h| h.offer).collect::<Vec<_>>();
+        assert_eq!((order("youtube"), order("mini")), (vec![false, true], vec![true, false]));
         let again = refresh(&st, "context", &v);
         assert_eq!((again.len(), again.iter().filter(|h| h.offer).count()), (v.len(), 1), "nothing twice");
     }

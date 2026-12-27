@@ -6,15 +6,17 @@ While a video plays that can be taken, the bar has a button for it beside what i
 
 ## Setting it up
 
-While it is on, the module is written down for Chrome (and Edge, if it is there) under `HKCU\Software\…\NativeMessagingHosts\mantel.miniplayer`. *Set up the mini player* is in the menu of the bar, in Start ("mini", "youtube", "video", "pip"), on the *Modules* page of the settings, and beside what is playing while that is a browser. It opens a small window with what no program may do:
+While it is on, the module is written down for Chrome (and Edge, if it is there) under `HKCU\Software\…\NativeMessagingHosts\mantel.miniplayer`. *Set up the mini player* is in the menu of the bar, in Start ("miniplayer", "youtube", "floating video", "pip"), on the *Modules* page of the settings, and beside what is playing while that is a browser. It opens a small window with what no program may do:
 
 1. *Open Chrome* opens a new tab and has copied `chrome://extensions`; Ctrl+V and Enter. Chrome lets no program open that page.
 2. Switch on *Developer mode*. If it is switched off later, Chrome switches the extension off.
 3. *Load unpacked*, and the folder `extension`.
 
+It is about the browser that plays, else the one that Windows opens pages with, if that is Chrome or Edge.
+
 The window notices by itself when it works, and says so. Tabs that were open before need no reload.
 
-If the extension is missing later, the shortcut opens the same window. The folder may be replaced, by an update or by a trial: a running extension loads itself anew when the version in its folder differs and no tab is out; otherwise Chrome takes the new one at its next start. So the version in `manifest.json` goes up with every change.
+If the extension is missing later although its browser is open, the shortcut says so first, since it may only be another profile, and the second time opens the same window. That another browser is open says nothing. The folder may be replaced, by an update or by a trial: a running extension loads itself anew when the version in its folder differs and no tab is out; otherwise Chrome takes the new one at its next start. So the version in `manifest.json` goes up with every change.
 
 It is the same extension that [Downloads](DOWNLOADS.md) uses. Whoever has loaded it for one of the two has it for both.
 

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 pub struct State {
     /// The extension has been here since it was switched on.
     pub known: bool,
+    /// The program of the browser that it came from last, such as chrome.exe.
+    pub browser: String,
     pub screens: BTreeMap<String, Kept>,
 }
 

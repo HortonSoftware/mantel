@@ -1989,6 +1989,8 @@ impl App {
         self.st.hearing = None;
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
+            // However long that took, the bar comes first.
+            self.meet_at = Instant::now() + MEET_FIRST;
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;

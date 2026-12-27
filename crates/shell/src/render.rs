@@ -627,6 +627,8 @@ fn found(st: &mut State) {
         st.ext.hear(News::Settings(m.id.clone(), m.settings));
         st.ext.hear(News::Values(m.id, json!({})));
     }
+    let pointers = json!({ "menu": { "item": "menu_line", "title": "Mouse pointers", "icon": { "glyph": "cursor" }, "action": { "command": "open" } } });
+    st.ext.hear(News::Items("pointers".into(), smooth_core::ext::read(&pointers)));
     let line = json!({ "setup": { "item": "menu_line", "title": "Set up the mini player", "icon": { "glyph": "video" }, "action": { "command": "open" }, "setup": true } });
     st.ext.hear(News::Items("miniplayer".into(), smooth_core::ext::read(&line)));
 }

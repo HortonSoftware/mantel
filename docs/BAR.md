@@ -383,5 +383,5 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 ## Finding modules
 
-- Start offers at most three things of modules for whole or begun words of three letters and more (`crates/core/src/offers.rs`): what still has to be set up, commands, settings. They stand below programs and files and above the web. Nothing is asked of a module for that; it all comes from the [manifests](PROTOCOL.md#modules).
-- A module with a main switch that is off is shown on one card, once. The first comes 90 seconds after the start, the next an hour later, and none while something is full screen, a card or panel is open, or nobody is there. Which ones were shown is in `met.json`.
+- Start offers at most three things of modules for whole or begun words of three letters and more (`crates/core/src/offers.rs`): what still has to be set up, commands, settings. They stand below programs and files, and above the web if they or their module are called so. What only has the word in its manifest, such as "youtube", stands below the web, so that Enter still goes there. Words that belong together count once two of them are typed. Nothing is asked of a module for that; it all comes from the [manifests](PROTOCOL.md#modules).
+- A module with a main switch that is off is shown on one card, once. The first comes 90 seconds after the start or after the welcome window, the next an hour later, and none while something is full screen, a card or panel is open, or nobody is there. Which ones were shown is in `met.json`.

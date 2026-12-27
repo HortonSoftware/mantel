@@ -67,7 +67,7 @@ impl Side {
             return Outcome::failed("failed", "The browser could not be told about Mantel.");
         }
         self.setting_up.store(true, Relaxed);
-        self.setup.open("Downloads", program.with_file_name("extension"));
+        self.setup.open("Downloads", program.with_file_name("extension"), native::browser(None));
         Outcome::ok(Value::Null)
     }
 }

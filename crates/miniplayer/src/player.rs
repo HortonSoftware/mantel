@@ -7,7 +7,7 @@ use crate::dress::{screen_at, windows_of, Edges, Small};
 use crate::lock;
 use crate::place::{inside, keep, pull, put, settle, Rect, Screen};
 use crate::store::Store;
-use mantel_browser::native::Host;
+use mantel_browser::native::{name_of, Host};
 use mantel_browser::{listen, Heard, Voice};
 use mantel_protocol::look::Look;
 use mantel_protocol::pipe::Stopper;
@@ -216,6 +216,12 @@ impl Stage {
             Say::Heard(Heard::Come(id, voice)) => {
                 let mut j = Joined { id, voice, can: false };
                 j.voice.say(json!({ "do": "hello" }));
+                if let Some(name) = name_of(j.voice.browser) {
+                    let mut s = lock(&self.store);
+                    if s.now.browser != name {
+                        s.change(|s| s.browser = name);
+                    }
+                }
                 self.all.push(j);
             }
             Say::Heard(Heard::Gone(id)) => {

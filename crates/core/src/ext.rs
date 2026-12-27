@@ -534,7 +534,6 @@ impl Modules {
     pub fn lines(&self) -> impl Iterator<Item = (ItemRef, &MenuLine)> {
         self.all().filter_map(|(r, i)| if let Item::MenuLine(m) = i { Some((r, m)) } else { None }).take(LINES)
     }
-    /// All of them, dismissed or not; see [`crate::notices`].
     /// What has to be done once before this module can do its thing.
     pub fn setup(&self, module: &str) -> Option<&MenuLine> {
         self.0.get(module)?.items.values().find_map(|i| if let Item::MenuLine(l) = i { l.setup.then_some(l) } else { None })
@@ -544,6 +543,7 @@ impl Modules {
         let all = self.1.installed.iter().filter(|(_, m)| m.state == ModuleState::On);
         all.filter_map(|(id, m)| m.main().filter(|(_, on)| !on).map(|(s, _)| (id.as_str(), m, s)))
     }
+    /// All of them, dismissed or not; see [`crate::notices`].
     pub fn notices(&self) -> impl Iterator<Item = (ItemRef, &Notice)> {
         self.all().filter_map(|(r, i)| if let Item::Notice(n) = i { Some((r, n)) } else { None })
     }

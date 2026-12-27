@@ -1,5 +1,5 @@
 //! The one step that nobody can do for the person: loading the extension in the browser. The window is there until that is done.
-use crate::native::{self, Browser};
+use crate::native::Browser;
 use crate::{clip, lock};
 use mantel_kit::compose::{Align, Gfx};
 use mantel_kit::shapes::{rect, Rect};
@@ -196,7 +196,7 @@ impl Door {
         }
     }
     /// `title`: of the module that asks.
-    pub fn open(&self, title: &'static str, folder: PathBuf) {
+    pub fn open(&self, title: &'static str, folder: PathBuf, browser: Browser) {
         let mut s = lock(&self.0);
         s.ready = None;
         if let Some(there) = s.window {
@@ -210,7 +210,7 @@ impl Door {
         (s.window, s.done) = (Some(None), false);
         let door = self.clone();
         std::thread::spawn(move || {
-            let _ = door.show(title, folder);
+            let _ = door.show(title, folder, browser);
             lock(&door.0).window = None;
         });
     }
@@ -229,14 +229,14 @@ impl Door {
             w.close();
         }
     }
-    fn show(&self, title: &str, folder: PathBuf) -> windows::core::Result<()> {
+    fn show(&self, title: &str, folder: PathBuf, browser: Browser) -> windows::core::Result<()> {
         prepare_process();
         // Before everything that draws, so that it goes after all of it.
         let _drawing = system::prepare_thread()?;
         let gfx = Gfx::new()?;
         let size = size(system::System::new()?.looks().text_scale);
         let look = lock(&self.0).look;
-        let window = Window::new(&gfx, Options { title: title.into(), size, least: size, resizable: false, look, ..Options::default() }, Page(Form::new(native::browser(), folder), self.clone()))?;
+        let window = Window::new(&gfx, Options { title: title.into(), size, least: size, resizable: false, look, ..Options::default() }, Page(Form::new(browser, folder), self.clone()))?;
         beside(window.handle().hwnd());
         {
             let mut s = lock(&self.0);
