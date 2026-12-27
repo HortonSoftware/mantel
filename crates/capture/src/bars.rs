@@ -41,6 +41,7 @@ pub enum Said {
     Start(usize),
     Size(String),
     Tools { tool: Tool, undo: bool, redo: bool },
+    Record(Hear),
     Options { of: Tool, color: usize, level: usize, style: Style },
     Tip(String),
     Trouble(String),
@@ -66,7 +67,11 @@ impl Said {
                 still.then(|| Said::Size(format!("{} \u{d7} {}", a.w, a.h)))
             }
             // While something is drawn the tools stay: they do not move, and going and coming would be restless.
-            Which::Tools => (s.chosen() && (!s.busy() || s.live.is_some())).then(|| Said::Tools { tool: s.tool, undo: s.undoes(), redo: s.redoes() }),
+            Which::Tools => (s.chosen() && (!s.busy() || s.live.is_some())).then(|| match s.record {
+                Some(h) => Said::Record(h),
+                None => Said::Tools { tool: s.tool, undo: s.undoes(), redo: s.redoes() },
+            }),
+            Which::Options if s.record.is_some() => None,
             Which::Options => {
                 Said::of(Which::Tools, s, None)?;
                 let (c, level, style) = s.look();
@@ -90,6 +95,10 @@ impl Said {
             Said::Tools { .. } => {
                 let copy = width(sh, t, "Copy", Type::Strong) + t.glyph() + t.space(Space::Tight) + 2.0 * t.space(Space::Edge);
                 (2.0 * PAD + TOOLS.len() as f32 * b + 2.0 * b + 4.0 * b + copy + 4.0 + 3.0 * APART, b + 2.0 * PAD)
+            }
+            Said::Record(_) => {
+                let go = width(sh, t, "Record", Type::Strong) + t.glyph() + t.space(Space::Tight) + 2.0 * t.space(Space::Edge);
+                (2.0 * PAD + 2.0 * b + APART + go + 6.0 + b, b + 2.0 * PAD)
             }
             Said::Options { of, .. } => {
                 let h = b + 2.0 * PAD - 6.0;
@@ -138,6 +147,17 @@ impl Said {
                 a.cut_right(APART / 2.0);
                 ui.button("copy", a.inset(0.0, 1.0), Button::primary("Copy").glyph("copy"), Do::Copy);
                 ui.icon_button("discard", end.inset(1.0, 1.0), "close", "Discard", false, Do::Discard);
+            }
+            Said::Record(h) => {
+                let mut a = all.inset(PAD, PAD);
+                for (id, glyph, name, on, does) in [("system", "sound", "Sound", h.system, Do::System), ("microphone", "microphone", "Microphone", h.microphone, Do::Microphone)] {
+                    ui.tool(mantel_kit::Id::from("hear").with((id == "system") as u64), id, a.cut_left(b).inset(1.0, 1.0), glyph, name, on, does);
+                }
+                a.cut_left(APART);
+                let end = a.cut_right(b);
+                a.cut_right(6.0);
+                ui.button("record", a.inset(0.0, 1.0), Button::primary("Record").glyph("record"), Do::Record);
+                ui.icon_button("discard", end.inset(1.0, 1.0), "close", "Close", false, Do::Discard);
             }
             Said::Options { of: Tool::Hide, style, .. } => ui.choice("style", all.inset(PAD, PAD - 1.0), "How to hide it", &["Blur", "Squares"], (*style == Style::Squares) as usize, Do::Style),
             Said::Options { of, color, level, .. } => {
@@ -228,6 +248,10 @@ pub fn place(which: Which, s: &Session, size: impl Fn(&Said, f32) -> (f32, f32) 
             let a = s.lit().unwrap_or_default();
             let on = screen(screen_of(&s.screens, a));
             let k = on.scale;
+            if s.record.is_some() {
+                let (block, _) = beside(a, px(size(said, k), k), on.area, (14.0 * k) as i32);
+                return Place { area: block, scale: k };
+            }
             // Room is kept for the options, so that the tools stay where they are when those come and go.
             let tools = px(size(&Said::Tools { tool: Tool::Cursor, undo: false, redo: false }, k), k);
             let options = px(size(&Said::Options { of: Tool::Pen, color: 0, level: 0, style: Style::Blur }, k), k);

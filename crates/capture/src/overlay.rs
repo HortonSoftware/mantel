@@ -2,7 +2,7 @@
 //! writes down what happened; one posted message later all of it is handled in one place, as in the windows of the kit.
 use crate::front::Front;
 use crate::geom::*;
-use crate::session::{Out, Pointer, Session, TOOLS};
+use crate::session::{Hear, Mode, Out, Pointer, Session, TOOLS};
 use crate::shots::{Picture, Shots};
 use crate::{clip, store};
 use mantel_kit::compose::Gfx;
@@ -33,6 +33,12 @@ pub enum End {
     Save(Picture),
     SaveAs(Picture, PathBuf),
     Pin(Picture, Area, f32),
+    /// This is to be recorded, once the overlay is gone. It ends like a discarded one, and nobody has to call [`settled`].
+    Record {
+        area: Area,
+        mode: Mode,
+        hear: Hear,
+    },
 }
 type Tell = Rc<dyn Fn(End)>;
 
@@ -107,10 +113,21 @@ pub fn session(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, pointer: (i32, i
 /// Put the frozen screens in front of everything. `tell` hears how it ended, on this thread. After anything but a discarded one
 /// [`settled`] has to be called, and if that says that it failed, `tell` can hear of another end.
 pub fn show(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell: Tell) -> Result<()> {
+    put_up(gfx, shots, windows, looks, tell, None)
+}
+/// The same to choose what is recorded, beginning with `mode`.
+pub fn choose(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, (mode, hear): (Mode, Hear), tell: Tell) -> Result<()> {
+    put_up(gfx, shots, windows, looks, tell, Some((mode, hear)))
+}
+fn put_up(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell: Tell, record: Option<(Mode, Hear)>) -> Result<()> {
     unsafe {
         let mut p = POINT::default();
         GetCursorPos(&mut p)?;
-        let front = Front::new(gfx, session(gfx, shots, windows, (p.x, p.y)), looks.tokens(), looks.glass)?;
+        let mut s = session(gfx, shots, windows, (p.x, p.y));
+        if let Some((mode, hear)) = record {
+            (s.mode, s.record) = (mode, Some(hear));
+        }
+        let front = Front::new(gfx, s, looks.tokens(), looks.glass)?;
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: w!("Mantel.Capture"), ..Default::default() };
         // Fails for the second capture, which is fine: it is there already.
@@ -351,10 +368,11 @@ fn end(w: HWND, out: Out) {
             Out::Save => picture().map(End::Save),
             Out::SaveAs => picture().map(|p| End::SaveAs(p, path.unwrap_or_default())),
             Out::Pin => picture().map(|p| End::Pin(p, a, scale)),
+            Out::Record => Ok(End::Record { area: a, mode: s.mode, hear: s.record.unwrap_or_default() }),
             _ => Ok(End::Discarded),
         };
         if let Ok(end) = &end {
-            o.now = if matches!(end, End::Discarded) { Now::Over } else { Now::Waiting { hidden: false } };
+            o.now = if matches!(end, End::Discarded | End::Record { .. }) { Now::Over } else { Now::Waiting { hidden: false } };
         }
         Some((o.tell.clone(), end))
     });

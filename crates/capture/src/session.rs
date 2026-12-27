@@ -47,7 +47,18 @@ pub enum Do {
     Save,
     SaveAs,
     Pin,
+    /// For a recording: with the sound of the computer, with the microphone, and start.
+    System,
+    Microphone,
+    Record,
     Discard,
+}
+
+/// What a recording hears.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hear {
+    pub system: bool,
+    pub microphone: bool,
 }
 
 /// What has to happen outside.
@@ -57,6 +68,7 @@ pub enum Out {
     Save,
     SaveAs,
     Pin,
+    Record,
     Discard,
     /// Put the pointer there, by one pixel for an arrow key.
     Pointer(i32, i32),
@@ -152,6 +164,8 @@ pub struct Session {
     pub screens: Vec<Screen>,
     windows: Vec<Area>,
     measure: Measure,
+    /// Something is chosen to be recorded. Then nothing is drawn on it, copied or saved.
+    pub record: Option<Hear>,
     pub mode: Mode,
     pub pointer: (i32, i32),
     /// The area while it is being drawn or pulled.
@@ -182,6 +196,7 @@ impl Session {
             screens,
             windows,
             measure,
+            record: None,
             mode: Mode::Area,
             pointer,
             fresh: None,
@@ -614,7 +629,7 @@ impl Session {
             Key::Escape if self.selected.is_some() => self.selected = None,
             Key::Escape => return Some(Out::Discard),
             _ if self.busy() && !matches!(key, Key::Left | Key::Right | Key::Up | Key::Down) => {}
-            Key::Enter if self.chosen() => return Some(Out::Copy),
+            Key::Enter if self.chosen() => return self.act(if self.record.is_some() { Do::Record } else { Do::Copy }),
             Key::Enter => self.choose(self.under()),
             Key::Delete | Key::Backspace => {
                 if let Some(i) = self.selected.take() {
@@ -625,6 +640,7 @@ impl Session {
             Key::Right => return self.nudge(1, 0, m),
             Key::Up => return self.nudge(0, -1, m),
             Key::Down => return self.nudge(0, 1, m),
+            Key::Char(_) if self.record.is_some() => {}
             Key::Char(c) => {
                 let c = c.to_ascii_lowercase();
                 if !self.chosen() {
@@ -645,7 +661,7 @@ impl Session {
             'z' if m.shift => Do::Redo,
             'z' => Do::Undo,
             'y' => Do::Redo,
-            _ if m.repeat || !self.chosen() => return None,
+            _ if m.repeat || !self.chosen() || self.record.is_some() => return None,
             'c' => Do::Copy,
             's' if m.shift => Do::SaveAs,
             's' => Do::Save,
@@ -728,11 +744,18 @@ impl Session {
                 }
             }
             Do::Discard => return Some(Out::Discard),
+            Do::System | Do::Microphone => {
+                if let Some(h) = &mut self.record {
+                    let on = if does == Do::System { &mut h.system } else { &mut h.microphone };
+                    *on = !*on;
+                }
+            }
             _ if !self.chosen() => {}
             Do::Copy => return Some(Out::Copy),
             Do::Save => return Some(Out::Save),
             Do::SaveAs => return Some(Out::SaveAs),
             Do::Pin => return Some(Out::Pin),
+            Do::Record => return self.record.map(|_| Out::Record),
         }
         None
     }
@@ -786,6 +809,26 @@ pub const TOOLS: [(Tool, &str, &str, char); 11] = [
 mod tests {
     use super::*;
     use crate::shots::Shot;
+
+    #[test]
+    fn what_is_recorded_is_only_chosen() {
+        let mut s = session();
+        s.record = Some(Hear { system: true, microphone: false });
+        s.mode = Mode::Window;
+        s.moved(150, 150, NONE);
+        assert_eq!(s.key(Key::Enter, NONE), None);
+        assert_eq!(s.lit(), Some(area(100, 100, 300, 200)));
+        for k in "vcphlabetnx".chars() {
+            assert_eq!(s.key(Key::Char(k), NONE), None);
+            assert_eq!(s.tool, Tool::Cursor);
+        }
+        assert!("csp".chars().all(|k| s.key(Key::Char(k), CTRL).is_none()));
+        s.act(Do::Microphone);
+        s.act(Do::System);
+        assert_eq!(s.record, Some(Hear { system: false, microphone: true }));
+        assert_eq!(s.key(Key::Enter, NONE), Some(Out::Record));
+        assert_eq!(s.key(Key::Escape, NONE), Some(Out::Discard));
+    }
 
     const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, repeat: false };
     const CTRL: Mods = Mods { ctrl: true, ..NONE };
