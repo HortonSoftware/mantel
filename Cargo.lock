@@ -343,6 +343,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
+name = "mantel-browser"
+version = "0.1.0"
+dependencies = [
+ "mantel-kit",
+ "mantel-protocol",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "mantel-capture"
 version = "0.1.0"
 dependencies = [
@@ -376,6 +386,16 @@ dependencies = [
  "mantel-protocol",
  "serde",
  "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "mantel-downloads"
+version = "0.1.0"
+dependencies = [
+ "mantel-browser",
+ "mantel-check",
+ "mantel-protocol",
  "windows",
 ]
 
@@ -430,6 +450,7 @@ dependencies = [
 name = "mantel-miniplayer"
 version = "0.1.0"
 dependencies = [
+ "mantel-browser",
  "mantel-check",
  "mantel-kit",
  "mantel-protocol",

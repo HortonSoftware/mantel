@@ -4,14 +4,15 @@
 //! The extension moves the tab, we only dress the window it then has. So whatever ends, somebody is left to clear up: if we are gone,
 //! the extension takes the tab home; if the extension is gone, its page undoes itself and we give the window its frame back.
 use crate::dress::{screen_at, windows_of, Edges, Small};
+use crate::lock;
 use crate::place::{inside, keep, pull, put, settle, Rect, Screen};
 use crate::store::Store;
-use crate::{lock, native};
-use mantel_protocol::ends::Ends;
+use mantel_browser::native::Host;
+use mantel_browser::{listen, Heard, Voice};
 use mantel_protocol::look::Look;
-use mantel_protocol::pipe::{Listener, PipeName, Stopper};
+use mantel_protocol::pipe::Stopper;
 use serde_json::{json, Value};
-use std::io::{self, Write};
+use std::io;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -61,9 +62,7 @@ pub struct Face {
 }
 
 enum Say {
-    Come(u64, Ends, u32),
-    Said(u64, Value),
-    Gone(u64),
+    Heard(Heard),
     Toggle(Answer),
     Look(Option<Look>),
     /// Everything home, and answer when it is.
@@ -78,22 +77,11 @@ pub struct Player {
 }
 impl Player {
     /// Fails if another module of this user listens already.
-    pub fn start(pipe: &PipeName, store: Arc<Mutex<Store>>, hand: Box<dyn Hand>, changed: impl Fn(Face) + Send + 'static) -> io::Result<Player> {
-        let mut listener = Listener::bind(pipe)?;
-        let stop = listener.stopper();
+    pub fn start(host: &Host, store: Arc<Mutex<Store>>, hand: Box<dyn Hand>, changed: impl Fn(Face) + Send + 'static) -> io::Result<Player> {
         let (to, from) = channel();
         let face = Arc::<Mutex<Face>>::default();
         let inbox = to.clone();
-        std::thread::spawn(move || {
-            let mut id = 0;
-            while let Ok(stream) = listener.accept() {
-                id += 1;
-                let browser = stream.client_process().ok().and_then(native::browser_of).unwrap_or(0);
-                if let Ok(ends) = stream.ends() {
-                    hear(id, ends, browser, inbox.clone());
-                }
-            }
-        });
+        let stop = listen(host, move |h| inbox.send(Say::Heard(h)).is_ok())?;
         let stage = Stage { from, face: face.clone(), changed: Box::new(changed), store, hand, look: None, all: vec![], mini: None, ending: None };
         std::thread::spawn(move || stage.run());
         Ok(Player { to, face, stop })
@@ -118,35 +106,10 @@ impl Player {
     }
 }
 
-/// What one extension says, on a thread that ends with it.
-fn hear(id: u64, ends: Ends, browser: u32, to: Sender<Say>) {
-    let Ends { mut read, write, close } = ends;
-    let ends = Ends { read: Box::new(io::empty()), write, close };
-    std::thread::spawn(move || {
-        if to.send(Say::Come(id, ends, browser)).is_err() {
-            return;
-        }
-        while let Ok(v) = native::read(&mut read) {
-            if to.send(Say::Said(id, v)).is_err() {
-                return;
-            }
-        }
-        let _ = to.send(Say::Gone(id));
-    });
-}
-
 struct Joined {
     id: u64,
-    write: Box<dyn Write + Send>,
-    close: Arc<dyn Fn() + Send + Sync>,
-    browser: u32,
+    voice: Voice,
     can: bool,
-}
-impl Joined {
-    fn say(&mut self, v: Value) {
-        // If it is gone, the thread that reads says so.
-        let _ = native::write(&mut self.write, &v);
-    }
 }
 
 /// The person holds it, or it goes somewhere by itself.
@@ -200,7 +163,7 @@ impl Stage {
             self.tell();
             if self.mini.is_none() {
                 if let Some(done) = self.ending.take() {
-                    self.all.iter().for_each(|j| (j.close)());
+                    self.all.iter().for_each(|j| j.voice.close());
                     let _ = done.send(());
                     return;
                 }
@@ -250,18 +213,18 @@ impl Stage {
 
     fn handle(&mut self, s: Say) {
         match s {
-            Say::Come(id, ends, browser) => {
-                let mut j = Joined { id, write: ends.write, close: ends.close, browser, can: false };
-                j.say(json!({ "do": "hello" }));
+            Say::Heard(Heard::Come(id, voice)) => {
+                let mut j = Joined { id, voice, can: false };
+                j.voice.say(json!({ "do": "hello" }));
                 self.all.push(j);
             }
-            Say::Gone(id) => {
+            Say::Heard(Heard::Gone(id)) => {
                 self.all.retain(|j| j.id != id);
                 if let Some(m) = self.mini.as_mut().filter(|m| m.of == id) {
                     leave(m, LOST, None);
                 }
             }
-            Say::Said(id, v) => self.said(id, &v),
+            Say::Heard(Heard::Said(id, v)) => self.said(id, &v),
             Say::Look(l) => self.look = l,
             Say::Toggle(answer) => match &mut self.mini {
                 Some(m) if m.leaves.is_some() => answer(Ok(())),
@@ -315,17 +278,18 @@ impl Stage {
         };
         let kept = lock(&self.store).now.screens.get(&screen.name).copied().unwrap_or_default();
         let ratio = 16.0 / 9.0;
-        let (page, edges, before) = (put(&kept, ratio, &screen), Edges::guess(screen.scale), windows_of(j.browser));
+        let (page, edges, before) = (put(&kept, ratio, &screen), Edges::guess(screen.scale), windows_of(j.voice.browser));
         let w = edges.around(&page);
         let f = |v: i32| (v as f32 / screen.scale).round() as i32;
-        j.say(json!({ "do": "take", "x": f(w.x), "y": f(w.y), "w": f(w.w), "h": f(w.h), "look": look }));
+        j.voice.say(json!({ "do": "take", "x": f(w.x), "y": f(w.y), "w": f(w.w), "h": f(w.h), "look": look }));
         let now = Instant::now();
-        self.mini = Some(Mini { of: j.id, browser: j.browser, before, window: None, since: now, asked: Some(answer), screen, ratio, page, edges, motion: None, cared: now, refused: 0, leaves: None });
+        self.mini =
+            Some(Mini { of: j.id, browser: j.voice.browser, before, window: None, since: now, asked: Some(answer), screen, ratio, page, edges, motion: None, cared: now, refused: 0, leaves: None });
     }
     fn back(&mut self, answer: Option<Answer>) {
         let Some(m) = &mut self.mini else { return };
         if let Some(j) = self.all.iter_mut().find(|j| j.id == m.of) {
-            j.say(json!({ "do": "back" }));
+            j.voice.say(json!({ "do": "back" }));
         }
         leave(m, GOES, answer);
     }

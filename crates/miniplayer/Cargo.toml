@@ -16,11 +16,13 @@ path = "src/main.rs"
 [dependencies]
 mantel-protocol.workspace = true
 mantel-kit.workspace = true
+mantel-browser.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 windows.workspace = true
 
 [dev-dependencies]
 mantel-check = { path = "../check" }
-# A desktop of its own for the browser of the tests, a job that ends with them, and the pipes to that browser.
-windows = { workspace = true, features = ["Win32_System_StationsAndDesktops", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_Storage_Xps"] }
+mantel-browser = { workspace = true, features = ["lab"] }
+# To take pictures of windows.
+windows = { workspace = true, features = ["Win32_Storage_Xps"] }

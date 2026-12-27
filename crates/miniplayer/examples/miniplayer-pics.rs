@@ -3,12 +3,12 @@
 //! cargo run -p mantel-miniplayer --example miniplayer-pics [folder]
 //!
 //! Beside them it leaves `items-miniplayer.json`, which the bar can paint: mantel --render home out.png items=items-miniplayer.json
+use mantel_browser::setup::{size, Do, Form};
 use mantel_kit::compose::Gfx;
 use mantel_kit::shapes::color::rgb;
 use mantel_kit::window::{title_area, Options};
 use mantel_kit::{offscreen, system, State, Tokens};
 use mantel_miniplayer::player::Face;
-use mantel_miniplayer::setup::{size, Do, Form};
 use mantel_protocol::json;
 use std::path::PathBuf;
 

@@ -615,7 +615,7 @@ impl App {
     fn wheel(&mut self, h: isize, delta: i32, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         let (x, y) = self.screens[n].desktop_point(sx, sy);
-        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let Some((slot, place)) = self.screens[n].hit(&self.st, x, y) else { return };
         let bar = matches!(self.screens[n].surface(slot).map(|s| &s.what), Some(What::Island(Island::Pill | Island::Status)));
         if bar {
             // Fine wheels send many small steps.
@@ -627,6 +627,10 @@ impl App {
             }
             return;
         }
+        // Nothing else changes: the pictures of its windows stay as they are.
+        if let (true, Slot::Bar(Island::Apps), Some(Act::App(id))) = (self.st.cfg.bar.wheel_volume, slot, place.and_then(|p| self.screens[n].spot(slot, p)).map(|s| s.0.act.clone())) {
+            return self.app_volume(id, delta);
+        }
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let what = s.what.clone();
             s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
@@ -634,6 +638,19 @@ impl App {
         self.hover = None;
         self.point(n, Some((x, y)));
         self.point_clip();
+    }
+    /// One program louder or quieter. One without sound does nothing. Its icon shows the level once the sound has it: `Msg::Sound`.
+    fn app_volume(&mut self, id: String, delta: i32) {
+        if self.turned_app.0 != id {
+            self.turned_app = (id, 0);
+        }
+        // Five hundredths for a notch.
+        self.turned_app.1 += delta;
+        let steps = self.turned_app.1 / 24;
+        if steps != 0 {
+            self.turned_app.1 -= steps * 24;
+            let _ = self.to.audio.send(audio::Cmd::App(self.st.program(&self.turned_app.0), steps));
+        }
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {

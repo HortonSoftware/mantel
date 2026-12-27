@@ -198,6 +198,8 @@ pub struct Bar {
     pub icon_size: f32,
     pub magnify: bool,
     pub middle_click_closes: bool,
+    /// The wheel over an app makes that app louder or quieter.
+    pub wheel_volume: bool,
     pub labels: bool,
     pub disk: DiskShows,
     /// App ids. `None` until the first change: then the taskbar's own pins are used.
@@ -349,6 +351,7 @@ impl Default for Bar {
             icon_size: 26.0,
             magnify: true,
             middle_click_closes: false,
+            wheel_volume: true,
             labels: true,
             disk: DiskShows::Free,
             pins: None,

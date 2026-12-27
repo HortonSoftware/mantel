@@ -1,3 +1,5 @@
+// The mini player. The downloads have a file and a connection of their own.
+importScripts('downloads.js');
 // Finds the tab whose video plays, moves it into a small window of its own when Mantel says so, and puts it back where it was.
 // Mantel dresses that window from outside. Whatever ends, the tab goes home: see `lost` and `recover`.
 // To Mantel goes: whether there is a video, its shape, and what the person does with the small window. No address, no title.
@@ -210,8 +212,6 @@ chrome.windows.onCreated.addListener(w => { if (w.type === 'popup') setTimeout((
 chrome.alarms.onAlarm.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
-// For videos outside YouTube the person allows it here, once.
-chrome.action.onClicked.addListener(() => chrome.permissions.request({ origins: ['<all_urls>'] }));
 recover();
 connect();
 look();

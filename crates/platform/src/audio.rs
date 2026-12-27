@@ -34,6 +34,27 @@ pub struct Sound {
     pub device: String,
     pub devices: Vec<Device>,
     pub sessions: Vec<Session>,
+    /// The last program that was made louder or quieter with `Cmd::App`.
+    pub turned: Option<Turned>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turned {
+    pub app: String,
+    /// 0 is also muted.
+    pub level: f32,
+    /// How often that happened, so that the end of the scale is news too.
+    pub count: u32,
+}
+/// An app as the bar knows it. Browsers and the like make their sound in another process than the one with the window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Program {
+    pub app: String,
+    /// Full paths in small letters.
+    pub exes: Vec<String>,
+    /// The processes of its windows.
+    pub pids: Vec<u32>,
+    /// Programs with windows of their own, in small letters. What they play is theirs, whoever has started them.
+    pub others: Vec<String>,
 }
 #[derive(Clone, Debug)]
 pub enum Cmd {
@@ -44,6 +65,8 @@ pub enum Cmd {
     ToggleMute,
     Device(String),
     Session(String, f32),
+    /// Change all sounds of one program by hundredths, on every output.
+    App(Program, i32),
     SessionMute(String, bool),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
@@ -179,6 +202,74 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     out
 }
 
+/// The sounds of a program, on whatever output they are.
+fn of(e: &IMMDeviceEnumerator, p: &Program) -> Vec<ISimpleAudioVolume> {
+    let Ok(all) = (unsafe { e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else { return vec![] };
+    let mut parents = None;
+    let mut out = vec![];
+    for d in (0..unsafe { all.GetCount() }.unwrap_or(0)).filter_map(|i| unsafe { all.Item(i) }.ok()) {
+        for (c, v, exe) in controls(&d).unwrap_or_default() {
+            let pid = unsafe { c.GetProcessId() }.unwrap_or(0);
+            // Nearly always the program itself has the sound, and nobody needs to know the processes.
+            if belongs(p, pid, &exe, |pid| parents.get_or_insert_with(crate::util::parents).get(&pid).copied(), process_path) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+/// Whether a sound is that of `p`: it comes from the same program, or from a helper that one of its processes has started.
+fn belongs(p: &Program, pid: u32, exe: &str, mut parent: impl FnMut(u32) -> Option<u32>, path: impl Fn(u32) -> Option<String>) -> bool {
+    let mut exe = exe.to_lowercase();
+    if p.exes.contains(&exe) {
+        return true;
+    }
+    if exe.is_empty() || p.others.contains(&exe) {
+        return false;
+    }
+    let windows = std::env::var("SystemRoot").unwrap_or_default().to_lowercase();
+    let homes: Vec<&str> = p.exes.iter().filter_map(|e| e.rsplit_once('\\')).map(|h| h.0).filter(|h| !h.starts_with(&windows)).collect();
+    // From the same folder, or the browser inside of many apps.
+    let helper = |e: &str| e.ends_with("\\msedgewebview2.exe") || homes.iter().any(|h| e.strip_prefix(h).is_some_and(|r| r.starts_with('\\')));
+    let mut at = pid;
+    for _ in 0..8 {
+        if !helper(&exe) {
+            return false;
+        }
+        let Some(up) = parent(at) else { return false };
+        if p.pids.contains(&up) {
+            return true;
+        }
+        (at, exe) = (up, path(up).unwrap_or_default().to_lowercase());
+    }
+    false
+}
+/// The level after a step of hundredths. From silence it goes up from where it was.
+fn step(level: f32, muted: bool, by: i32) -> f32 {
+    if muted && by < 0 {
+        return 0.0;
+    }
+    (((level * 100.0).round() + by as f32) / 100.0).clamp(0.0, 1.0)
+}
+/// All sounds of the program get the same level. None: it has none.
+fn turn(e: &IMMDeviceEnumerator, p: &Program, by: i32) -> Option<f32> {
+    let all = of(e, p);
+    unsafe {
+        // Those that can be heard say how loud it is.
+        let muted = |v: &ISimpleAudioVolume| v.GetMute().is_ok_and(|m| m.as_bool());
+        let silent = all.iter().all(muted);
+        let level = all.iter().filter(|v| silent || !muted(v)).filter_map(|v| v.GetMasterVolume().ok()).reduce(f32::max)?;
+        let to = step(level, silent, by);
+        if !(silent && by < 0) {
+            for v in &all {
+                let _ = v.SetMasterVolume(to, std::ptr::null());
+                let _ = v.SetMute(to <= 0.001, std::ptr::null());
+            }
+        }
+        Some(to)
+    }
+}
+
 /// Tracks which programs use a microphone.
 pub struct Ears {
     e: IMMDeviceEnumerator,
@@ -236,6 +327,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let mut open: Option<(IMMDevice, IAudioEndpointVolume, String)> = None;
         let mut last = Sound::default();
         let mut watch = false;
+        let mut turned: Option<Turned> = None;
         let mut next = Cmd::Refresh;
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
@@ -293,9 +385,14 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
                 Cmd::Watch(w) => watch = *w,
+                Cmd::App(p, by) => {
+                    if let Some(level) = turn(&e, p, *by) {
+                        turned = Some(Turned { app: p.app.clone(), level, count: turned.map_or(0, |t| t.count).wrapping_add(1) });
+                    }
+                }
                 _ => {}
             }
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), ..Default::default() };
+            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), turned: turned.clone(), ..Default::default() };
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
@@ -322,6 +419,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
                     (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
+                    (Cmd::App(p, a), Cmd::App(q, b)) if p == q => next = Cmd::App(p.clone(), a + b),
                     _ => {
                         kept = Some(c);
                         break;
@@ -572,6 +670,74 @@ mod tests {
         let mut d = Dance::default();
         let v = (0..90).filter_map(|_| d.step([-55.0; BANDS])).last().unwrap();
         assert!(v[0] < 0.3, "{v:?}");
+    }
+    #[test]
+    fn helpers_belong_to_the_app_and_programs_with_windows_to_themselves() {
+        let game = r"c:\apps\shop\games\boat.exe";
+        let shop = Program { app: "shop".into(), exes: vec![r"c:\apps\shop\shop.exe".into()], pids: vec![10], others: vec![game.into()] };
+        let folder = Program { exes: vec![format!("{}\\explorer.exe", std::env::var("SystemRoot").unwrap().to_lowercase())], pids: vec![1], ..Default::default() };
+        // 10 has started 11, that 12, and 1 all of the others.
+        let path = |pid| {
+            Some(match pid {
+                10 => r"C:\Apps\Shop\Shop.exe".to_string(),
+                11 | 12 => r"C:\Apps\Shop\bin\helper.exe".into(),
+                13 => r"C:\Edge\msedgewebview2.exe".into(),
+                14 => r"C:\Apps\Shop\Games\boat.exe".into(),
+                15 => r"C:\Apps\Shopping\list.exe".into(),
+                16 => format!("{}\\System32\\tool.exe", std::env::var("SystemRoot").unwrap()),
+                _ => return None,
+            })
+        };
+        let parent = |pid| [(11, 10), (12, 11), (13, 10), (14, 10), (15, 10), (16, 1), (10, 1)].iter().find(|p| p.0 == pid).map(|p| p.1);
+        let its = |p: &Program| (10..17).filter(|pid| belongs(p, *pid, &path(*pid).unwrap(), parent, path)).collect::<Vec<_>>();
+        assert_eq!(its(&shop), [10, 11, 12, 13]);
+        assert_eq!(its(&folder), [0u32; 0], "whatever was started from the desktop is not the desktop's");
+    }
+    #[test]
+    fn a_step_goes_to_silence_and_back() {
+        assert_eq!((step(0.07, false, -5), step(0.02, false, -5), step(0.0, true, -5), step(0.0, true, 5)), (0.02, 0.0, 0.0, 0.05));
+        assert_eq!((step(0.4, true, 5), step(0.4, true, -5), step(0.98, false, 5)), (0.45, 0.0, 1.0));
+    }
+    /// Sounds of this very program that nobody hears: they are made and never started.
+    #[test]
+    fn all_sounds_of_a_program_move_together_and_no_other() {
+        let (to, from) = channel();
+        crate::util::thread("sounds", move || unsafe {
+            let e = enumerator().unwrap();
+            let Ok(d) = e.GetDefaultAudioEndpoint(eRender, eMultimedia) else { return drop(to.send(None)) };
+            let clients: Vec<IAudioClient> = (1u128..3)
+                .map(|i| {
+                    let c: IAudioClient = d.Activate(CLSCTX_ALL, None).unwrap();
+                    let f = c.GetMixFormat().unwrap();
+                    c.Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1_000_000, 0, f, Some(&GUID::from_u128(0x6f1d_0000_4d61_6e74_656c_0000_0000_0000 + i))).unwrap();
+                    CoTaskMemFree(Some(f as _));
+                    c
+                })
+                .collect();
+            let exe = std::env::current_exe().unwrap().to_string_lossy().to_lowercase();
+            let me = Program { app: "me".into(), exes: vec![exe], ..Default::default() };
+            let nobody = Program { app: "nobody".into(), exes: vec!["c:\\nobody.exe".into()], ..Default::default() };
+            let levels = || of(&e, &me).iter().map(|v| ((v.GetMasterVolume().unwrap() * 100.0).round() as i32, v.GetMute().unwrap().as_bool())).collect::<Vec<_>>();
+            let others = || {
+                let mut all: Vec<_> = sessions(&d).into_iter().filter(|s| !me.exes.contains(&s.exe.to_lowercase())).map(|s| (s.exe, s.volume)).collect();
+                all.sort_by(|a, b| a.0.cmp(&b.0));
+                all
+            };
+            let before = others();
+            turn(&e, &me, 100);
+            let mut seen = vec![levels()];
+            for by in [-30, -80, -5, 5] {
+                turn(&e, &me, by);
+                seen.push(levels());
+            }
+            let left = (turn(&e, &nobody, 5), others() == before);
+            turn(&e, &me, 100);
+            drop(clients);
+            let _ = to.send(Some((seen, left)));
+        });
+        let Some((seen, left)) = from.recv_timeout(Duration::from_secs(20)).unwrap() else { return eprintln!("no output here, so nothing was tried") };
+        assert_eq!(seen, [[(100, false); 2], [(70, false); 2], [(0, true); 2], [(0, true); 2], [(5, false); 2]]);
+        assert_eq!(left, (None, true));
     }
     #[test]
     fn the_player_decides_which_output() {

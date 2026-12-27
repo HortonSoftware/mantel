@@ -125,7 +125,8 @@ impl Door {
             w.look(look);
         }
     }
-    pub fn open(&self, folder: PathBuf) {
+    /// `title`: of the module that asks.
+    pub fn open(&self, title: &'static str, folder: PathBuf) {
         let mut s = lock(&self.0);
         if let Some(there) = s.window {
             if let Some(w) = there {
@@ -137,7 +138,7 @@ impl Door {
         (s.window, s.done) = (Some(None), false);
         let door = self.clone();
         std::thread::spawn(move || {
-            let _ = door.show(folder);
+            let _ = door.show(title, folder);
             lock(&door.0).window = None;
         });
     }
@@ -148,14 +149,14 @@ impl Door {
             w.close();
         }
     }
-    fn show(&self, folder: PathBuf) -> windows::core::Result<()> {
+    fn show(&self, title: &str, folder: PathBuf) -> windows::core::Result<()> {
         prepare_process();
         // Before everything that draws, so that it goes after all of it.
         let _drawing = system::prepare_thread()?;
         let gfx = Gfx::new()?;
         let size = size(system::System::new()?.looks().text_scale);
         let look = lock(&self.0).look;
-        let window = Window::new(&gfx, Options { title: "Mini player".into(), size, least: size, resizable: false, look, ..Options::default() }, Page(Form::new(folder)))?;
+        let window = Window::new(&gfx, Options { title: title.into(), size, least: size, resizable: false, look, ..Options::default() }, Page(Form::new(folder)))?;
         {
             let mut s = lock(&self.0);
             if s.done {

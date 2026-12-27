@@ -1,9 +1,9 @@
-//! How the extension reaches us. A browser only talks to a program that is written down for it in the registry, for this one extension,
-//! and starts it itself, outside of Core's job. So this program is started a second time, connects to the pipe of the module and passes on
+//! How the extension reaches a module. A browser only talks to a program that is written down for it in the registry, for this one extension,
+//! and starts it itself, outside of Core's job. So the program of the module is started a second time, connects to its pipe and passes on
 //! what is said. Both ways it is four bytes of length and then JSON, as browsers want it.
 //!
-//! `MANTEL_MINI_HOST` names another host, for tests: it has to start with `test.`, has a pipe of its own, and is written down only for
-//! Chromium, which the Chrome of a person does not read.
+//! `MANTEL_BROWSER_HOST` replaces the `mantel` in the names of the hosts, for tests: it has to start with `test.`, so the pipes are others too,
+//! and is written down only for Chromium, which the Chrome of a person does not read.
 use mantel_protocol::pipe::{connect, PipeName};
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
@@ -16,28 +16,34 @@ use windows::Win32::System::Registry::*;
 
 /// Follows from the "key" in the manifest of the extension, wherever its folder lies.
 pub const EXTENSION: &str = "gmnoibiigojhjablieiojlmmjkmlkbjh";
-const HOST: &str = "mantel.miniplayer";
-pub const VARIABLE: &str = "MANTEL_MINI_HOST";
+pub const VARIABLE: &str = "MANTEL_BROWSER_HOST";
 /// Far more than anything we say.
-const MOST: usize = 64 * 1024;
+const MOST: usize = 256 * 1024;
 
-fn test_host() -> Option<String> {
+pub fn test_host() -> Option<String> {
     std::env::var(VARIABLE).ok().filter(|h| h.starts_with("test."))
-}
-pub fn host() -> String {
-    test_host().unwrap_or_else(|| HOST.into())
 }
 pub fn origin() -> String {
     format!("chrome-extension://{EXTENSION}/")
 }
-pub fn pipe() -> io::Result<PipeName> {
-    PipeName::of_user(&host())
+
+/// A module, as browsers know it. The extension has the same names.
+#[derive(Clone, Copy)]
+pub struct Host(pub &'static str);
+impl Host {
+    /// Small letters, digits and dots only.
+    pub fn name(&self) -> String {
+        format!("{}.{}", test_host().as_deref().unwrap_or("mantel"), self.0)
+    }
+    pub fn pipe(&self) -> io::Result<PipeName> {
+        PipeName::of_user(&self.name())
+    }
 }
 
 /// The keys of the browsers that are here. Edge is served too: the same extension can be loaded there.
-fn keys() -> Vec<String> {
+fn keys(host: &Host) -> Vec<String> {
     let browsers: &[(&str, bool)] = if test_host().is_some() { &[(r"Software\Chromium", false)] } else { &[(r"Software\Google\Chrome", false), (r"Software\Microsoft\Edge", true)] };
-    browsers.iter().filter(|(b, only)| !only || exists(b)).map(|(b, _)| format!(r"{b}\NativeMessagingHosts\{}", host())).collect()
+    browsers.iter().filter(|(b, only)| !only || exists(b)).map(|(b, _)| format!(r"{b}\NativeMessagingHosts\{}", host.name())).collect()
 }
 fn exists(key: &str) -> bool {
     let mut k = HKEY::default();
@@ -46,21 +52,21 @@ fn exists(key: &str) -> bool {
 }
 
 /// From now on browsers start `program` for our extension.
-pub fn register(program: &Path, data: &Path) -> io::Result<()> {
+pub fn register(host: &Host, program: &Path, data: &Path) -> io::Result<()> {
     let file = data.join("browser.json");
-    let say = json!({ "name": host(), "description": "Mantel mini player", "path": program, "type": "stdio", "allowed_origins": [origin()] });
+    let say = json!({ "name": host.name(), "description": "Mantel", "path": program, "type": "stdio", "allowed_origins": [origin()] });
     std::fs::write(&file, serde_json::to_vec_pretty(&say)?)?;
     let value: Vec<u16> = file.to_string_lossy().encode_utf16().chain([0]).collect();
-    for key in keys() {
+    for key in keys(host) {
         // SAFETY: names and value live through the call.
         unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), None, REG_SZ.0, Some(value.as_ptr().cast()), value.len() as u32 * 2) }.ok().map_err(io::Error::other)?;
     }
     Ok(())
 }
 /// Only what leads to this folder: another copy of Mantel may have written itself down after us.
-pub fn unregister(data: &Path) {
+pub fn unregister(host: &Host, data: &Path) {
     let ours = data.join("browser.json");
-    for key in keys() {
+    for key in keys(host) {
         let key = HSTRING::from(key);
         let (mut b, mut n) = ([0u16; 1024], 2048u32);
         // SAFETY: the buffer is as large as said.
@@ -93,8 +99,8 @@ pub fn write(to: &mut impl Write, v: &Value) -> io::Result<()> {
 }
 
 /// Started by the browser. Ends as soon as one of the two is gone; then the other notices.
-pub fn relay() -> io::Result<()> {
-    let mut ends = connect(&pipe()?, Duration::from_secs(2))?.ends()?;
+pub fn relay(host: &Host) -> io::Result<()> {
+    let mut ends = connect(&host.pipe()?, Duration::from_secs(2))?.ends()?;
     std::thread::spawn(move || {
         let _ = io::copy(&mut io::stdin().lock(), &mut ends.write);
         std::process::exit(0);
@@ -163,7 +169,10 @@ mod tests {
         assert_eq!(id, EXTENSION);
         assert_eq!(m["permissions"], json!(["alarms", "nativeMessaging", "scripting", "storage", "tabGroups"]));
         assert!(m["host_permissions"].as_array().unwrap().iter().all(|h| h.as_str().unwrap().contains("youtube")), "all others only once the person agrees");
-        assert!(include_str!("../extension/back.js").contains(&format!("const HOST = '{HOST}';")));
+        assert_eq!(m["optional_permissions"], json!(["downloads"]), "a big one, so it is asked for on a press");
+        assert_eq!(Host("downloads").name(), "mantel.downloads");
+        assert!(include_str!("../extension/back.js").contains("const HOST = 'mantel.miniplayer';"));
+        assert!(include_str!("../extension/downloads.js").contains("const HOST = 'mantel.downloads';"));
     }
     fn base64(s: &str) -> Vec<u8> {
         let digit = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|d| *d == c).map(|p| p as u32);

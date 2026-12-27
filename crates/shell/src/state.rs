@@ -411,6 +411,8 @@ pub struct State {
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
+    /// The app that the wheel has just made louder or quieter, and until when its icon says so.
+    pub app_level: Option<(String, f32, Instant)>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
@@ -507,6 +509,7 @@ impl State {
             code: None,
             shot: None,
             volume_until: None,
+            app_level: None,
             tray: vec![],
             weather: None,
             towns: vec![],
@@ -593,6 +596,18 @@ impl State {
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
+    }
+    /// What of an app may have a sound.
+    pub fn program(&self, id: &str) -> os::audio::Program {
+        let windows = self.tasks.iter().find(|t| t.id == id).map_or(&[][..], |t| &t.windows);
+        let (own, others): (Vec<_>, Vec<_>) = self.wins.iter().partition(|w| windows.contains(&w.hwnd));
+        // One that hides its window may still play.
+        let target = self.app(id).map(|a| a.target.to_lowercase()).filter(|t| t.ends_with(".exe"));
+        let mut exes: Vec<String> = own.iter().map(|w| w.exe.to_lowercase()).chain(target).filter(|e| !e.is_empty()).collect();
+        exes.sort();
+        exes.dedup();
+        let others = others.into_iter().map(|w| w.exe.to_lowercase()).filter(|e| !exes.contains(e)).collect();
+        os::audio::Program { app: id.into(), exes, pids: own.iter().map(|w| w.pid).collect(), others }
     }
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
@@ -875,6 +890,16 @@ mod tests {
             assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+    }
+    #[test]
+    fn an_app_is_heard_with_all_its_windows_and_without_those_of_others() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let win = |hwnd, exe: &str, pid| os::wins::Win { hwnd, title: String::new(), aumid: String::new(), exe: exe.into(), pid, minimized: false, monitor: 1 };
+        st.wins = vec![win(1, r"C:\Web\Web.exe", 7), win(2, r"C:\Web\web.exe", 8), win(3, r"C:\Games\boat.exe", 9)];
+        st.tasks = vec![Task { id: "Web".into(), windows: vec![1, 2], pinned: false }];
+        let p = st.program("Web");
+        assert_eq!((p.exes, p.pids, p.others), (vec![r"c:\web\web.exe".to_string()], vec![7, 8], vec![r"c:\games\boat.exe".to_string()]));
+        assert_eq!(st.program("gone").exes, [""; 0]);
     }
     #[test]
     fn the_pill_shows_events_of_your_own() {

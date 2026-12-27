@@ -1,95 +1,30 @@
-//! A desktop that nobody sees, a browser on it, pages for it, and the two ways to run the module.
+//! Pages for the browser of `mantel_browser::lab`, and the two ways to run the module.
+pub use mantel_browser::lab::{hidden, wait};
+use mantel_browser::lab::{pics, Browser};
+use mantel_browser::native;
 use mantel_miniplayer::dress::{windows_of, Small};
 use mantel_miniplayer::place::Rect;
 use mantel_miniplayer::player::{Hand, Player};
 use mantel_miniplayer::store::Store;
-use mantel_miniplayer::{module, native};
+use mantel_miniplayer::{module, HOST};
 use mantel_protocol::message::ItemRef;
 use mantel_protocol::pipe::{Listener, PipeName};
 use mantel_protocol::*;
-use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
-use windows::core::*;
+use std::time::Duration;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
-use windows::Win32::System::JobObjects::*;
-use windows::Win32::System::Pipes::CreatePipe;
-use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-const PART: &str = "MANTEL_MINI_PART";
-
-/// True on the hidden desktop. Called from elsewhere, it runs the test there in a process of its own, and is false once that went well.
-pub fn hidden(test: &str) -> bool {
-    if std::env::var(PART).is_ok_and(|p| p == test) {
-        mantel_kit::window::prepare_process();
-        return true;
-    }
-    assert!(std::env::var("MANTEL_TEST_CHROME").is_ok_and(|c| Path::new(&c).is_file()), "MANTEL_TEST_CHROME has to name the chrome.exe of Chrome for Testing");
-    std::env::set_var(PART, test);
-    // SAFETY: every structure lives through its call, and the handles until the process ends.
-    unsafe {
-        let name = format!("mantel-mini-{}-{test}", std::process::id());
-        let _desktop = CreateDesktopW(&HSTRING::from(&name), None, None, Default::default(), GENERIC_ALL.0, None).unwrap();
-        let job = CreateJobObjectW(None, None).unwrap();
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size_of_val(&limits) as u32).unwrap();
-        let mut desk: Vec<u16> = format!("winsta0\\{name}\0").encode_utf16().collect();
-        let mut line: Vec<u16> = format!("\"{}\" --exact {test} --ignored --nocapture\0", std::env::current_exe().unwrap().display()).encode_utf16().collect();
-        let out = |h| {
-            let h = windows::Win32::System::Console::GetStdHandle(h).unwrap();
-            let _ = SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT);
-            h
-        };
-        use windows::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
-        let start = STARTUPINFOW {
-            cb: size_of::<STARTUPINFOW>() as u32,
-            lpDesktop: PWSTR(desk.as_mut_ptr()),
-            dwFlags: STARTF_USESTDHANDLES,
-            hStdOutput: out(STD_OUTPUT_HANDLE),
-            hStdError: out(STD_ERROR_HANDLE),
-            ..Default::default()
-        };
-        let mut p = PROCESS_INFORMATION::default();
-        CreateProcessW(None, Some(PWSTR(line.as_mut_ptr())), None, None, true, CREATE_SUSPENDED | CREATE_NO_WINDOW, None, None, &start, &mut p).unwrap();
-        AssignProcessToJobObject(job, p.hProcess).unwrap();
-        ResumeThread(p.hThread);
-        let ended = WaitForSingleObject(p.hProcess, 120_000);
-        let mut code = 1;
-        let _ = GetExitCodeProcess(p.hProcess, &mut code);
-        let _ = TerminateJobObject(job, 1);
-        // Whatever happened in there, nothing stays in the registry.
-        let host = format!(r"Software\Chromium\NativeMessagingHosts\{}", host_of(test));
-        let _ = windows::Win32::System::Registry::RegDeleteTreeW(windows::Win32::System::Registry::HKEY_CURRENT_USER, &HSTRING::from(host));
-        assert!(ended == WAIT_OBJECT_0 && code == 0, "{test} failed over there");
-    }
-    false
-}
-/// Browsers allow small letters, digits, dots and lines.
-fn host_of(test: &str) -> String {
-    format!("test.mantel.{test}")
-}
-
-pub fn wait(what: &str, f: impl Fn() -> bool) {
-    let until = Instant::now() + Duration::from_secs(15);
-    while !f() {
-        assert!(Instant::now() < until, "waited too long: {what}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
 pub fn toggle(p: &Player) -> std::result::Result<(), String> {
     let (to, from) = channel();
     p.toggle(Box::new(move |r| drop(to.send(r))));
@@ -119,102 +54,6 @@ impl Hand for Made {
     }
 }
 
-/// The DevTools protocol over two pipes.
-pub struct Browser {
-    child: Child,
-    write: std::fs::File,
-    read: BufReader<std::fs::File>,
-    next: u64,
-    sessions: HashMap<String, String>,
-}
-impl Browser {
-    fn start(folder: &Path, extension: &Path) -> Browser {
-        let profile = folder.join("profile");
-        std::fs::create_dir_all(profile.join("Default")).unwrap();
-        std::fs::write(profile.join("Default").join("Preferences"), r#"{"extensions":{"ui":{"developer_mode":true}}}"#).unwrap();
-        // SAFETY: the ends for the browser are handed down, ours are not.
-        let ((their_read, write), (read, their_write)) = unsafe {
-            let pipe = |ours_writes: bool| {
-                let (mut r, mut w) = (HANDLE::default(), HANDLE::default());
-                let all = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, bInheritHandle: true.into(), ..Default::default() };
-                CreatePipe(&mut r, &mut w, Some(&all), 0).unwrap();
-                SetHandleInformation(if ours_writes { w } else { r }, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)).unwrap();
-                (OwnedHandle::from_raw_handle(r.0), OwnedHandle::from_raw_handle(w.0))
-            };
-            (pipe(true), pipe(false))
-        };
-        let child = Command::new(std::env::var("MANTEL_TEST_CHROME").unwrap())
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .arg(format!("--load-extension={}", extension.display()))
-            .arg("--remote-debugging-pipe")
-            .arg(format!("--remote-debugging-io-pipes={},{}", their_read.as_raw_handle() as usize, their_write.as_raw_handle() as usize))
-            .args([
-                "--mute-audio",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-notifications",
-                "--disable-infobars",
-                "--autoplay-policy=no-user-gesture-required",
-                "--disable-features=HardwareMediaKeyHandling",
-                "about:blank",
-            ])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        Browser { child, write: write.into(), read: BufReader::new(read.into()), next: 0, sessions: HashMap::new() }
-    }
-    pub fn pid(&self) -> u32 {
-        self.child.id()
-    }
-    pub fn call(&mut self, method: &str, session: Option<&str>, params: Value) -> Value {
-        self.next += 1;
-        if std::env::var_os("MINI_TRACE").is_some() {
-            println!("{method} {}", params["expression"].as_str().unwrap_or_default());
-        }
-        let mut m = json!({ "id": self.next, "method": method, "params": params });
-        if let Some(s) = session {
-            m["sessionId"] = json!(s);
-        }
-        self.write.write_all(format!("{m}\0").as_bytes()).unwrap();
-        loop {
-            let mut b = vec![];
-            assert!(self.read.read_until(0, &mut b).unwrap() > 0, "the browser is gone");
-            b.pop();
-            let v: Value = serde_json::from_slice(&b).unwrap();
-            if v["id"] == self.next {
-                assert!(v["error"].is_null(), "{method}: {}", v["error"]);
-                return v["result"].clone();
-            }
-        }
-    }
-    fn target(&mut self, kind: &str, part: &str) -> String {
-        for _ in 0..200 {
-            let all = self.call("Target.getTargets", None, json!({}));
-            if let Some(t) = all["targetInfos"].as_array().unwrap().iter().find(|t| t["type"] == kind && t["url"].as_str().unwrap().contains(part)) {
-                return t["targetId"].as_str().unwrap().into();
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        panic!("no {kind} {part}")
-    }
-    fn session(&mut self, target: &str) -> String {
-        if let Some(s) = self.sessions.get(target) {
-            return s.clone();
-        }
-        let s: String = self.call("Target.attachToTarget", None, json!({ "targetId": target, "flatten": true }))["sessionId"].as_str().unwrap().into();
-        self.sessions.insert(target.into(), s.clone());
-        s
-    }
-    pub fn eval(&mut self, target: &str, js: &str) -> Value {
-        let s = self.session(target);
-        let r = self.call("Runtime.evaluate", Some(&s), json!({ "expression": js, "awaitPromise": true, "returnByValue": true }));
-        assert!(r["exceptionDetails"].is_null(), "{js}: {}", r["exceptionDetails"]);
-        r["result"]["value"].clone()
-    }
-}
-
 pub struct Lab {
     folder: PathBuf,
     pub browser: Browser,
@@ -228,28 +67,14 @@ pub struct Lab {
 impl Lab {
     /// `page` is one of ours, or an address.
     pub fn new(name: &str, page: &str) -> Lab {
-        std::env::set_var(native::VARIABLE, host_of(&std::env::var(PART).unwrap()));
         let folder = std::env::temp_dir().join(format!("mantel-mini-{name}-{}", std::process::id()));
-        let extension = folder.join("extension");
-        std::fs::create_dir_all(&extension).unwrap();
-        // The real one, but for the name of the host, the pages it may see, and what a silent browser cannot say.
-        let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("extension");
-        let put = |file: &str, changes: &[(&str, &str)]| {
-            let mut s = std::fs::read_to_string(ours.join(file)).unwrap();
-            for (a, b) in changes {
-                assert_eq!(s.matches(a).count(), 1, "{a}");
-                s = s.replace(a, b);
-            }
-            std::fs::write(extension.join(file), s).unwrap();
-        };
-        put("manifest.json", &[("\"https://*.youtube.com/*\"", "\"https://*.youtube.com/*\", \"http://127.0.0.1/*\", \"http://localhost/*\"")]);
-        put("back.js", &[("'mantel.miniplayer'", &format!("'{}'", native::host())), ("const heard = tab => tab.audible;", "const heard = tab => tab.status === 'complete' || tab.audible;")]);
-        put("page.js", &[]);
-        native::register(Path::new(env!("CARGO_BIN_EXE_mantel-miniplayer")), &folder).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        native::register(&HOST, Path::new(env!("CARGO_BIN_EXE_mantel-miniplayer")), &folder).unwrap();
 
         let hits = Arc::new(AtomicUsize::new(0));
         let site = serve(&folder, hits.clone());
-        let mut browser = Browser::start(&folder, &extension);
+        // A silent browser says of no tab that it is heard.
+        let mut browser = Browser::start(&folder, &[("back.js", "const heard = tab => tab.audible;", "const heard = tab => tab.status === 'complete' || tab.audible;")]);
         let worker = browser.target("service_worker", "/back.js");
         // A worker that is spoken to while the browser is still starting sometimes never answers.
         browser.target("page", "about:blank");
@@ -272,7 +97,7 @@ impl Lab {
     pub fn player(&mut self) -> (Player, Made) {
         let hand = Made::default();
         let store = Arc::new(Mutex::new(Store::open(&self.folder)));
-        let player = Player::start(&native::pipe().unwrap(), store, Box::new(hand.clone()), |_| {}).unwrap();
+        let player = Player::start(&HOST, store, Box::new(hand.clone()), |_| {}).unwrap();
         self.dial();
         (player, hand)
     }
@@ -352,10 +177,7 @@ impl Lab {
     }
     /// The page as the browser paints it, before the corners are cut.
     pub fn shot(&mut self, name: &str) {
-        let p = self.page.clone();
-        let s = self.browser.session(&p);
-        let r = self.browser.call("Page.captureScreenshot", Some(&s), json!({ "format": "png" }));
-        std::fs::write(pics().join(format!("{name}.png")), base64(r["data"].as_str().unwrap())).unwrap();
+        self.browser.shot(&self.page.clone(), name);
     }
     /// The window as Windows has it, with the cut, on a made-up wall.
     pub fn capture(&self, w: Small, name: &str) {
@@ -406,9 +228,8 @@ impl Lab {
 }
 impl Drop for Lab {
     fn drop(&mut self) {
-        native::unregister(&self.folder);
-        let _ = self.browser.child.kill();
-        let _ = self.browser.child.wait();
+        native::unregister(&HOST, &self.folder);
+        self.browser.end();
         for _ in 0..40 {
             if std::fs::remove_dir_all(&self.folder).is_ok() {
                 break;
@@ -416,17 +237,6 @@ impl Drop for Lab {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-}
-
-fn pics() -> PathBuf {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/pics");
-    std::fs::create_dir_all(&p).unwrap();
-    p
-}
-fn base64(s: &str) -> Vec<u8> {
-    let digit = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|d| *d == c).map(|p| p as u32);
-    let d: Vec<u32> = s.bytes().filter_map(digit).collect();
-    d.chunks(4).flat_map(|c| (0..c.len() - 1).map(|i| ((c[i] << (2 + 2 * i)) | (c[i + 1] >> (4 - 2 * i))) as u8)).collect()
 }
 
 /// Two pages and a video, from this computer only. The video lies deep in the page, where filling the window is not easy.

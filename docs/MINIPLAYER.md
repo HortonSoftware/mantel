@@ -8,7 +8,9 @@ While a video plays that can be taken, the bar has a button for it beside what i
 
 *Set up the mini player* in the menu of the bar writes the module down for Chrome (and Edge, if it is there) under `HKCU\Software\…\NativeMessagingHosts\mantel.miniplayer`, and opens a window with the one step that no program may do: loading the folder `extension` under `chrome://extensions`. The window closes by itself once the extension has been here.
 
-The entry is there only while the module runs. Switching it off takes it away; the extension stays in Chrome until the person removes it, and does nothing without the module.
+It is the same extension that [Downloads](DOWNLOADS.md) uses. Whoever has loaded it for one of the two has it for both.
+
+The entry is there only while the module runs. Switching it off takes it away; the extension stays in Chrome until the person removes it, and does nothing without a module.
 
 ## How it works
 
@@ -17,7 +19,7 @@ Core ── module ══ pipe ══ the same program, started by Chrome ──
            └── place, size and shape of the small window, from outside
 ```
 
-- **The extension** (`crates/miniplayer/extension`) moves the tab into a popup window and back: `back.js`. `page.js` lifts the player into the top layer of its page, where it fills the window without being moved in the page, and draws the controls.
+- **The extension** (`crates/browser/extension`) moves the tab into a popup window and back: `back.js`. `page.js` lifts the player into the top layer of its page, where it fills the window without being moved in the page, and draws the controls.
 - **The module** dresses that window: on top, no place in the taskbar or Alt+Tab, and a region that leaves only the page, with round corners. It also moves and resizes it while the person pulls, because with the frame Chrome's own edges are cut away. While no video is out it sleeps.
 - The pipe is `\\.\pipe\mantel.miniplayer-<SID>` and lets in this user only.
 
@@ -34,7 +36,7 @@ The place is written down before the tab leaves: window, neighbours, pin, group.
 
 ## What it sees
 
-- Only tabs that make a sound, and of these only YouTube. A click on the button of the extension in Chrome asks to allow all sites.
+- Only tabs that make a sound, and of these only YouTube. The button of the extension in Chrome has a switch for all sites.
 - To the module goes: whether a video plays, its shape, and where the person pulls. No address and no title. Nothing is logged.
 - For the way home after a restart of Chrome the extension keeps a hash of the address, only while the tab is out.
 

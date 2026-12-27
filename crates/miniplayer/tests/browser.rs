@@ -8,8 +8,8 @@
 mod lab;
 
 use lab::*;
+use mantel_browser::native;
 use mantel_miniplayer::dress::{screen_at, windows_of};
-use mantel_miniplayer::native;
 use serde_json::{json, Value};
 use std::process::{Command, Stdio};
 use std::time::Duration;

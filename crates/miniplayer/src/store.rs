@@ -1,4 +1,4 @@
-//! What is kept: whether the person wants the mini player, and where it was on each screen.
+//! What is kept: whether the extension has been here, and where it was on each screen.
 use crate::place::Kept;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    /// The person has begun to set it up. Only from then on the browser is told about us.
-    pub on: bool,
-    /// The extension has been here since.
+    /// The extension has been here since it was switched on.
     pub known: bool,
     pub screens: BTreeMap<String, Kept>,
 }

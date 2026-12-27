@@ -33,6 +33,7 @@ reserve_space = true
 icon_size = 26.0
 magnify = true
 middle_click_closes = false
+wheel_volume = true
 labels = true
 disk = "free"
 

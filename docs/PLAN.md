@@ -23,6 +23,7 @@ One program to look at, separate modules underneath. For one person first. Toru 
    - Notifications: cards and history for modules, and the [phone](PHONE.md) as far as its test over night.
 4. [Sending files](SEND.md) and the [auto clicker](CLICKER.md) are built, not yet tried by hand.
    The [mini player](MINIPLAYER.md) is a prototype: the tab with the playing video in a small window above everything. The person judges it next.
+   [Downloads](DOWNLOADS.md) are built: those of the browser through the same extension, and those of Steam from its files. Not yet tried with the real Chrome or Steam.
 5. Bring over the pictures, clips and shortcuts of Toru with `scripts/import-toru.ps1`. Before Toru can go, recording needs what it does in the background: the last two hours on the disk, with markers.
 
 ## Small tests before the big pieces

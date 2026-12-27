@@ -308,6 +308,7 @@ Drag islands along the bar to arrange them. = Húzd a szigeteket a sáv mentén 
 Magnify icons = Ikonok nagyítása
 Middle-click to close an app = Alkalmazás bezárása középső kattintással
 Closes all its windows instead of opening a new one = Minden ablakát bezárja új megnyitása helyett
+Scroll over an app to change its volume = Alkalmazás hangerejének módosítása görgetéssel az ikonja felett
 App icon size = Alkalmazásikonok mérete
 Show names while pointing = Nevek megjelenítése rámutatáskor
 Hidden from the bar = Elrejtve a sávról

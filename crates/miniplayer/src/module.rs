@@ -1,8 +1,9 @@
 //! The conversation with Core: one line for the bar, and two commands.
 use crate::player::{Face, Mouse, Player};
-use crate::setup::Door;
 use crate::store::Store;
-use crate::{lock, native};
+use crate::{lock, HOST};
+use mantel_browser::native;
+use mantel_browser::setup::Door;
 use mantel_protocol::item::*;
 use mantel_protocol::message::{code, ItemRef, Stop, StopReason};
 use mantel_protocol::*;
@@ -50,18 +51,18 @@ impl Side {
             Ok(p) => p,
             Err(e) => return Outcome::failed("failed", e.to_string()),
         };
-        if native::register(&program, &self.data).is_err() {
+        if native::register(&HOST, &program, &self.data).is_err() {
             return Outcome::failed("failed", "The browser could not be told about the mini player.");
         }
-        lock(&self.store).change(|s| (s.on, s.known) = (true, false));
-        self.setup.open(program.with_file_name("extension"));
+        lock(&self.store).change(|s| s.known = false);
+        self.setup.open("Mini player", program.with_file_name("extension"));
         Outcome::ok(Value::Null)
     }
     /// The tab goes home first. Browsers are told about us only while we are there.
     fn end(&self) {
         if let Some(p) = &self.player {
             p.end();
-            native::unregister(&self.data);
+            native::unregister(&HOST, &self.data);
         }
         self.setup.close();
     }
@@ -128,7 +129,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let known = lock(&store).now.known;
     let _ = hub.set(ITEMS, json!(items(Face::default(), known)));
     let (h, s, d) = (hub.clone(), store.clone(), setup.clone());
-    let player = Player::start(&native::pipe()?, store.clone(), Box::new(Mouse), move |face| {
+    let player = Player::start(&HOST, store.clone(), Box::new(Mouse), move |face| {
         let new = face.joined && !lock(&s).now.known;
         if new {
             lock(&s).change(|s| s.known = true);
@@ -138,9 +139,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         let _ = h.set(ITEMS, json!(items(face, known)));
     })
     .ok();
-    if player.is_some() && lock(&store).now.on {
-        // If it fails, the person sees no video to take, and `open` says why.
-        let _ = std::env::current_exe().and_then(|p| native::register(&p, &data));
+    if player.is_some() {
+        // The extension may be there already, for another module. If this fails, the person sees no video to take, and `open` says why.
+        let _ = std::env::current_exe().and_then(|p| native::register(&HOST, &p, &data));
     }
     let (over, wait) = channel();
     let side = Arc::new(Side { hub, player, store, setup, data, over: Mutex::new(over) });

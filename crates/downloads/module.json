@@ -1,0 +1,27 @@
+{
+  "id": "downloads",
+  "name": "Downloads",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-downloads.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "setup", "about": "Has the person allow the downloads of the browser.", "input": { "type": "object" } },
+    { "name": "open", "about": "Opens what was downloaded. Only with the word of the person: from the bar, or confirmed.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "show", "about": "Shows a download in its folder, or in Steam.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "pause", "about": "Pauses a download of the browser.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "resume", "about": "Goes on with a download of the browser.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "cancel", "about": "Ends a download of the browser. What has arrived of it is lost.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } }, "destructive": true },
+    { "name": "hide", "about": "Takes a notice away. The file stays.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } }
+  ],
+  "events": [{ "name": "items", "about": "What is being downloaded, and what has arrived." }],
+  "settings": [
+    { "key": "notice", "title": "Say when one is finished", "value": { "type": "boolean" }, "default": true },
+    { "key": "steam", "title": "Games from Steam", "value": { "type": "boolean" }, "default": true }
+  ],
+  "shortcuts": [],
+  "needs": [
+    { "what": "browser", "why": "Its extension tells names and progress of downloads, once that is allowed there. No addresses." },
+    { "what": "files", "why": "Steam writes the progress of its downloads into its own folder." }
+  ]
+}
