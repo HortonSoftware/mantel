@@ -20,10 +20,23 @@ If the helper cannot start, nothing is changed, and if ours are there already, t
 ## When they are not used
 
 - A contrast theme is on.
-- A pointer style or colour is chosen in the accessibility settings of Windows (`CursorType` is not 0; that 0 is the plain white one is our understanding, Windows does not document it). The size alone does not count, it is followed.
 - The session is a remote one. Each step of a pointer that moves would go over the line.
+- A pointer style or colour is chosen in the accessibility settings of Windows (`CursorType` is not 0; that 0 is the plain white one is our understanding, Windows does not document it), unless the person says otherwise. The size alone does not count, it is followed.
 
 The window says which, and those of the person are there meanwhile. A pointer scheme from the old control panel is replaced.
+
+### Instead of the style of Windows
+
+*Use instead of your Windows pointer style* (`instead`) is off at first. The window has the switch above the note about the unused pointers, only while such a style is set and ours are switched on, and it is taken back there. The settings of the module always have it. A contrast theme and a remote session win all the same, and the size of Windows is followed as before.
+
+Nothing about the style is changed in Windows. If another colour is chosen there while ours are on, Windows shows it for a moment, ours are set again, and the new one is what comes back later.
+
+What comes back, and how sure that is:
+
+- Documented: `SPI_SETCURSORS` "reloads the system cursors". From where is not said, nor is `CursorType`.
+- Seen in the registry of Windows 11 with a colour of one's own (`CursorType` 6): the entries in `Control Panel\Cursors` name files that Windows has made in that colour, in the folder of the user. We write neither the entries nor the files, nor `CursorBaseSize`. So reloading should give the same colour and size.
+- [Reported](https://learn.microsoft.com/en-us/answers/questions/2150917/setsystemcursor-not-honoring-cursor-size): it works for an ordinary user. A program of the system account got the size but a white pointer. The module and its helper run as the user.
+- Not proven: that colour and size really look the same after switching off, ending and crashing, as no test may change the pointers of a session. If they do not, choosing the colour again in Windows or signing in anew should bring them back.
 
 ## Following changes
 
@@ -39,4 +52,4 @@ A game or program that shows a pointer of its own does so as before. One that re
 
 With `MANTEL_TEST=1` everything runs and no pointer is changed. Tests never call `SetSystemCursor` or `SystemParametersInfo`: both act on the whole session, also from a hidden desktop.
 
-Not tried yet, because only a real session shows it: how the pointers look in it, whether Windows takes the ones for pen, person, pin and help (its documentation does not name them; if not, those stay as they are), screens with different scaling, and sleep.
+Not tried yet, because only a real session shows it: how the pointers look in it, whether Windows takes the ones for pen, person, pin and help (its documentation does not name them; if not, those stay as they are), screens with different scaling, sleep, and the way back to a colour of one's own.

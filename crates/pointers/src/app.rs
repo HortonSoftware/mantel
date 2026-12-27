@@ -3,7 +3,7 @@
 use crate::desk::Desk;
 use crate::keeper::Keeper;
 use crate::page::{Page, SIZE};
-use crate::plan::{decide, look, Look as Set, Settings, State};
+use crate::plan::{decide, look, offered, Look as Set, Settings, State};
 use crate::watch::{self, Heard, Watch};
 use mantel_kit::compose::Gfx;
 use mantel_kit::system::{prepare_thread, Drawing};
@@ -55,6 +55,8 @@ impl Door {
 pub struct Face {
     pub settings: Settings,
     pub state: State,
+    /// Whether to replace the style that is set in Windows is asked.
+    pub offered: bool,
     /// How they would look, also while they are not shown.
     pub look: Set,
     pub trouble: Option<String>,
@@ -96,7 +98,7 @@ impl App {
         let door = Door { to: Arc::new(Mutex::new(to)), window: window.0 as isize };
         let desk = desk()?;
         let settings = Settings::default();
-        let face = Face { settings, state: State::Off, look: look(&settings, &Default::default()), trouble: None };
+        let face = Face { settings, state: State::Off, offered: false, look: look(&settings, &Default::default()), trouble: None };
         let mut app =
             App { door, asks, window, desk, keeper, watch: None, alone, bar: None, settings, again: false, keep: None, face: Rc::new(RefCell::new(face)), page: None, gfx: None, _drawing: drawing };
         // If the last one was ended by force and its helper as well, this puts the pointers back.
@@ -201,7 +203,7 @@ impl App {
         let done = self.keeper.settle(&*self.desk, state, std::mem::take(&mut self.again));
         let shown = matches!(state, State::On(_)) && done.is_ok();
         self.watch.iter_mut().for_each(|w| w.follow(shown && facts.mixed));
-        let face = Face { settings: self.settings, state, look: look(&self.settings, &facts), trouble: done.err() };
+        let face = Face { settings: self.settings, state, offered: offered(&self.settings, &facts), look: look(&self.settings, &facts), trouble: done.err() };
         if *self.face.borrow() != face {
             self.face.replace(face);
             self.page.iter().for_each(|p| p.handle().repaint());
@@ -261,10 +263,11 @@ mod tests {
     use crate::plan::Facts;
     use crate::shapes::{Shape, ALL};
 
-    struct Counted(Arc<Mutex<Vec<&'static str>>>);
+    /// With what it did, and whether a style is set in Windows.
+    struct Counted(Arc<Mutex<Vec<&'static str>>>, bool);
     impl Desk for Counted {
         fn facts(&self, bar: Option<&Look>) -> Facts {
-            Dry.facts(bar)
+            Facts { own: self.1, ..Dry.facts(bar) }
         }
         fn set(&self, _: Shape, _: &[Image]) -> bool {
             self.0.lock().unwrap().push("set");
@@ -283,7 +286,7 @@ mod tests {
     fn it_puts_the_pointers_back_when_it_is_asked_to_end() {
         let dir = std::env::temp_dir().join(format!("mantel-pointers-app-{}", std::process::id()));
         let did: Arc<Mutex<Vec<&'static str>>> = Arc::default();
-        let app = App::new(|| Ok(Box::new(Counted(did.clone()))), Keeper::new(&dir).unwrap(), true).unwrap();
+        let app = App::new(|| Ok(Box::new(Counted(did.clone(), false))), Keeper::new(&dir).unwrap(), true).unwrap();
         let door = app.door();
         let other = std::thread::spawn(move || {
             let on = Settings { on: true, ..Settings::default() };
@@ -296,6 +299,32 @@ mod tests {
         other.join().unwrap();
         let did = did.lock().unwrap();
         assert_eq!((did.len(), did.iter().filter(|d| **d == "back").count(), did.last()), (ALL.len() + 1, 1, Some(&"back")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn the_style_of_windows_comes_back_when_the_choice_is_taken_back() {
+        let dir = std::env::temp_dir().join(format!("mantel-pointers-instead-{}", std::process::id()));
+        let did: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        let mut app = App::new(|| Ok(Box::new(Counted(did.clone(), true))), Keeper::new(&dir).unwrap(), true).unwrap();
+        let took = || std::mem::take(&mut *did.lock().unwrap());
+        let on = Settings { on: true, ..Settings::default() };
+        app.handle(Ask::Set(on));
+        assert!(took().is_empty(), "what is set in Windows wins until the person says otherwise");
+        assert!(app.face.borrow().offered);
+        app.handle(Ask::Set(Settings { instead: true, ..on }));
+        assert_eq!(took(), ["set"; ALL.len()]);
+        // Another colour is chosen in Windows, which shows it.
+        app.hear(Heard::Again);
+        app.hear(Heard::Time(DUE));
+        assert_eq!(took(), ["set"; ALL.len()], "ours stay");
+        assert!(app.face.borrow().offered, "it can be taken back where it was given");
+        app.handle(Ask::Set(on));
+        assert_eq!(took(), ["back"]);
+        app.handle(Ask::Set(Settings { instead: true, ..on }));
+        took();
+        app.door().ask(Ask::Quit);
+        app.run().unwrap();
+        assert_eq!(took(), ["back"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

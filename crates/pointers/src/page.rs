@@ -14,7 +14,7 @@ use windows::core::w;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-pub const SIZE: (f32, f32) = (420.0, 456.0);
+pub const SIZE: (f32, f32) = (420.0, 488.0);
 const ACROSS: usize = 6;
 /// The largest they are shown here, in units.
 const MOST: f32 = 64.0;
@@ -22,6 +22,7 @@ const MOST: f32 = 64.0;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Do {
     On,
+    Instead,
     Colour,
     Size,
     Windows,
@@ -61,6 +62,13 @@ impl Page {
         let name = "Use these pointers";
         ui.text(rect(line.x + 4.0, line.y, line.w - 4.0 - ui.switch_size().0, line.h), name, Type::Body, Ink::Text);
         ui.switch("on", line, name, face.settings.on, false, Do::On);
+
+        if face.offered {
+            let line = a.cut_top(t.height(Height::Control));
+            let name = "Use instead of your Windows pointer style";
+            ui.text(rect(line.x + 4.0, line.y, line.w - 4.0 - ui.switch_size().0, line.h), name, Type::Body, Ink::Text);
+            ui.switch("instead", line, name, face.settings.instead, false, Do::Instead);
+        }
         a.cut_top(gap);
 
         // From the bottom, so that the pictures get the room that is left.
@@ -122,6 +130,7 @@ impl Page {
     fn done(&mut self, d: Do, v: Option<Value>) {
         match (d, v) {
             (Do::On, Some(Value::On(on))) => (self.keep)("on", json!(on)),
+            (Do::Instead, Some(Value::On(on))) => (self.keep)("instead", json!(on)),
             (Do::Colour, Some(Value::Pick(i))) => (self.keep)("colour", json!(COLOURS[i.min(2)].1)),
             (Do::Size, Some(Value::Pick(i))) => (self.keep)("size", json!(SIZES[i.min(3)].1)),
             // SAFETY: opens a page of the settings of Windows; the texts are ours.
@@ -152,14 +161,15 @@ mod tests {
     #[test]
     fn what_is_chosen_is_what_the_manifest_calls_it() {
         let s = Settings::default();
-        let face = Face { settings: s, state: State::Off, look: look(&s, &Facts::default()), trouble: None };
+        let face = Face { settings: s, state: State::Off, offered: false, look: look(&s, &Facts::default()), trouble: None };
         let kept: Rc<RefCell<Vec<(String, Json)>>> = Rc::default();
         let to = kept.clone();
         let mut p = Page::new(Rc::new(RefCell::new(face)), Box::new(move |k, v| to.borrow_mut().push((k.into(), v))), Box::new(|| {}));
         p.done(Do::On, Some(Value::On(true)));
+        p.done(Do::Instead, Some(Value::On(true)));
         p.done(Do::Colour, Some(Value::Pick(2)));
         p.done(Do::Size, Some(Value::Pick(3)));
         let all: Json = kept.borrow().iter().cloned().collect::<mantel_protocol::Map<_, _>>().into();
-        assert_eq!(Settings::read(&all), Settings { on: true, colour: Colour::Accent, size: Size::Larger });
+        assert_eq!(Settings::read(&all), Settings { on: true, instead: true, colour: Colour::Accent, size: Size::Larger });
     }
 }

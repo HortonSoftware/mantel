@@ -19,7 +19,8 @@ fn main() -> windows::core::Result<()> {
     let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
     let words = ["Minimise", "Maximise", "Restore", "Close"].map(String::from);
-    let on = |colour, size| Settings { on: true, colour, size };
+    let on = |colour, size| Settings { on: true, instead: false, colour, size };
+    let instead = |s| Settings { instead: true, ..s };
     let plain = Facts::default();
     let own = Facts { own: true, base: 48, ..plain };
     let (dark, light) = (Tokens::new(true, rgb(0x8b7cff)), Tokens::new(false, rgb(0x2f6fe0)));
@@ -28,13 +29,17 @@ fn main() -> windows::core::Result<()> {
         ("light-black", light, 1.5, on(Colour::Black, Size::Large), plain, None),
         ("dark-accent", dark, 1.5, on(Colour::Accent, Size::Windows), plain, None),
         ("light-own", light, 1.0, on(Colour::White, Size::Windows), own, None),
+        ("dark-own", dark, 1.5, on(Colour::Accent, Size::Windows), own, None),
+        ("light-instead", light, 1.0, instead(on(Colour::White, Size::Windows)), own, None),
+        ("dark-instead", dark, 1.5, instead(on(Colour::Accent, Size::Windows)), own, None),
+        ("light-remote", light, 1.0, instead(on(Colour::White, Size::Windows)), Facts { remote: true, ..own }, None),
         ("dark-large-text", dark.with_text_scale(2.0), 1.0, on(Colour::White, Size::Larger), own, None),
         ("contrast", dark.with_contrast(Contrast::sample()), 1.0, on(Colour::White, Size::Normal), Facts { contrast: true, ..plain }, None),
         ("dark-trouble", dark, 1.0, on(Colour::White, Size::Normal), plain, Some("Windows did not take the pointers.".to_string())),
     ] {
         let accent = t.palette.accent;
         let f = Facts { accent: [accent.r, accent.g, accent.b].map(|v| (v * 255.0) as u8), dpi: (96.0 * scale) as u32, ..f };
-        let face = Face { settings: s, state: decide(&s, &f), look: look(&s, &f), trouble };
+        let face = Face { settings: s, state: decide(&s, &f), offered: offered(&s, &f), look: look(&s, &f), trouble };
         let mut page = Page::new(Rc::new(RefCell::new(face)), Box::new(|_, _| {}), Box::new(|| {}));
         let k = 1.0 + (t.text_scale - 1.0) * 0.6;
         let size = (SIZE.0 * k, SIZE.1 * k);

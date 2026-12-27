@@ -109,7 +109,7 @@ mod tests {
         let found = check(&items(), &m);
         assert!(found.is_empty(), "{found:?}");
         let all: serde_json::Map<String, Value> = m.settings.iter().map(|s| (s.key.clone(), s.default.clone())).collect();
-        assert_eq!((all.len(), Settings::read(&Value::Object(all))), (3, Settings::default()));
-        assert!(!Settings::default().on);
+        assert_eq!((all.len(), Settings::read(&Value::Object(all))), (4, Settings::default()));
+        assert!(!Settings::default().on && !Settings::default().instead);
     }
 }
