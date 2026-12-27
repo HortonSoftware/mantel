@@ -690,10 +690,32 @@ impl State {
     pub fn twin(&self, at: &ItemRef) -> Option<u32> {
         self.history.iter().find_map(|e| if let Entry::Module { at: a, twin } = e { (a == at).then_some(*twin) } else { None }).flatten()
     }
+    /// The notice of a module that shares its line with this notification of Windows.
+    fn shares(&self, id: u32) -> Option<(&ItemRef, &Notice)> {
+        let at = self.history.iter().find_map(|e| if let Entry::Module { at, twin: Some(t) } = e { (*t == id).then_some(at) } else { None })?;
+        Some((at, self.notice(at)?))
+    }
     /// Whether a module tells about this notification of Windows, with a card of its own.
     pub fn told_by_module(&self, id: u32) -> bool {
-        let of = |e: &Entry| if let Entry::Module { at, twin: Some(t) } = e { (*t == id).then(|| at.clone()) } else { None };
-        self.history.iter().find_map(of).and_then(|at| self.notice(&at)).is_some_and(|n| n.show == smooth_core::ext::item::Show::Card)
+        self.shares(id).is_some_and(|(_, n)| n.show == smooth_core::ext::item::Show::Card)
+    }
+    /// The card of Windows may be out when a module tells the same. The two are one line then, so what is done with the card is
+    /// done with that line, or the half of the module would stay behind.
+    pub fn for_both(&self, a: Act) -> Act {
+        let shared = if let Act::NoteOpen(id) | Act::NoteDismiss(id) = a { self.shares(id) } else { None };
+        match (a, shared) {
+            (Act::NoteDismiss(_), Some((at, _))) => Act::NoticeDismiss(at.clone()),
+            (Act::NoteOpen(_), Some((at, n))) => Act::Notice(at.clone(), crate::views::module::notice_ask(at, n)),
+            (a, _) => a,
+        }
+    }
+    /// Whether the card that is out is about this notice, whoever told it.
+    pub fn has_card(&self, at: &ItemRef) -> bool {
+        self.toast.as_ref().is_some_and(|t| match &t.to {
+            To::Notice(a) => a == at,
+            To::Sender => self.twin(at) == Some(t.note.id),
+            To::Thread(_) => false,
+        })
     }
     /// Take a notice out of sight. Returns what its module has to be asked, and the time of the notice.
     pub fn dismiss_notice(&mut self, at: &ItemRef) -> Option<(Ask, u64)> {
@@ -763,6 +785,29 @@ mod tests {
             st.gather();
             assert_eq!((st.unread(), st.twin(&at("mail", "n")), st.told_by_module(4)), (1, Some(4), told), "{show}");
         }
+    }
+    #[test]
+    fn what_is_done_with_the_card_of_windows_counts_for_the_module_too() {
+        use smooth_core::ext::{at, read, News};
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let n = at("mail", "n");
+        // Windows was first, and its card is out.
+        let note = os::notify::Note { id: 4, app: "Mail".into(), aumid: "mail".into(), title: "Harbour".into(), body: String::new(), at: 5, face: None, link: None };
+        st.notes = vec![note.clone(), os::notify::Note { id: 5, title: "Tide table".into(), ..note.clone() }];
+        st.gather();
+        st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Sender });
+        assert!(matches!(st.for_both(Act::NoteDismiss(4)), Act::NoteDismiss(4)) && matches!(st.for_both(Act::NoteOpen(4)), Act::NoteOpen(4)));
+        // Then the module tells the same.
+        st.ext.hear(News::On([("mail".to_string(), "Mail".to_string())].into()));
+        let item = serde_json::json!({ "item": "notice", "source": "Mail", "title": "Harbour", "time": 5000, "show": "card", "action": { "command": "open" }, "dismiss": { "command": "hide" } });
+        st.ext.hear(News::Items("mail".into(), read(&serde_json::json!({ "n": item }))));
+        assert!(st.hear_notices(Some("mail"), 5000).0.is_empty(), "no second card");
+        assert!(st.unread() == 2 && st.has_card(&n) && !st.has_card(&at("mail", "other")));
+        // Closing it is for both. A click is what a click on the line is, which the module may take as settled or not.
+        assert!(matches!(st.for_both(Act::NoteDismiss(4)), Act::NoticeDismiss(a) if a == n));
+        assert!(matches!(st.for_both(Act::NoteOpen(4)), Act::Notice(a, Some(ask)) if a == n && ask.command == "open"));
+        // The others are only Windows' business.
+        assert!(matches!(st.for_both(Act::NoteDismiss(5)), Act::NoteDismiss(5)) && matches!(st.for_both(Act::NoteOpen(5)), Act::NoteOpen(5)));
     }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {

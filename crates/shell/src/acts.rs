@@ -39,7 +39,7 @@ impl App {
         if at.slot == Slot::Menu {
             self.close_menu();
         }
-        match a {
+        match self.st.for_both(a) {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
@@ -252,7 +252,7 @@ impl App {
             }
             // It stays in the list: only the module knows whether that settles it.
             Act::Notice(to, ask) => {
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Notice(to.clone())) {
+                if self.st.has_card(&to) {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }

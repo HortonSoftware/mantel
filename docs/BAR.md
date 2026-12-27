@@ -291,7 +291,8 @@ screen count for them too. `core/notices.rs` decides what is listed, what comes 
   and what is still in that snapshot is in the list again. Nothing is said about it and no card comes out. *Clear everything* does the same with each.
 - Which cards have come out is in `cards.json`, as numbers made from the ids: an id could say something about the person.
 - What reaches the PC twice, through Windows and through a module, is one line only if the app has the same name, the words are the same and the times
-  are less than a minute apart, one for one. The line of the module stays, because it has the buttons; dismissing it removes the other too. Windows
+  are less than a minute apart, one for one. The line of the module stays, because it has the buttons; dismissing it removes the other too. If the card
+  of Windows was out first, what is done with it is done with that line: a click asks the module, and the cross dismisses both. Windows
   passes on nothing that would identify a message, so another name for the app, words cut off or translated on one side, or a phone that is more than
   a minute late are two lines. If the copy of Windows comes only after the notice was dismissed, it shows as well.
 
