@@ -20,7 +20,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 fn main() -> Result<()> {
     let to = std::env::args().nth(1).map_or_else(|| PathBuf::from("target/pics"), PathBuf::from);
     std::fs::create_dir_all(&to).expect("the folder can be made");
-    system::prepare_thread()?;
+    let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
     let going = |name: &str, bytes, files, phase| Some(Going { name: name.into(), bytes, files, phase });
     // The id is the time.

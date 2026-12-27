@@ -343,7 +343,8 @@ impl Door {
 
 fn show(post: Arc<Post>, form: Arc<Mutex<Form>>, shared: &Arc<Shared>) -> windows::core::Result<()> {
     prepare_process();
-    system::prepare_thread()?;
+    // Before everything that draws, so that it goes after all of it.
+    let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
     let size = size(system::System::new()?.looks().text_scale);
     let look = *lock(&shared.look);

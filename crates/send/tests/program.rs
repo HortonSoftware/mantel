@@ -49,7 +49,7 @@ fn the_checker_of_mantel_is_content() {
 /// Everything has its place, in every state and with large text.
 #[test]
 fn the_window_holds_what_is_in_it() {
-    system::prepare_thread().unwrap();
+    let _drawing = system::prepare_thread().unwrap();
     let gfx = Gfx::new().unwrap();
     let going = |phase| Going { name: "A very long name of a folder that nobody would want to read to its end".into(), bytes: 3_400_000, files: Some(12), phase };
     let out = |p| Face { out: Some(going(p)), ..Face::default() };
