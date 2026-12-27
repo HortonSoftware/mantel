@@ -3,7 +3,7 @@
 use crate::date::countdown;
 use crate::i18n::{percent, tr};
 use mantel_protocol::item::*;
-use mantel_protocol::manifest::{Command, Manifest, Setting, Shortcut};
+use mantel_protocol::manifest::{Command, Manifest, Setting, Shortcut, Window};
 use mantel_protocol::message::{ItemRef, Outcome};
 use mantel_protocol::names::{self, ModuleState, ModuleStatus, ShortcutStatus};
 use mantel_protocol::schema::{Schema, Type};
@@ -284,12 +284,17 @@ pub struct Listed {
     pub shortcuts: Vec<Shortcut>,
     /// What the manifest says about the commands of these.
     pub about: BTreeMap<String, String>,
+    pub window: Option<Window>,
+    /// The full path of its program, if Core has said where that is.
+    pub program: Option<String>,
 }
+/// Before the id of a module that stands among the apps. No app of Windows is called so.
+pub const APP: &str = "mantel:";
 impl Listed {
     pub fn of(m: &Manifest) -> Listed {
         let commands = m.commands.iter().filter(|c| !c.words.is_empty()).cloned().collect();
         let about = m.shortcuts.iter().filter_map(|s| Some((s.command.clone(), m.command(&s.command)?.about.clone()))).collect();
-        Listed { words: m.words.clone(), commands, shortcuts: m.shortcuts.clone(), about }
+        Listed { words: m.words.clone(), commands, shortcuts: m.shortcuts.clone(), about, window: m.window.clone(), program: None }
     }
 }
 
@@ -562,6 +567,15 @@ impl Modules {
     /// Does this take something away that cannot be had back? Then the person is asked before.
     pub fn destroys(&self, a: &Ask) -> bool {
         self.0.get(&a.module).is_some_and(|m| m.commands.iter().any(|c| c.name == a.command && c.destructive))
+    }
+    /// Modules with a window of their own.
+    pub fn programs(&self) -> impl Iterator<Item = (&str, &Installed, &Window)> {
+        self.installed().iter().filter_map(|(id, m)| Some((id.as_str(), m, m.listed.window.as_ref()?)))
+    }
+    /// What opens the window of this module, while it is switched on.
+    pub fn opens(&self, module: &str) -> Option<Ask> {
+        let (_, m, w) = self.programs().find(|p| p.0 == module).filter(|p| p.1.wanted())?;
+        Some(Ask::new(module, &m.name, &Action::new(&w.command)))
     }
     /// Commands to ask while somebody types in Start: module and name.
     pub fn searches(&self) -> Vec<(String, String)> {

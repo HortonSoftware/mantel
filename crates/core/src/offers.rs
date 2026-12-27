@@ -148,7 +148,10 @@ impl Modules {
         let Some(q) = Words::of(query) else { return vec![] };
         let mut all: Vec<(u32, Offer)> = vec![];
         for (id, m) in self.installed() {
-            let mine = Module { all: self, id, m, name: &Called::of(&m.name, &m.listed.words), typed: &q };
+            // A window is found among the apps, and here only while the module is off.
+            let window = m.listed.window.iter().filter(|_| !m.wanted()).flat_map(|w| w.words.clone());
+            let words: Vec<String> = m.listed.words.iter().cloned().chain(window).collect();
+            let mine = Module { all: self, id, m, name: &Called::of(&m.name, &words), typed: &q };
             if m.wanted() {
                 mine.parts(&q, &mut all);
             } else if q.all_in(mine.name) || mine.has(&q) {
@@ -228,7 +231,7 @@ impl Module<'_> {
             () if q.all_in(self.name) => Some(35),
             () => q.loosely(self.name, self.name).then_some(22),
         };
-        if let Some(fit) = meant {
+        if let Some(fit) = meant.filter(|_| listed.window.is_none()) {
             // The module itself is meant. What leads there depends on what can be done with it now.
             let mut now: Vec<Offer> = vec![];
             if let Some((s, false)) = self.m.main() {
@@ -419,5 +422,18 @@ mod tests {
         for q in ["explorer", "file explorer", "files", "folder", "folders"] {
             assert_eq!(m.offers(q).iter().map(|o| o.title.as_str()).collect::<Vec<_>>(), ["Files"], "{q}");
         }
+    }
+    #[test]
+    fn a_module_with_a_window_is_an_app_and_no_offer() {
+        let files = json!({ "id": "files", "name": "Files", "version": "1.0.0", "protocol": { "major": 1, "minor": 1 }, "program": "f.exe", "data_version": 1,
+            "commands": [{ "name": "open", "about": "Opens a window." }], "window": { "command": "open", "words": ["explorer", "folder"] } });
+        let mut m = all(&[(&files.to_string(), json!({}))]);
+        assert!(["files", "explorer", "folder"].iter().all(|q| m.offers(q).is_empty()));
+        assert_eq!(m.opens("files").unwrap().command, "open");
+        m.hear(News::Installed(installed(&json!({ "files": { "state": "off", "name": "Files", "version": "1.0.0" } }))));
+        for q in ["files", "explorer", "folder"] {
+            assert_eq!(m.offers(q)[0].on.as_ref().unwrap().command, mantel_protocol::names::MODULE_ON, "{q}");
+        }
+        assert_eq!(m.opens("files"), None);
     }
 }

@@ -389,7 +389,7 @@ impl Shared {
             names::MODULES_SCAN => return self.ask(Ask::Scan(reply)),
             names::QUIT => return self.quit(Some(reply)),
             names::MODULE_MANIFEST => match module(call.input).and_then(|id| manifest(&id)) {
-                Ok(m) => serde_json::to_value(&*m).map_or_else(|_| Outcome::failed(code::INTERNAL, "The manifest cannot be written."), Outcome::ok),
+                Ok(m) => with_folder(&m, &self.home.module(&m.id)),
                 Err(o) => o,
             },
             names::SETTINGS_SET => match read::<SettingInput>(call.input).and_then(|i| manifest(&i.module).map(|m| (i, m))) {
@@ -636,9 +636,25 @@ impl Handler for Side {
     }
 }
 
+/// A manifest as it is asked for: with the folder it lies in, which only Core knows.
+fn with_folder(m: &Manifest, folder: &std::path::Path) -> Outcome {
+    let Ok(mut v) = serde_json::to_value(m) else { return Outcome::failed(code::INTERNAL, "The manifest cannot be written.") };
+    v["folder"] = json!(folder);
+    Outcome::ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_manifest_says_where_it_lies() {
+        let text = r#"{"id":"demo","name":"Demo","version":"1.0.0","protocol":{"major":1,"minor":0},"program":"demo.exe","data_version":1}"#;
+        let m = Manifest::read(text).unwrap().0;
+        let Outcome::Ok { value } = with_folder(&m, std::path::Path::new(r"C:\Harbour\demo")) else { panic!() };
+        assert_eq!(value["folder"], r"C:\Harbour\demo");
+        assert_eq!(serde_json::from_value::<Manifest>(value).unwrap(), m, "and it can still be read as one");
+    }
 
     #[test]
     fn tokens_are_good_once_and_for_one_module() {

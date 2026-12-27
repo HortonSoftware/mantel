@@ -2,6 +2,7 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
+use smooth_core::looking::Say;
 use smooth_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
@@ -12,6 +13,9 @@ const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
 const CARD: f32 = 198.0;
 const LINE: f32 = 34.0;
+/// Room for the card of an app with everything that can be done with one, and for all rows with a line below them.
+const LIST: f32 = CARD + 6.0 * LINE;
+const _: () = assert!(LIST >= ROW * (ROWS as f32 + 1.0));
 
 /// What is pinned in Start: the user's choice, or else the taskbar's pins.
 pub fn pinned(st: &State) -> Vec<String> {
@@ -32,12 +36,22 @@ fn searching(st: &State) -> bool {
     !st.draft(Field::Search).trim().is_empty()
 }
 
+/// What the line below the results says.
+pub fn said(st: &State) -> Option<(Say, &'static str)> {
+    let say = st.looking.say(st.results.iter().any(crate::search::here))?;
+    let text = match say {
+        Say::Searching => tr("Searching this PC…"),
+        Say::Nothing => tr("Nothing found on this PC"),
+        Say::Building => tr("Windows is still indexing files"),
+        Say::Off => tr("Windows Search is off"),
+    };
+    Some((say, text))
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if searching(st) {
-        let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
-        // Enough for any of them, so that it stays as it is while going through the list.
-        let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
-        return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
+        // Always the same, so that nothing hops while results come and go.
+        return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + LIST + 12.0 + 20.0 + PAD);
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
     let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
@@ -179,6 +193,20 @@ fn results(ui: &mut Ui, mut a: Rect) {
         } else {
             ui.text(&h.title, rect(r.x, r.y + 5.0, r.w, 20.0), 13.5, 600, c.text);
             ui.text(&h.sub, rect(r.x, r.y + 24.0, r.w, 17.0), 11.5, 400, c.dim);
+        }
+    }
+    // Where the next one will stand.
+    if let Some((say, text)) = said(st) {
+        let q = a.cut_top(ROW).inset(0.0, 1.5);
+        let mut r = q.inset(10.0, 0.0);
+        ui.p.icon(if say == Say::Searching { g::SEARCH } else { g::INFO }, r.cut_left(30.0), 15.0, c.faint);
+        r.cut_left(12.0);
+        ui.text(text, r, 13.0, 400, c.dim);
+        let s = ui.spot(q, text, 13.0, Act::None);
+        (s.role, s.glow) = (Role::Text, None);
+        if matches!(say, Say::Building | Say::Off) {
+            // There it can be switched on, or be seen how far it is.
+            (s.role, s.glow, s.act) = (Role::Button, Some(13.0), Act::Url("ms-settings:cortana-windowssearch".into()));
         }
     }
     let Some(h) = st.results.get(st.selected) else { return };

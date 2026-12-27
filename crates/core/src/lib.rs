@@ -12,6 +12,7 @@ pub mod feeds;
 pub mod i18n;
 pub mod ics;
 pub mod layout;
+pub mod looking;
 pub mod looks;
 pub mod notices;
 pub mod offers;

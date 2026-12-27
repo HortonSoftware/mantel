@@ -41,17 +41,13 @@ fn glyph(s: Sign) -> &'static str {
         Sign::Cloud | Sign::Drive | Sign::Removable | Sign::Network => "folder",
     }
 }
-fn row(title: String, icon: &str, to: Option<&Path>) -> Option<Row> {
+fn row(title: String, icon: &str, to: &Path) -> Option<Row> {
     // One that is no text cannot be said in a message.
-    let path = match to {
-        Some(p) => Some(p.to_str()?),
-        None => None,
-    };
-    let action = path.map_or_else(|| Action::new("open"), |p| Action::with("open", json!({ "folder": p })));
-    let id = to.map_or_else(|| "files".into(), |p| format!("at-{:x}", steady(p.as_os_str())));
-    Some(Row { id, title, detail: path.map(|p| plain(p.as_ref())), icon: Some(Mark::Glyph(icon.into())), parts: vec![], action: Some(action) })
+    let action = Action::with("open", json!({ "folder": to.to_str()? }));
+    let id = format!("at-{:x}", steady(to.as_os_str()));
+    Some(Row { id, title, detail: Some(plain(to.as_os_str())), icon: Some(Mark::Glyph(icon.into())), parts: vec![], action: Some(action) })
 }
-/// The window itself, folders and drives by the beginning of a word in their name, or the path that somebody types.
+/// Folders and drives by the beginning of a word in their name, or the path that somebody types.
 pub fn find(query: &str, known: &[Shortcut], var: &dyn Fn(&str) -> Option<OsString>, there: &dyn Fn(&Path) -> Option<bool>) -> Results {
     let q = query.trim().to_lowercase();
     let mut out = vec![];
@@ -64,18 +60,15 @@ pub fn find(query: &str, known: &[Shortcut], var: &dyn Fn(&str) -> Option<OsStri
             // A computer that sleeps would keep everybody waiting, so what is on one is offered without asking for it.
             let folder = if disk::is_far(&p) { Some(true) } else { there(&p) };
             let name = p.file_name().unwrap_or(p.as_os_str());
-            out.extend(folder.and_then(|f| row(plain(name), if f { "folder" } else { "file" }, Some(&p))));
+            out.extend(folder.and_then(|f| row(plain(name), if f { "folder" } else { "file" }, &p)));
         }
-    }
-    if "files".starts_with(&q) {
-        out.extend(row("Files".into(), "folder", None));
     }
     let begins = |s: &&Shortcut| {
         let name = s.name.to_lowercase();
         name.char_indices().any(|(i, _)| (i == 0 || !name[..i].ends_with(char::is_alphanumeric)) && name[i..].starts_with(&q))
     };
     let rest = FOUND - out.len();
-    out.extend(known.iter().filter(begins).filter_map(|s| row(s.name.clone(), glyph(s.sign), Some(&s.path))).take(rest));
+    out.extend(known.iter().filter(begins).filter_map(|s| row(s.name.clone(), glyph(s.sign), &s.path)).take(rest));
     out.dedup_by(|a, b| a.id == b.id);
     Results { results: out }
 }
@@ -239,7 +232,8 @@ mod tests {
             r
         };
         for (q, want) in [
-            ("fil", &["Files"][..]),
+            // The window itself is found among the apps.
+            ("fil", &[][..]),
             ("Do", &["Documents", "Downloads"]),
             ("c:", &["Windows (C:)"]),
             ("work", &["Work (D:)"]),

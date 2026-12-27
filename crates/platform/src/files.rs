@@ -1,7 +1,13 @@
 //! Finding files through the index Windows already keeps. Nothing is indexed here.
+//!
+//! It is asked in its own language, through its OLE DB provider. The classes for apps (`StorageFolder` with a query) ask the same index,
+//! but look for the letters anywhere in a name, in one folder, and make an object of every file: that took from half a second to five.
+//! Words that begin so are answered from a sorted list, within 5 to 100 ms, and letters in the middle of a word are looked for afterwards.
+use smooth_core::looking::{self, Index as State};
+use std::sync::{Arc, Mutex};
 use windows::core::*;
-use windows::Storage::Search::*;
-use windows::Storage::*;
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Search::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -10,49 +16,332 @@ pub struct Hit {
     pub folder: bool,
 }
 
-/// Files and folders under the user's profile whose name contains every word of `query`.
-pub fn search(query: &str, max: usize) -> Result<Vec<Hit>> {
-    let Some((home, names)) = home().zip(names(query)) else { return Ok(vec![]) };
-    find(&home, &names, max)
-}
-/// The same everywhere else, for those who let Windows index more than their own folders. A disk it does not index has
-/// nothing to say, and says so at once.
-pub fn elsewhere(query: &str, max: usize) -> Vec<Hit> {
-    let Some((home, names)) = home().zip(names(query)) else { return vec![] };
-    let filter = format!("{names} AND NOT System.ItemPathDisplay:~<\"{home}\\\"");
-    let mut out = vec![];
-    for disk in crate::stats::fixed() {
-        if out.len() < max {
-            out.extend(find(&format!("{disk}:\\"), &filter, max - out.len()).unwrap_or_default());
-        }
-    }
-    out
-}
-
 /// What programs keep for themselves, and shortcuts to apps, which are found as apps.
 const OF_NO_USE: [&str; 2] = [r"\AppData\", r"\Start Menu\"];
+/// So many are looked at for the few that are shown. The next letter chooses among them while its own answer is on the way.
+/// Each takes the provider about half a millisecond.
+pub const NEAR: usize = 64;
+/// Plain text for a question to a database; the one name for it that is in no header of the bindings.
+const PLAIN: GUID = GUID::from_u128(0xc8b521fb_5cf3_11ce_ade5_00aa0044773d);
 
-fn home() -> Option<String> {
-    std::env::var("USERPROFILE").ok().filter(|h| !h.is_empty())
+/// A question that takes long and can be taken back.
+#[derive(Default)]
+pub struct Stop(Mutex<(bool, Option<Running>)>);
+struct Running(ICommand);
+// SAFETY: made and used on threads of the multithreaded apartment only, where any of them may call it. To cancel from another thread is
+// what `ICommand::Cancel` is for.
+unsafe impl Send for Running {}
+impl Stop {
+    pub fn stop(&self) {
+        let mut s = self.0.lock().unwrap();
+        s.0 = true;
+        if let Some(c) = &s.1 {
+            // SAFETY: the command lives for as long as it is in here.
+            let _ = unsafe { c.0.Cancel() };
+        }
+    }
+    pub fn stopped(&self) -> bool {
+        self.0.lock().unwrap().0
+    }
+    fn running(&self, c: Option<ICommand>) -> bool {
+        let mut s = self.0.lock().unwrap();
+        s.1 = c.map(Running);
+        !s.0
+    }
 }
-/// The question to the index: every word somewhere in the name.
-fn names(query: &str) -> Option<String> {
-    let words: Vec<String> = query.split_whitespace().map(|w| w.replace(['"', '*', '(', ')', ':'], "")).filter(|w| !w.is_empty()).collect();
-    (!words.is_empty()).then(|| words.iter().map(|w| format!("System.FileName:~=\"{w}\"")).collect::<Vec<_>>().join(" AND "))
+
+/// A connection to the index. It takes some 50 ms to make, so whoever asks for every letter keeps one, on a thread made by
+/// [`crate::util::thread`].
+pub struct Index {
+    commands: IDBCreateCommand,
+    /// It ends with this.
+    _source: IDBInitialize,
+    home: String,
 }
-fn find(dir: &str, filter: &str, max: usize) -> Result<Vec<Hit>> {
-    let o = QueryOptions::new()?;
-    o.SetFolderDepth(FolderDepth::Deep)?;
-    o.SetIndexerOption(IndexerOption::OnlyUseIndexer)?;
-    o.SetUserSearchFilter(&HSTRING::from(filter))?;
-    let sort = o.SortOrder()?;
-    sort.Clear()?;
-    sort.Append(&SortEntry { PropertyName: h!("System.DateModified").clone(), AscendingOrder: false })?;
-    let dir = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(dir))?.join()?;
-    let items = dir.CreateItemQueryWithOptions(&o)?.GetItemsAsync(0, max as u32)?.join()?;
-    Ok(items
-        .into_iter()
-        .filter_map(|i| Some(Hit { name: i.Name().ok()?.to_string(), path: i.Path().ok()?.to_string(), folder: i.IsOfType(StorageItemTypes::Folder).unwrap_or(false) }))
-        .filter(|h| !h.path.is_empty() && !OF_NO_USE.iter().any(|p| h.path.contains(p)))
-        .collect())
+
+impl Index {
+    pub fn open() -> Result<Index> {
+        // SAFETY: plain calls; `source` has the type that was asked for.
+        unsafe {
+            let make: IDataInitialize = CoCreateInstance(&MSDAINITIALIZE, None, CLSCTX_INPROC_SERVER)?;
+            let mut source = None;
+            make.GetDataSource(None, CLSCTX_INPROC_SERVER.0, w!("Provider=Search.CollatorDSO;Extended Properties='Application=Windows'"), &IDBInitialize::IID, &mut source)?;
+            let source: IDBInitialize = source.ok_or_else(Error::empty)?.cast()?;
+            source.Initialize()?;
+            let commands = source.cast::<IDBCreateSession>()?.CreateSession(None, &IDBCreateCommand::IID)?.cast()?;
+            Ok(Index { commands, _source: source, home: std::env::var("USERPROFILE").unwrap_or_default() })
+        }
+    }
+    /// Files and folders with words that begin with every word of `query`: up to `NEAR`, the person's own before others, else the
+    /// newest first.
+    pub fn begin(&self, query: &str) -> Result<Vec<Hit>> {
+        let Some(what) = begins(query) else { return Ok(vec![]) };
+        let all = self.ask(&newest(&what, ""), None)?;
+        let more = all.len() == NEAR;
+        let mut hits = self.useful(all);
+        if more && hits.len() < looking::FILES && !self.home.is_empty() {
+            // What is of no use has taken the places. Asking in one folder takes longer, so only now.
+            hits = self.useful(self.ask(&newest(&what, &self.home), None)?);
+        }
+        Ok(hits)
+    }
+    /// The same for letters anywhere in a name, which goes through all names there are.
+    pub fn within(&self, query: &str, stop: &Stop) -> Result<Vec<Hit>> {
+        // Two letters are in the middle of nearly everything, and take many seconds.
+        let Some(what) = holds(query).filter(|_| query.chars().count() > 2) else { return Ok(vec![]) };
+        Ok(self.useful(self.ask(&newest(&what, ""), Some(stop))?))
+    }
+    fn useful(&self, mut v: Vec<Hit>) -> Vec<Hit> {
+        v.retain(|h| !OF_NO_USE.iter().any(|p| h.path.contains(p)));
+        let own = |h: &Hit| !self.home.is_empty() && h.path.get(..self.home.len()).is_some_and(|p| p.eq_ignore_ascii_case(&self.home));
+        v.sort_by_key(|h| !own(h));
+        v
+    }
+
+    fn ask(&self, sql: &str, stop: Option<&Stop>) -> Result<Vec<Hit>> {
+        // SAFETY: the interfaces are those asked for by their id. The buffer has the layout that the bindings describe, and lives longer
+        // than the accessor and the rows; no text in it is read past the length that was written, which is never above its place.
+        unsafe {
+            let command: ICommandText = self.commands.CreateCommand(None, &ICommandText::IID)?.cast()?;
+            command.SetCommandText(&PLAIN, &HSTRING::from(sql))?;
+            if stop.is_some_and(|s| !s.running(command.cast().ok())) {
+                return Ok(vec![]);
+            }
+            let mut out = vec![];
+            let done = (|| {
+                let mut rows = None;
+                command.Execute(None, &IRowset::IID, None, None, Some(&mut rows))?;
+                // Nothing at all comes without rows.
+                let Some(rows) = rows else { return Ok(()) };
+                read(&rows.cast()?, stop, &mut out)
+            })();
+            if let Some(s) = stop {
+                s.running(None);
+                if s.stopped() {
+                    return Ok(vec![]);
+                }
+            }
+            done.map(|()| out)
+        }
+    }
+}
+
+const TEXT: usize = 1100;
+const KIND: usize = 40;
+/// One row as the provider writes it: a path as an address, and what it is.
+#[repr(C)]
+struct Line {
+    status: [u32; 2],
+    length: [usize; 2],
+    url: [u16; TEXT],
+    kind: [u16; KIND],
+}
+/// SAFETY: for a rowset whose first two columns are texts.
+unsafe fn read(rows: &IRowset, stop: Option<&Stop>, out: &mut Vec<Hit>) -> Result<()> {
+    let bind = |n: usize, value: usize, max: usize| DBBINDING {
+        iOrdinal: n + 1,
+        obValue: value,
+        obLength: std::mem::offset_of!(Line, length) + n * size_of::<usize>(),
+        obStatus: std::mem::offset_of!(Line, status) + n * size_of::<u32>(),
+        dwPart: (DBPART_VALUE.0 | DBPART_LENGTH.0 | DBPART_STATUS.0) as u32,
+        dwMemOwner: DBMEMOWNER_CLIENTOWNED.0 as u32,
+        cbMaxLen: max * 2,
+        wType: DBTYPE_WSTR.0 as u16,
+        ..Default::default()
+    };
+    let columns = [bind(0, std::mem::offset_of!(Line, url), TEXT), bind(1, std::mem::offset_of!(Line, kind), KIND)];
+    unsafe {
+        let access: IAccessor = rows.cast()?;
+        let mut how = HACCESSOR::default();
+        access.CreateAccessor(DBACCESSOR_ROWDATA.0 as u32, columns.len(), columns.as_ptr(), size_of::<Line>(), &mut how, None)?;
+        let mut line = Box::new(Line { status: [0; 2], length: [0; 2], url: [0; TEXT], kind: [0; KIND] });
+        let mut some = [0usize; 32];
+        let done = loop {
+            if stop.is_some_and(|s| s.stopped()) {
+                break Ok(());
+            }
+            let mut n = 0;
+            // The provider writes handles into our own array instead of making one.
+            let mut place = some.as_mut_ptr();
+            let vt = Interface::vtable(rows);
+            let r = (vt.GetNextRows)(rows.as_raw(), 0, 0, some.len() as isize, &mut n, &mut place);
+            for row in &some[..n.min(some.len())] {
+                if rows.GetData(*row, how, (&raw mut *line).cast()).is_ok() && line.status[0] == DBSTATUS_S_OK.0 as u32 {
+                    let text = |t: &[u16], bytes: usize| String::from_utf16_lossy(&t[..(bytes / 2).min(t.len() - 1)]);
+                    let kind = if line.status[1] == DBSTATUS_S_OK.0 as u32 { text(&line.kind, line.length[1]) } else { String::new() };
+                    out.extend(hit(&text(&line.url, line.length[0]), &kind));
+                }
+            }
+            let _ = rows.ReleaseRows(n, some.as_ptr(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut());
+            if r.is_err() || n < some.len() {
+                break r.ok();
+            }
+        };
+        let _ = access.ReleaseAccessor(how, None);
+        done
+    }
+}
+/// `file:C:/Users/…` as a path. The index has other things as well, such as mail.
+fn hit(url: &str, kind: &str) -> Option<Hit> {
+    let path = url.strip_prefix("file:")?;
+    // `file:///C:/…` and `file://server/…` mean the same as they do elsewhere.
+    let path = path.strip_prefix("///").unwrap_or(path).replace('/', "\\");
+    let name = path.trim_end_matches('\\').rsplit('\\').next().filter(|n| !n.is_empty() && !n.ends_with(':'))?.to_string();
+    Some(Hit { name, path, folder: kind.eq_ignore_ascii_case("Directory") })
+}
+
+fn newest(what: &str, dir: &str) -> String {
+    let dir = if dir.is_empty() { String::new() } else { format!("SCOPE='file:{}' AND ", dir.replace('\\', "/").replace('\'', "''")) };
+    format!("SELECT TOP {NEAR} System.ItemUrl, System.ItemType FROM SystemIndex WHERE {dir}{what} ORDER BY System.DateModified DESC")
+}
+/// Every word begins one in the name.
+fn begins(query: &str) -> Option<String> {
+    // Signs mean something in this language, and none of them is in the list of words.
+    let words: Vec<String> = query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| format!("\"{w}*\"")).collect();
+    (!words.is_empty()).then(|| format!("CONTAINS(System.FileName, '{}')", words.join(" AND ")))
+}
+/// Every word is somewhere in the name.
+fn holds(query: &str) -> Option<String> {
+    let plain = |w: &str| w.chars().map(|c| if "%_[".contains(c) { format!("[{c}]") } else { c.to_string() }).collect::<String>().replace('\'', "''");
+    let words: Vec<String> = query.split_whitespace().map(|w| format!("System.FileName LIKE '%{}%'", plain(w))).collect();
+    (!words.is_empty()).then(|| words.join(" AND "))
+}
+
+/// Whether the index can be relied on, for when nothing was found.
+pub fn state() -> State {
+    // SAFETY: plain calls with places for the answer.
+    let status = || unsafe {
+        let manager: ISearchManager = CoCreateInstance(&CSearchManager, None, CLSCTX_ALL)?;
+        let (mut status, mut why) = (CatalogStatus::default(), CatalogPausedReason::default());
+        manager.GetCatalog(w!("SystemIndex"))?.GetCatalogStatus(&mut status, &mut why)?;
+        Result::Ok(status)
+    };
+    match status() {
+        Err(_) => State::Off,
+        // Small changes are taken in all the time, and it pauses whenever somebody works. That says nothing.
+        Ok(CATALOG_STATUS_FULL_CRAWL | CATALOG_STATUS_RECOVERING) => State::Building,
+        Ok(_) => State::Good,
+    }
+}
+
+/// Answers for every letter, on threads of its own that sleep in between and end with it.
+pub struct Finder(std::sync::mpsc::Sender<String>);
+/// What it has to say about `query`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub query: String,
+    pub hits: Vec<Hit>,
+    /// These hold the letters somewhere in the middle, and come after those from before.
+    pub within: bool,
+    /// Nothing else follows.
+    pub last: bool,
+    pub index: State,
+}
+/// Whoever types on within this time does not wait for letters in the middle of a word.
+const PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
+
+impl Finder {
+    pub fn new(tell: impl Fn(Answer) + Send + Sync + 'static) -> Finder {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let tell = Arc::new(tell);
+        crate::util::thread("files", move || {
+            let (slow, asked) = std::sync::mpsc::channel::<(String, usize, Arc<Stop>)>();
+            let told = tell.clone();
+            // On another thread, so that the next letter never waits for the end of the last question.
+            crate::util::thread("names", move || {
+                let mut index = None;
+                while let Ok((query, before, stop)) = asked.recv() {
+                    if index.is_none() {
+                        index = Index::open().ok();
+                    }
+                    let found = index.as_ref().map(|i| i.within(&query, &stop));
+                    if stop.stopped() {
+                        continue;
+                    }
+                    if !matches!(found, Some(Ok(_))) {
+                        index = None;
+                    }
+                    let hits = found.and_then(|f| f.ok()).unwrap_or_default();
+                    let state = if hits.len() + before == 0 { state() } else { State::Good };
+                    told(Answer { query, hits, within: true, last: true, index: state });
+                }
+            });
+            // Before the first letter, which then does not wait for it.
+            let mut index = Index::open().ok();
+            let mut next = rx.recv().ok();
+            let mut stop: Option<Arc<Stop>> = None;
+            while let Some(mut query) = next.take() {
+                // Of several only the last still matters.
+                while let Ok(newer) = rx.try_recv() {
+                    query = newer;
+                }
+                if let Some(s) = stop.take() {
+                    s.stop();
+                }
+                if !query.is_empty() {
+                    let mut found = index.as_ref().map(|i| i.begin(&query));
+                    if !matches!(found, Some(Ok(_))) {
+                        // The service may have been started anew since.
+                        index = Index::open().ok();
+                        found = index.as_ref().map(|i| i.begin(&query));
+                    }
+                    let there = found.is_some();
+                    let hits = found.and_then(|f| f.ok()).unwrap_or_default();
+                    let (n, last) = (hits.len(), !there || hits.len() >= looking::FILES);
+                    tell(Answer { query: query.clone(), hits, within: false, last, index: if there { State::Good } else { State::Off } });
+                    if !last {
+                        match rx.recv_timeout(PAUSE) {
+                            Ok(newer) => {
+                                next = Some(newer);
+                                continue;
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(_) => {}
+                        }
+                        let s = Arc::new(Stop::default());
+                        stop = Some(s.clone());
+                        let _ = slow.send((query, n, s));
+                    }
+                }
+                next = rx.recv().ok();
+            }
+            if let Some(s) = stop {
+                s.stop();
+            }
+        });
+        Finder(tx)
+    }
+    /// Forget what was asked before. An empty text asks nothing.
+    pub fn ask(&self, query: &str) {
+        let _ = self.0.send(query.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn what_is_typed_is_text_and_no_question() {
+        assert_eq!(begins("Q3 report").unwrap(), r#"CONTAINS(System.FileName, '"Q3*" AND "report*"')"#);
+        assert_eq!(begins(r#"it's "a*b") OR ("#).unwrap(), r#"CONTAINS(System.FileName, '"it*" AND "s*" AND "a*" AND "b*" AND "OR*"')"#);
+        assert_eq!(begins(" *'\" "), None);
+        assert_eq!(holds("50%_[a]'").unwrap(), "System.FileName LIKE '%50[%][_][[]a]''%'");
+        assert_eq!(holds("  "), None);
+        assert!(newest("X", r"C:\Users\o'neil").contains("SCOPE='file:C:/Users/o''neil' AND X"));
+    }
+    #[test]
+    fn addresses_of_the_index_are_paths() {
+        let path = |u: &str| hit(u, "").map(|h| (h.name, h.path));
+        assert_eq!(path("file:C:/Harbour/boat 100%.txt"), Some(("boat 100%.txt".into(), r"C:\Harbour\boat 100%.txt".into())));
+        assert_eq!(path("file://server/share/x"), Some(("x".into(), r"\\server\share\x".into())));
+        assert_eq!(path("file:///C:/x"), Some(("x".into(), r"C:\x".into())));
+        assert!(hit("file:C:/Harbour", "Directory").unwrap().folder && !hit("file:C:/x", ".txt").unwrap().folder);
+        assert!(path("mapi://someone/x").is_none() && path("file:C:/").is_none());
+    }
+    #[test]
+    fn a_question_taken_back_before_it_began_never_begins() {
+        let s = Stop::default();
+        s.stop();
+        assert!(s.stopped() && !s.running(None));
+    }
 }

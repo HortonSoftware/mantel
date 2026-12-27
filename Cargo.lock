@@ -450,6 +450,7 @@ dependencies = [
  "serde_json",
  "windows",
  "windows-core",
+ "winresource",
 ]
 
 [[package]]

@@ -35,6 +35,22 @@ pub fn score(query: &str, name: &str) -> Option<i32> {
     any.then_some(total - (low.len() as i32) / 4)
 }
 
+/// For an app that also goes by `words`: just below one with the same words in its name.
+pub fn called(query: &str, words: &[String]) -> Option<i32> {
+    let plain = |s: &str| s.split_whitespace().map(|w| w.chars().map(fold).collect::<String>()).collect::<Vec<_>>().join(" ");
+    let q = plain(query);
+    let n = q.chars().filter(|c| *c != ' ').count() as i32;
+    if n < 2 {
+        return None;
+    }
+    let parts = q.split(' ').count() as i32;
+    let one = |w: &String| {
+        let w = plain(w);
+        w.starts_with(&q).then_some(600 * parts + 4 * n - if w == q { 4 } else { 40 })
+    };
+    words.iter().filter_map(one).max()
+}
+
 fn word_score(q: &[char], low: &[char], start: &dyn Fn(usize) -> bool) -> Option<i32> {
     let n = q.len();
     if n > low.len() {
@@ -138,6 +154,16 @@ mod tests {
         assert_eq!(best("qqq", &apps), None);
         assert_eq!(best("", &apps), None);
         assert!(score("steam", "Steam") > score("steam", "Steam Support Center"));
+    }
+    #[test]
+    fn another_word_for_an_app_comes_after_its_name() {
+        let words = ["explorer", "file explorer", "my files"].map(String::from);
+        for q in ["explorer", "file explorer", "Expl", "file ex"] {
+            let (real, also) = (score(q, "File Explorer").unwrap(), called(q, &words).unwrap());
+            assert!(also < real && also > 500, "{q}: {also} {real}");
+        }
+        assert!(called("explorer", &words) > score("explorer", "Some Other Kind of Explorer"));
+        assert_eq!((called("e", &words), called("files", &words), called("explorers", &words), called(" ", &words)), (None, None, None, None));
     }
     #[test]
     fn accents_need_not_be_typed() {

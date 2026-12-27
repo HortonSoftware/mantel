@@ -77,7 +77,8 @@ pub enum Tick {
     Press,
     Switcher,
     Apps,
-    Files,
+    /// The search has gone on for a moment.
+    Looked,
     /// Ask the modules what they find.
     Found,
     /// Is there a newer version?
@@ -108,6 +109,8 @@ struct TrayMenu {
     focus: MenuFocus,
 }
 
+/// Shorter texts are in too many names.
+const LONG: usize = 2;
 /// After this many failures the taskbar comes back while we keep trying.
 const GIVE_BACK: u32 = 3;
 /// How long a login code is offered.
@@ -257,6 +260,8 @@ pub struct App {
     pub taking: Option<crate::clips::Taking>,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
+    /// Looks for files while Start is open.
+    finder: Option<os::files::Finder>,
     apps_at: Option<Instant>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
@@ -392,6 +397,7 @@ impl App {
             sketch: None,
             taking: None,
             reveal: false,
+            finder: None,
             apps_at: None,
             apps_again: vec![],
             pins_were: vec![],
@@ -752,15 +758,15 @@ impl App {
                     self.after(Tick::Apps, ms);
                 }
             }
-            Tick::Files => {
-                let q = self.st.draft(Field::Search).trim().to_string();
-                if self.st.cfg.search.files && q.chars().count() >= 2 {
-                    jobs::files(&self.link, q);
+            Tick::Looked => {
+                if self.st.looking.settle() {
+                    self.after(Tick::Looked, 8000);
                 }
+                self.dirty |= topic::SEARCH;
             }
             Tick::Found => {
                 let q = self.st.draft(Field::Search).trim().to_string();
-                let commands = if q.chars().count() >= 2 { self.st.ext.searches() } else { vec![] };
+                let commands = if q.chars().count() >= LONG { self.st.ext.searches() } else { vec![] };
                 self.modules.search(&q, commands);
             }
             Tick::Modules => self.dirty |= bits(self.st.ext.running(&self.on_show, self.grown(), module::now())),
@@ -1153,6 +1159,10 @@ impl App {
             Msg::Card(t) => self.told(t),
             Msg::Pressed(c, p) => self.pressed(&c, p, self.card_place(c.no)),
             Msg::Apps(v) => {
+                // Those of modules are not in the list of Windows.
+                let v = v.into_iter().chain(st.apps.iter().filter(|a| a.id.starts_with(smooth_core::ext::APP)).cloned());
+                let mut v: Vec<_> = v.collect();
+                v.sort_by_cached_key(|a| os::apps::by_name(&a.name));
                 if st.apps == v {
                     return;
                 }
@@ -1222,11 +1232,9 @@ impl App {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
             }
-            Msg::Files(q, v) => {
-                if st.draft(Field::Search).trim() == q {
-                    st.results.retain(|h| !matches!(h.icon, IconRef::File(_)));
-                    st.results.extend(v.iter().map(crate::search::file_hit));
-                    crate::search::sort(&mut st.results);
+            Msg::Files(a) => {
+                if self.finder.is_some() && st.draft(Field::Search).trim() == a.query {
+                    crate::search::files(st, a);
                     self.dirty |= topic::SEARCH;
                 }
             }
@@ -1237,7 +1245,14 @@ impl App {
                 } else {
                     None
                 };
+                use smooth_core::ext::News as Modules;
+                let listed = matches!(n, Modules::On(_) | Modules::Installed(_) | Modules::Listed(..));
                 let changed = st.ext.hear(n);
+                if listed && st.join_modules() {
+                    self.windows();
+                    self.refresh_search();
+                    self.dirty |= topic::APPS | topic::SEARCH | topic::ICONS;
+                }
                 self.notices(from.as_deref());
                 let st = &mut self.st;
                 if !changed.any() {
@@ -1261,8 +1276,7 @@ impl App {
             }
             Msg::Module(Told::Found(q, module, rows)) => {
                 if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Start) && st.draft(Field::Search).trim() == q {
-                    let hits = crate::search::module_hits(st, &module, rows);
-                    crate::search::take_in(&mut st.results, &module, hits);
+                    crate::search::found(st, &module, rows);
                     self.dirty |= topic::SEARCH;
                 }
             }
@@ -1578,12 +1592,23 @@ impl App {
         if self.panel() != Some(&What::Start) {
             return;
         }
-        let q = self.st.draft(Field::Search).to_string();
-        if q.trim().is_empty() {
-            return;
+        if !self.st.draft(Field::Search).trim().is_empty() {
+            crate::search::refresh(&mut self.st);
         }
-        self.st.results = crate::search::refresh(&self.st, &q, &self.st.results);
-        self.st.selected = self.st.selected.min(self.st.results.len().saturating_sub(1));
+    }
+    /// The text in Start is another one: show what is known at once, and ask for the rest.
+    pub fn look_for(&mut self) {
+        crate::search::typed(&mut self.st);
+        let q = self.st.draft(Field::Search).trim().to_string();
+        let long = q.chars().count() >= LONG;
+        let modules = if long { self.st.ext.searches() } else { vec![] };
+        self.st.looking.begin(long && self.finder.is_some(), modules.into_iter().map(|m| m.0));
+        if let Some(f) = &self.finder {
+            f.ask(if long { &q } else { "" });
+        }
+        self.later(Tick::Looked, 400);
+        self.later(Tick::Found, 60);
+        self.dirty |= topic::SEARCH;
     }
 
     /// Exchange pins that cannot be started for the apps they stand for.
@@ -1922,6 +1947,9 @@ impl App {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
+                (self.st.near, self.st.within, self.st.looking) = (vec![], vec![], Default::default());
+                let tell = self.link.post(Msg::Files);
+                self.finder = self.st.cfg.search.files.then(|| os::files::Finder::new(move |a| tell(a)));
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
@@ -1981,6 +2009,8 @@ impl App {
         if p.what == What::Start {
             // Nobody waits for an answer any more.
             self.cancel(Tick::Found);
+            self.cancel(Tick::Looked);
+            self.finder = None;
             self.modules.search("", vec![]);
         }
         self.commit_field();

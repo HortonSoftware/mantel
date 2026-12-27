@@ -218,13 +218,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 _ => {
                     st.drafts.insert(Field::Search, TextBox::new("harbour"));
                     st.field = Some(Field::Search);
-                    st.results = crate::search::results(st, "harbour");
+                    crate::search::typed(st);
                     let found = serde_json::json!({ "results": [
                         { "id": "1", "title": "Harbour at dusk", "detail": "Yesterday, 4:00 PM", "icon": { "glyph": "picture" }, "action": { "command": "open" } },
                         { "id": "2", "title": "Harbour plan", "icon": { "glyph": "file" }, "action": { "command": "open" } }
                     ] });
-                    let hits = crate::search::module_hits(st, "capture", smooth_core::ext::found(&found));
-                    crate::search::take_in(&mut st.results, "capture", hits);
+                    crate::search::found(st, "capture", smooth_core::ext::found(&found));
                     What::Start
                 }
             }
@@ -266,6 +265,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.field = Some(Field::Search);
             st.results = crate::search::results(st, &q);
             st.selected = 0;
+            What::Start
+        }
+        // `look-harbour`: with what is found; `look-harbour+` while it is looked for, `+off` and `+building` without the help of the index.
+        _ if name.starts_with("look-") => {
+            found(st);
+            let (q, how) = name["look-".len()..].split_once('+').map_or((&name["look-".len()..], None), |(q, how)| (q, Some(how)));
+            looked(st, &q.replace('-', " "), how);
             What::Start
         }
         "about" => What::Settings(Page::About),
@@ -337,6 +343,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
+        "menu-bar" => {
+            found(st);
+            What::Menu(Menu::Bar)
+        }
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
@@ -612,6 +622,7 @@ fn found(st: &mut State) {
     use mantel_protocol::json;
     use smooth_core::ext::{installed as read, Listed, News};
     let texts = [
+        include_str!("../../files/module.json"),
         include_str!("../../menu/module.json"),
         include_str!("../../miniplayer/module.json"),
         include_str!("../../pointers/module.json"),
@@ -623,14 +634,51 @@ fn found(st: &mut State) {
     let states: serde_json::Map<_, _> = all.iter().map(|m| (m.id.clone(), json!({ "state": "on", "name": m.name, "version": m.version }))).collect();
     st.ext.hear(News::Installed(read(&states.into())));
     for m in all {
-        st.ext.hear(News::Listed(m.id.clone(), Listed::of(&m)));
+        // Beside this one, where it is built to.
+        let program = std::env::current_exe().ok().map(|p| p.with_file_name(&m.program).to_string_lossy().into_owned());
+        st.ext.hear(News::Listed(m.id.clone(), Listed { program, ..Listed::of(&m) }));
         st.ext.hear(News::Settings(m.id.clone(), m.settings));
         st.ext.hear(News::Values(m.id, json!({})));
     }
+    st.join_modules();
     let pointers = json!({ "menu": { "item": "menu_line", "title": "Mouse pointers", "icon": { "glyph": "cursor" }, "action": { "command": "open" } } });
     st.ext.hear(News::Items("pointers".into(), smooth_core::ext::read(&pointers)));
     let line = json!({ "setup": { "item": "menu_line", "title": "Set up the mini player", "icon": { "glyph": "video" }, "action": { "command": "open" }, "setup": true } });
     st.ext.hear(News::Items("miniplayer".into(), smooth_core::ext::read(&line)));
+}
+
+/// A search with made-up files.
+fn looked(st: &mut State, q: &str, how: Option<&str>) {
+    use smooth_core::looking::{begins, Index};
+    use smooth_platform::files::{Answer, Hit};
+    st.drafts.insert(Field::Search, TextBox::new(q));
+    st.field = Some(Field::Search);
+    crate::search::typed(st);
+    st.looking.begin(true, []);
+    if how == Some("") {
+        return;
+    }
+    let all = [
+        (r"projects\boat\src\folder", true),
+        (r"projects\garden\src\folder", true),
+        (r"Documents\old-folder", true),
+        (r"projects\boat\files", true),
+        (r"projects\garden\files", true),
+        (r"projects\boat\ui\explorer", true),
+        (r"Pictures\explorer.png", false),
+        (r"Documents\Harbour plan.docx", false),
+        (r"Pictures\harbour at dusk.jpg", false),
+        (r"Documents\Harbour", true),
+    ];
+    let hits = all.map(|(p, folder)| Hit { name: p.rsplit('\\').next().unwrap_or(p).into(), path: format!(r"C:\Users\Public\{p}"), folder });
+    let hits = hits.into_iter().filter(|h| begins(q, &h.name)).collect();
+    let index = match how {
+        Some("off") => Index::Off,
+        Some("building") => Index::Building,
+        _ => Index::Good,
+    };
+    crate::search::files(st, Answer { query: q.into(), hits, within: false, last: true, index });
+    st.looking.settle();
 }
 
 /// Made-up notices of two modules among those of Windows. One of them Windows has as well.

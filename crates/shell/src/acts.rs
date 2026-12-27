@@ -562,6 +562,18 @@ impl App {
         wins::activate(w);
     }
     fn launch(&mut self, id: String, admin: bool) {
+        if let Some(module) = id.strip_prefix(smooth_core::ext::APP) {
+            let Some(ask) = self.st.ext.opens(module) else {
+                // It is off, or there is no Core. The settings have the switch and say what is wrong.
+                let at = self.keyboard();
+                return self.act(Act::Find(module.into(), None), at);
+            };
+            wins::let_forward();
+            self.expect();
+            self.close(false);
+            self.starts(&id);
+            return self.modules.ask(ask, false);
+        }
         self.expect();
         self.close(false);
         self.starts(&id);

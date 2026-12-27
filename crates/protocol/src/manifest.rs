@@ -38,6 +38,20 @@ pub struct Manifest {
     /// What else people may type in Start to find it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<String>,
+    /// It has a window that people open like an app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<Window>,
+}
+
+/// With this the module stands among the apps, under its name and with the icon of its program. It can be pinned, and its windows belong
+/// to that icon.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    /// Called without any input. It opens another window if there is one already.
+    pub command: String,
+    /// What people also call it. In Start it stands just below an app that is really called so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -148,7 +162,7 @@ impl std::fmt::Display for Finding {
     }
 }
 
-const TOP: &[&str] = &["id", "name", "version", "protocol", "program", "data_version", "commands", "events", "settings", "shortcuts", "needs", "words"];
+const TOP: &[&str] = &["id", "name", "version", "protocol", "program", "data_version", "commands", "events", "settings", "shortcuts", "needs", "words", "window"];
 const LISTS: [(&str, &[&str]); 5] = [
     ("commands", &["name", "about", "input", "destructive", "sensitive", "search", "words"]),
     ("events", &["name", "about"]),
@@ -240,6 +254,19 @@ impl Manifest {
                 }
             }
         }
+        if let Some(w) = &self.window {
+            match self.command(&w.command) {
+                None => out.push(Finding::error("window", format!("there is no command \"{}\"", w.command))),
+                Some(c) => {
+                    if let Err(why) = c.check_input(&Value::Null) {
+                        out.push(Finding::error("window", format!("it is opened without any input: {why}")));
+                    }
+                    if c.destructive {
+                        out.push(Finding::error("window", "a destructive command opens no window, because nobody was asked"));
+                    }
+                }
+            }
+        }
         unique(&mut out, "events", self.events.iter().map(|e| e.name.as_str()));
 
         unique(&mut out, "settings", self.settings.iter().map(|s| s.key.as_str()));
@@ -301,6 +328,9 @@ fn unknown_fields(value: &Value, out: &mut Vec<Finding>) {
         }
     };
     look(String::new(), value, TOP);
+    if let Some(w) = value.get("window") {
+        look("window".into(), w, &["command", "words"]);
+    }
     for (list, known) in LISTS {
         for (i, v) in value.get(list).and_then(Value::as_array).into_iter().flatten().enumerate() {
             look(format!("{list}[{i}]"), v, known);
@@ -468,6 +498,21 @@ mod tests {
         assert_eq!(serde_json::from_value::<Manifest>(serde_json::to_value(&m).unwrap()).unwrap(), m);
     }
 
+    #[test]
+    fn a_window_is_opened_without_a_question_and_without_input() {
+        let with = |w: Value| {
+            let mut v = good();
+            v["commands"].as_array_mut().unwrap().push(json!({ "name": "look", "about": "Looks.", "input": { "type": "object", "required": ["at"], "properties": { "at": { "type": "string" } } } }));
+            v["window"] = w;
+            v
+        };
+        let (m, found) = Manifest::read(&with(json!({ "command": "start", "words": ["demo window"], "size": 3 })).to_string()).unwrap();
+        assert_eq!((m.window.unwrap().command.as_str(), found.len()), ("start", 1), "what it does not know is only told: {found:?}");
+        for command in ["nothing", "forget", "look"] {
+            let e = errors(&with(json!({ "command": command })));
+            assert_eq!((e.len(), e[0].at.as_str()), (1, "window"), "{command}");
+        }
+    }
     #[test]
     fn manifest_mistakes_are_found_where_they_are() {
         for (at, value) in [

@@ -128,8 +128,10 @@ impl Client {
             let input = json!(SearchInput { query: query.into() });
             let (tell, query) = (self.inner.tell.clone(), query.to_string());
             conn.call_then(Call::new(&module.clone(), &command, input), move |u| {
-                if let Update::Done(Outcome::Ok { value }) = u {
-                    tell(Told::Found(query.clone(), module.clone(), ext::found(&value)));
+                // Also if it has failed: the person sees that nobody is waited for any more.
+                if let Update::Done(o) = u {
+                    let rows = if let Outcome::Ok { value } = o { ext::found(&value) } else { vec![] };
+                    tell(Told::Found(query.clone(), module.clone(), rows));
                 }
             })
         };
@@ -366,8 +368,9 @@ impl Inner {
 
     fn look_up_settings(&self, conn: &Connection, id: &str) {
         let (tell, id) = (self.tell.clone(), id.to_string());
-        manifest(conn, &id.clone(), move |m| {
-            tell(Told::News(News::Listed(id.clone(), ext::Listed::of(&m))));
+        manifest(conn, &id.clone(), move |m, folder| {
+            let program = folder.map(|f| std::path::Path::new(&f).join(&m.program).to_string_lossy().replace('/', "\\"));
+            tell(Told::News(News::Listed(id.clone(), ext::Listed { program, ..ext::Listed::of(&m) })));
             tell(Told::News(News::Settings(id.clone(), m.settings)));
         });
     }
@@ -375,15 +378,18 @@ impl Inner {
     /// Which commands a module has, and which of them need a question first.
     fn look_up(&self, conn: &Connection, id: &str) {
         let (tell, id) = (self.tell.clone(), id.to_string());
-        manifest(conn, &id.clone(), move |m| tell(Told::News(News::Commands(id.clone(), m.commands))));
+        manifest(conn, &id.clone(), move |m, _| tell(Told::News(News::Commands(id.clone(), m.commands))));
     }
 }
 
-fn manifest(conn: &Connection, id: &str, then: impl Fn(Manifest) + Send + 'static) {
+/// Its manifest and its folder.
+fn manifest(conn: &Connection, id: &str, then: impl Fn(Manifest, Option<String>) + Send + 'static) {
     conn.call_then(Call::new(CORE, MODULE_MANIFEST, json!(ModuleInput { module: id.into() })), move |u| {
         if let Update::Done(Outcome::Ok { value }) = u {
+            // Where it lies is no part of the manifest: only Core knows it.
+            let folder = value["folder"].as_str().map(str::to_string);
             if let Ok(m) = serde_json::from_value::<Manifest>(value) {
-                then(m);
+                then(m, folder);
             }
         }
     });
@@ -516,6 +522,9 @@ mod tests {
         bar.search("boat", vec![("demo".into(), "find".into())]);
         let Told::Found(q, m, rows) = told.recv_timeout(SOON).unwrap() else { panic!() };
         assert_eq!((q.as_str(), m.as_str(), rows[0].title.as_str()), ("boat", "demo", "boat"));
+        // One that cannot answer is not waited for.
+        bar.search("boat", vec![("demo".into(), "nothing".into())]);
+        assert_eq!(told.recv_timeout(SOON).unwrap(), Told::Found("boat".into(), "demo".into(), vec![]));
         let delete = Ask { module: "demo".into(), label: "Delete".into(), command: "delete".into(), input: Value::Null };
         for (sure, ok) in [(false, false), (true, true)] {
             bar.ask(delete.clone(), sure);

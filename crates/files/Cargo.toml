@@ -21,6 +21,10 @@ serde_json.workspace = true
 windows = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_System_WindowsProgramming"] }
 windows-core.workspace = true
 
+[build-dependencies]
+# The icon, by which the window is known in Start and on the bar.
+winresource = "0.1"
+
 [dev-dependencies]
 mantel-check = { path = "../check" }
 # Core itself, to see what becomes of a job when that stops the module.
