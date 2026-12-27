@@ -355,6 +355,12 @@ impl Drop for Encoder {
         unsafe {
             let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
             let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            if self.on_the_card() {
+                // NVIDIA's still works on a thread of its own when it has said that all is done, and brings the program down if it is
+                // shut down meanwhile. It gives no sign when that is over: without this wait it happened in about one of twelve cuts on
+                // a busy computer.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             // Those on the card wait for their next event otherwise, and never go.
             if let Ok(s) = self.mft.cast::<IMFShutdown>() {
                 let _ = s.Shutdown();
