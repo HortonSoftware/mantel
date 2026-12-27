@@ -294,6 +294,22 @@ pub fn process_path(pid: u32) -> Option<String> {
         Some(String::from_utf16_lossy(&b[..n as usize]))
     }
 }
+/// Who has started each process.
+pub fn parents() -> std::collections::HashMap<u32, u32> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut all = std::collections::HashMap::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return all };
+        let mut p = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut p);
+        while more.is_ok() {
+            all.insert(p.th32ProcessID, p.th32ParentProcessID);
+            more = Process32NextW(snap, &mut p);
+        }
+        let _ = CloseHandle(snap);
+    }
+    all
+}
 /// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
 pub fn sha256(b: &[u8]) -> String {
     use windows::Win32::Security::Cryptography::*;

@@ -75,6 +75,12 @@ For the same reason a spring from a value to the same value is not started at al
 
 If Windows is set to show no animations, values jump and only short fades remain.
 
+## Volume of one app
+
+The wheel over an app on the bar changes the volume of that app only, 5 of 100 a notch, and for a moment the dot below its icon is a line that shows how loud it is. At 0 it is muted, and one notch up it can be heard again. An app that has no sound open does nothing. Elsewhere on the bar the wheel does what it did. The settings have a switch, `bar.wheel_volume`.
+
+All sounds of an app move together, each by the same step from where it is: those of its windows, of its program under the same name, and of the helpers it has started, except helpers that have a window of their own or belong to such a one. Two apps that are the same program are told apart by the process of their windows. A page that a browser shows as an app has the sound of the browser, so the two move together (`platform/audio.rs`).
+
 ## Painting
 
 A view is a function `fn(&mut Ui)`. It draws itself and, in the same pass, records what it is made of: clickable spots with their action and

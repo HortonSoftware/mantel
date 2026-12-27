@@ -13,6 +13,7 @@ authors = ["Smooth contributors"]
 mantel-protocol = { path = "crates/protocol" }
 mantel-hub = { path = "crates/hub" }
 mantel-kit = { path = "crates/kit" }
+mantel-browser = { path = "crates/browser" }
 smooth-shapes = { path = "crates/shapes" }
 smooth-core = { path = "crates/core" }
 smooth-motion = { path = "crates/motion" }

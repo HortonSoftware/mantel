@@ -1,0 +1,23 @@
+[package]
+name = "mantel-downloads"
+description = "Module: what the browser and Steam are loading, in the bar"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_downloads"
+
+[[bin]]
+name = "mantel-downloads"
+path = "src/main.rs"
+
+[dependencies]
+mantel-protocol.workspace = true
+mantel-browser.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+mantel-check = { path = "../check" }
+mantel-browser = { workspace = true, features = ["lab"] }

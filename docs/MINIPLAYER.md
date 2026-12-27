@@ -1,0 +1,53 @@
+# Mini player
+
+Takes the browser tab with the playing video into a small window above everything, and puts it back. It is the very tab: its login, place in the video and sound go along, and nothing is loaded again.
+
+While a video plays that can be taken, the bar has a button for it beside what is playing, and a line in its menu. The same again puts it back. There is a shortcut without keys; the person picks them in the settings.
+
+## Setting it up
+
+While it is on, the module is written down for Chrome (and Edge, if it is there) under `HKCU\Software\…\NativeMessagingHosts\mantel.miniplayer`. *Set up the mini player* in the menu of the bar opens a window with the one step that no program may do: loading the folder `extension` under `chrome://extensions`. The window closes by itself once the extension has been here.
+
+It is the same extension that [Downloads](DOWNLOADS.md) uses. Whoever has loaded it for one of the two has it for both.
+
+The entry is there only while the module runs. Switching it off takes it away; the extension stays in Chrome until the person removes it, and does nothing without a module.
+
+## How it works
+
+```
+Core ── module ══ pipe ══ the same program, started by Chrome ── extension ── page
+           └── place, size and shape of the small window, from outside
+```
+
+- **The extension** (`crates/browser/extension`) moves the tab into a popup window and back: `back.js`. `page.js` lifts the player into the top layer of its page, where it fills the window without being moved in the page, and draws the controls.
+- **The module** dresses that window: on top, no place in the taskbar or Alt+Tab, and a region that leaves only the page, with round corners. It also moves and resizes it while the person pulls, because with the frame Chrome's own edges are cut away. While no video is out it sleeps.
+- The pipe is `\\.\pipe\mantel.miniplayer-<SID>` and lets in this user only.
+
+## Home
+
+The place is written down before the tab leaves: window, neighbours, pin, group. It becomes the active tab again only if nobody has chosen another meanwhile. If its window is gone, it gets a new one where the old one was.
+
+| What ends | What happens |
+| --- | --- |
+| The module, Core, or the program in between | The extension notices and takes the tab home |
+| The extension | The page undoes itself. If the window stays, the module gives it its frame back and takes it off the top |
+| Chrome | The next start brings the tab back into its window; the page loads again, as after any restart |
+| Module and extension at the same moment | Nobody is left. The window stays on top until it is closed |
+
+## What it sees
+
+- Only tabs that make a sound, and of these only YouTube. The button of the extension in Chrome has a switch for all sites.
+- To the module goes: whether a video plays, its shape, and where the person pulls. No address and no title. Nothing is logged.
+- For the way home after a restart of Chrome the extension keeps a hash of the address, only while the tab is out.
+
+## Limits
+
+- Advertisements are left alone: while YouTube shows one, its own controls are there, and ours that would pass over it are not. On other sites this cannot be known.
+- A real full-screen game covers it. The page cannot go to full screen while it is out.
+- Closing the window with Alt+F4 or Ctrl+W closes the tab, as in any window of Chrome.
+- The window has no shadow, and its corners are cut without smoothing.
+- Sound-only pages, muted tabs and protected videos are not offered or not tried.
+
+## Trying it
+
+`cargo test -p mantel-miniplayer --test browser -- --ignored` drives a silent Chrome for Testing (`MANTEL_TEST_CHROME`) on a desktop that nobody sees, and leaves pictures in `target/pics`. `cargo run -p mantel-miniplayer --example miniplayer-pics` paints the setup window.

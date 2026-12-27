@@ -197,6 +197,8 @@ pub struct App {
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
     pub turned: i32,
+    /// The same over an app, and which one.
+    pub turned_app: (String, i32),
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
     pub focus: Option<(isize, Slot, Place)>,
@@ -340,6 +342,7 @@ impl App {
             switch_cursor: None,
             key_used: false,
             turned: 0,
+            turned_app: Default::default(),
             grab: crate::input::Grab::None,
             focus_tray: false,
             focus: None,
@@ -582,7 +585,14 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.called.as_ref().map(|c| c.1), self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [
+            self.st.called.as_ref().map(|c| c.1),
+            self.st.volume_until,
+            self.st.app_level.as_ref().map(|l| l.2),
+            self.st.toast.as_ref().map(|t| t.until),
+            self.st.code.as_ref().map(|c| c.until),
+            self.st.shot.map(|s| s.until),
+        ];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -653,6 +663,10 @@ impl App {
                     }
                 }
                 self.shot_expires();
+                if self.st.app_level.as_ref().is_some_and(|l| l.2 <= now) {
+                    self.st.app_level = None;
+                    self.dirty |= topic::APPS;
+                }
                 self.dirty |= topic::PILL | topic::NOTES;
             }
             Tick::Paste => self.go_on_pasting(),
@@ -1032,6 +1046,11 @@ impl App {
             Msg::Sound(s) => {
                 // While a slider is being dragged it knows better.
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
+                if let Some(t) = s.turned.as_ref().filter(|t| st.sound.turned.as_ref() != Some(t)) {
+                    st.app_level = Some((t.app.clone(), t.level, Instant::now() + Duration::from_millis(1500)));
+                    st.sound.turned = s.turned.clone();
+                    self.dirty |= topic::APPS;
+                }
                 if !mine && st.sound != s {
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
                     st.sound = s;

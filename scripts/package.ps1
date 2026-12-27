@@ -6,7 +6,7 @@
 # Installs and starts nothing. ASCII only, because Windows PowerShell 5.1 reads a script without a mark as something else.
 param(
     # Folders in crates\ that have a module.json. One that is not there yet is left out, and named.
-    [string[]] $Modules = @('capture', 'library', 'recording', 'google', 'send', 'clicker', 'phone'),
+    [string[]] $Modules = @('capture', 'library', 'recording', 'google', 'send', 'clicker', 'phone', 'miniplayer', 'downloads'),
     [string] $Root = (Split-Path $PSScriptRoot -Parent),
     [string] $Out = '',
     # Where the programs are, once they are built.
@@ -68,6 +68,10 @@ try {
         New-Item -ItemType Directory -Path $folder | Out-Null
         Copy-Program $m.Program $folder
         Copy-Item -LiteralPath $m.Manifest -Destination (Join-Path $folder 'module.json')
+        # The one extension for the browser lies beside each module that talks to it. The person loads any one of them.
+        if (Select-String -LiteralPath (Join-Path (Split-Path $m.Manifest) 'Cargo.toml') -Pattern '^mantel-browser' -Quiet) {
+            Copy-Item -LiteralPath (Join-Path $Root 'crates\browser\extension') -Destination $folder -Recurse
+        }
     }
     New-Item -ItemType Directory -Path (Join-Path $new 'tools') | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'import-toru.ps1') -Destination (Join-Path $new 'tools\import-toru.ps1')

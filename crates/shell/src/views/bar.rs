@@ -505,7 +505,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
-            if !t.windows.is_empty() {
+            if let Some(v) = st.app_level.as_ref().filter(|l| l.0 == t.id).map(|l| l.1) {
+                // In the place of the dot, for a moment.
+                if let Some(s) = ui.out.spots.last_mut() {
+                    s.detail = format!("{} {}", tr("Volume"), percent(v));
+                }
+                ui.out.sprites.push(Sprite { key: format!("level:{}", t.id), r: rect(r.cx() - 14.0, r.bottom() - 6.5, 28.0, 4.0), draw: Drawn::Level(v), magnify: false });
+            } else if !t.windows.is_empty() {
                 let w = if on {
                     16.0
                 } else if t.windows.len() > 1 {
