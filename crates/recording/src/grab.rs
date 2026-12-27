@@ -262,7 +262,7 @@ mod tests {
     /// Windows closes a capture when its screen goes away. Here only the word of it is made up.
     #[test]
     fn a_screen_that_was_closed_has_to_be_opened_anew_and_a_window_ends() {
-        mantel_kit::system::prepare_thread().unwrap();
+        let _drawing = mantel_kit::system::prepare_thread().unwrap();
         let gfx = mantel_kit::compose::Gfx::new().unwrap();
         let root = gfx.compositor.CreateContainerVisual().unwrap();
         root.SetSize(Vector2 { X: 64.0, Y: 64.0 }).unwrap();
@@ -279,7 +279,7 @@ mod tests {
     /// The real way of the pictures, only that they are of something that is on no screen.
     #[test]
     fn what_windows_draws_ends_up_in_the_file() {
-        mantel_kit::system::prepare_thread().unwrap();
+        let _drawing = mantel_kit::system::prepare_thread().unwrap();
         let gfx = mantel_kit::compose::Gfx::new().unwrap();
         let c = &gfx.compositor;
         let root = c.CreateContainerVisual().unwrap();

@@ -320,7 +320,7 @@ mod tests {
 
     #[test]
     fn buttons_reach_the_session_and_the_rest_draws() {
-        mantel_kit::system::prepare_thread().unwrap();
+        let _drawing = mantel_kit::system::prepare_thread().unwrap();
         let gfx = Gfx::new().unwrap();
         // The tools are on the second screen, which is at 150 percent and begins at negative numbers.
         let shot = |a: Area, scale: f32| Shot { screen: Screen { area: a, scale }, bgra: vec![200; (a.w * a.h * 4) as usize] };
