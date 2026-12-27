@@ -683,7 +683,15 @@ impl Session {
             Key::Escape if self.selected.is_some() => self.selected = None,
             Key::Escape => return Some(Out::Discard),
             _ if self.busy() && !matches!(key, Key::Left | Key::Right | Key::Up | Key::Down) => {}
-            Key::Enter if self.chosen() => return self.act(if self.places { Do::Places } else if self.record.is_some() { Do::Record } else { Do::Copy }),
+            Key::Enter if self.chosen() => {
+                return self.act(if self.places {
+                    Do::Places
+                } else if self.record.is_some() {
+                    Do::Record
+                } else {
+                    Do::Copy
+                })
+            }
             Key::Enter => self.choose(self.under()),
             Key::Delete | Key::Backspace => {
                 if let Some(i) = self.selected.take() {
