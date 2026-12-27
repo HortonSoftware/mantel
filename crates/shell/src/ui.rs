@@ -65,6 +65,8 @@ pub mod g {
     pub const PUZZLE: char = '\u{EA86}';
     pub const APPS: char = '\u{E71D}';
     pub const INFO: char = '\u{E946}';
+    /// It leads out of the bar.
+    pub const OPENS: char = '\u{E8A7}';
     pub const LINK: char = '\u{E71B}';
     pub const SHIELD: char = '\u{EA18}';
     pub const PICTURE: char = '\u{E8B9}';

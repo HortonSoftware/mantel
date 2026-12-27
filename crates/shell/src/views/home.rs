@@ -19,7 +19,7 @@ const LIST: f32 = 186.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    let ours = [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications || matches!(st.field, Some(Field::Typed(_))), Tab::Notes)];
+    let ours = [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications || matches!(st.field, Some(Field::Typed(_))) || st.whole.is_some(), Tab::Notes)];
     ours.into_iter().filter(|t| t.0).map(|t| t.1).chain(st.ext.tabs().map(|t| Tab::Module(t.0))).collect()
 }
 /// The tab on show; the chosen one may have been switched off.
@@ -286,12 +286,26 @@ const SAID: f32 = 66.0;
 /// Beside the words are the icon and the cross.
 const BESIDE: f32 = 82.0;
 fn entry_height(st: &State, sh: &Shared, e: &Entry, w: f32) -> f32 {
-    let Entry::Module { at, .. } = e else { return NOTE };
-    let Some(n) = st.notice(at).filter(|n| !n.buttons.is_empty()) else { return NOTE };
-    let Some((f, b)) = st.answering(at, n) else { return NOTE + 36.0 };
+    let shut = || NOTE - WORDS + whole(st, sh, e, w - BESIDE).map_or(WORDS, |s| s.1);
+    let Entry::Module { at, .. } = e else { return shut() };
+    let Some(n) = st.notice(at).filter(|n| !n.buttons.is_empty()) else { return shut() };
+    let Some((f, b)) = st.answering(at, n) else { return shut() + 36.0 };
     let words = said(sh, b, w - BESIDE).map_or(WORDS, |s| s.1);
     let why = st.sent.get(&f).is_some_and(|s| s.why.is_some());
     NOTE - WORDS + words + 36.0 + 42.0 + if why { 20.0 } else { 0.0 }
+}
+/// The words of a line as they are, and how high they are. `None`: it has none.
+fn all(st: &State, sh: &Shared, e: &Entry, w: f32) -> Option<(String, f32)> {
+    let text = match e {
+        Entry::Windows(id) => st.notes.iter().find(|n| n.id == *id)?.body.trim(),
+        Entry::Module { at, .. } => st.notice(at)?.text.as_deref()?.trim(),
+    };
+    let h = sh.measure(text, 12.0, 400, Some(w)).1.ceil() + 2.0;
+    (!text.is_empty()).then(|| (text.to_string(), h.max(WORDS)))
+}
+/// The same for the one that somebody has opened up.
+fn whole(st: &State, sh: &Shared, e: &Entry, w: f32) -> Option<(String, f32)> {
+    st.is_whole(e).then(|| all(st, sh, e, w))?
 }
 /// What was said before, as much of the end of it as there is room for, and how high that is.
 fn said(sh: &Shared, b: &NoticeButton, w: f32) -> Option<(String, f32)> {
@@ -394,20 +408,31 @@ pub fn body(ui: &mut Ui) {
                 r.h = NOTE;
                 // One or the other: a notification of Windows, or a notice of a module.
                 let (mut note, mut notice) = (None, None);
+                let leads;
                 let (app, title, body, when, act, away) = match e {
                     Entry::Windows(id) => {
                         let Some(n) = st.notes.iter().find(|n| n.id == *id) else { continue };
                         note = Some(n);
+                        leads = st.note_leads(n);
                         (&n.app, &n.title, n.body.as_str(), ago(st, n.at), Act::NoteOpen(n.id), Act::NoteDismiss(n.id))
                     }
-                    Entry::Module { at, twin } => {
+                    Entry::Module { at, .. } => {
                         let Some(n) = st.notice(at) else { continue };
                         notice = Some((at, n));
-                        let (text, ask) = (n.text.as_deref().unwrap_or(""), super::module::notice_ask(at, n));
-                        let act = if ask.is_some() || twin.is_some() { Act::Notice(at.clone(), ask) } else { Act::None };
-                        (&n.source, &n.title, text, ago(st, (n.time / 1000) as i64), act, Act::NoticeDismiss(at.clone()))
+                        leads = st.leads(at, n);
+                        let text = n.text.as_deref().unwrap_or("");
+                        (&n.source, &n.title, text, ago(st, (n.time / 1000) as i64), st.click(at, n), Act::NoticeDismiss(at.clone()))
                     }
                 };
+                // One that leads nowhere opens up, if it has more to say than what is seen.
+                let act = match leads {
+                    true => act,
+                    false if st.is_whole(e) || all(st, sh, e, r.w - BESIDE).is_some_and(|a| a.1 > WORDS + 1.0) => Act::Unfold(e.clone()),
+                    false => Act::None,
+                };
+                if st.is_whole(e) {
+                    ui.out.goal = Some(hit);
+                }
                 let still = matches!(act, Act::None);
                 let s = ui.spot(hit, &format!("{app}: {title}. {body}"), 12.0, act);
                 if still {
@@ -417,7 +442,7 @@ pub fn body(ui: &mut Ui) {
                 let icon = r.cut_left(34.0).center(32.0, 32.0);
                 r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), away);
-                let mut w = 56.0;
+                let (mut w, mut left) = (56.0, r.right() - 6.0 - ui.p.measure(&when, 11.5, 400).ceil());
                 ui.right(&when, rect(r.right() - w - 4.0, r.y + 8.0, w, 16.0), 11.5, 400, c.faint);
                 // The icon of a module does not say which app it speaks for. Without other words the second line does.
                 if notice.is_some() && !body.is_empty() {
@@ -425,11 +450,18 @@ pub fn body(ui: &mut Ui) {
                     let from = (ui.p.measure(app, 11.5, 400).ceil() + 2.0).min(120.0);
                     ui.right("·", rect(end - 10.5, r.y + 8.0, 8.0, 16.0), 11.5, 400, c.faint);
                     ui.right(app, rect(end - 10.0 - from, r.y + 8.0, from, 16.0), 11.5, 400, c.faint);
-                    w = w.max(r.right() - 4.0 - (end - 10.0 - from));
+                    left = end - 10.0 - from;
+                    w = w.max(r.right() - 4.0 - left);
+                }
+                // A small sign says that a click opens something.
+                if leads {
+                    ui.p.icon(g::OPENS, rect(left - 16.0, r.y + 10.5, 11.0, 11.0), 10.5, c.faint);
+                    w = w.max(r.right() - 4.0 - (left - 16.0));
                 }
                 ui.text(title, rect(r.x, r.y + 6.0, r.w - w - 8.0, 20.0), 13.0, 600, c.text);
                 let answer = notice.and_then(|(at, n)| st.answering(at, n));
                 let before = answer.and_then(|(_, b)| said(sh, b, r.w));
+                let before = before.or_else(|| whole(st, sh, e, r.w).filter(|_| answer.is_none()));
                 let (body, high) = match before {
                     Some(s) => s,
                     None if body.is_empty() => (app.clone(), WORDS),

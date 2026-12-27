@@ -308,6 +308,7 @@ lie behind another, the way there, how long, swiping, opening the stack under th
 - The stack is Mantel's own. While it is out, `wins::corner_guests` looks a few times a second for the banner of Windows and the cards of other programs with
   rust-toast in the same corner; the stack stands beside them, and stays there until its last card has gone.
 - A click does what the card said when it was drawn, even if its notice has changed since.
+- A small arrow says that a click opens something. Without one the click dismisses nothing: the list opens with all of the text.
 - The pill keeps what is not a notification: a code, a call, music, a timer, activities.
 
 **Commands.** One that the manifest calls destructive is asked about first, in a menu, and only then sent as `confirmed`. How a command ended is said

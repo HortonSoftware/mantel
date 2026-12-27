@@ -44,6 +44,7 @@ fun seen(o: JSONObject) = Seen(
     o.optBoolean("quiet"), o.optBoolean("once"), o.optString("trial").ifEmpty { null },
     o.optJSONArray("acts")?.map { a -> (a as JSONObject).let { Act(it.getString("id"), it.getString("label"), it.optBoolean("text")) } }.orEmpty(),
     o.optJSONArray("lines")?.map { it as String }.orEmpty(),
+    o.optString("site").ifEmpty { null }, o.optBoolean("stays"),
 )
 
 /** The conversations that the PC plays, too (`crates/phone/tests/samples.rs`), here from the side of the phone. */
@@ -106,10 +107,11 @@ class Samples {
     @Test fun broken() = play("broken")
     @Test fun ring() = play("ring")
     @Test fun clip() = play("clip")
+    @Test fun place() = play("place")
     @Test fun oldPc() = play("old-pc")
     /** `old-phone` is what the first app says. Only the PC plays it. */
     @Test fun allOfThemArePlayed() =
-        assertEquals(setOf("day", "away", "changed", "test", "access", "reply", "broken", "ring", "clip", "old-pc", "old-phone"), folder.list()!!.filter { it.endsWith(".jsonl") }.map { it.removeSuffix(".jsonl") }.toSet())
+        assertEquals(setOf("day", "away", "changed", "test", "access", "reply", "broken", "ring", "clip", "place", "old-pc", "old-phone"), folder.list()!!.filter { it.endsWith(".jsonl") }.map { it.removeSuffix(".jsonl") }.toSet())
 
     companion object { const val START = 1790000000000 }
 }

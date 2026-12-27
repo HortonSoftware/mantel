@@ -97,6 +97,7 @@ fn notice(l: &Load, time: u64) -> Notice {
         show: Show::Card,
         action: (n.state == State::Done).then(|| act(if steam { "show" } else { "open" }, l.id)),
         buttons,
+        leads: None,
         dismiss: act("hide", l.id),
     }
 }

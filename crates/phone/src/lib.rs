@@ -6,6 +6,7 @@
 //! - [`engine`]: connecting, and when what is done. [`alarm`]: sleeping until a time or a word.
 //! - [`record`]: when the link was up and how long a dismissal took. [`keep`]: what lies on the disk, protected by Windows.
 //! - [`clip`]: text on the clipboard, only when somebody asks for it.
+//! - [`places`]: where a click leads on the PC. [`out`]: opening an address from a text.
 //! - [`show`]: what the bar gets. [`module`]: the commands. [`window`]: the one window.
 //!
 //! What the notifications say is only in memory. Nothing here writes a log.
@@ -16,7 +17,9 @@ pub mod desk;
 pub mod engine;
 pub mod keep;
 pub mod module;
+pub mod out;
 pub mod pair;
+pub mod places;
 pub mod record;
 pub mod show;
 pub mod talk;

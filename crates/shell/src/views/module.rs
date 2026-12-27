@@ -98,22 +98,52 @@ pub fn notice_buttons(ui: &mut Ui, sh: &Shared, at: &ItemRef, n: &Notice, r: Rec
             inner.cut_left(6.0);
         }
         // A little more than was measured, or the last letter could become three dots.
-        ui.text(&b.label, rect(inner.x, inner.y, inner.w + 2.0, inner.h), 12.5, 600, fg);
+        let label = whose(sh, &b.label, inner.w);
+        ui.text(&label, rect(inner.x, inner.y, inner.w + 2.0, inner.h), 12.5, 600, fg);
         let name = format!("{}: {}", b.label, n.title);
         ui.spot(r, &name, r.h / 2.0, Act::Notice(at.clone(), Some(Ask::new(&at.module, &b.label, &b.action))));
     }
 }
+fn website(label: &str) -> bool {
+    smooth_core::ext::item::host(&format!("https://{}", label.trim_start_matches(['\u{2026}', '.']))).is_some()
+}
+/// The name of a website is cut at its start: the end says whose it is, and a stranger may have chosen the rest.
+fn whose(sh: &Shared, label: &str, w: f32) -> String {
+    let wide = |s: &str| sh.measure(s, 12.5, 600, None).0.ceil() > w;
+    if !website(label) || !wide(label) {
+        return label.into();
+    }
+    let name = label.trim_start_matches('\u{2026}');
+    let ends = name.char_indices().skip(1).map(|(i, _)| format!("\u{2026}{}", &name[i..]));
+    ends.into_iter().find(|s| !wide(s)).unwrap_or_default()
+}
 /// Where the buttons of a notice are, from the left edge of `r` on.
 pub fn button_places(sh: &Shared, n: &Notice, r: Rect, most: f32) -> Vec<Rect> {
-    let count = n.buttons.len() as f32;
+    let mut all: Vec<f32> = n.buttons.iter().map(|b| sh.measure(&b.label, 12.5, 600, None).0.ceil() + 24.0 + if b.icon.is_some() { 20.0 } else { 0.0 }).collect();
+    let (count, mut left) = (all.len(), most - (all.len() as f32 - 1.0) * 6.0);
+    // Whose website it is has to be read, so that takes its room first, up to half. Then from the left: the first matters most.
+    let site = n.buttons.iter().position(|b| website(&b.label)).filter(|_| count > 1);
+    let order = site.into_iter().chain((0..count).filter(|i| Some(*i) != site));
+    for (done, i) in order.enumerate() {
+        let after = (count - done - 1) as f32;
+        let fair = left / (after + 1.0);
+        let most = match site {
+            Some(s) if s == i => left / 2.0,
+            // The others need room for at least their icon and a letter.
+            Some(_) => (left - after * 58.0).max(fair),
+            // Without one all have the same right to it.
+            None => (most - (count as f32 - 1.0) * 6.0) / count as f32,
+        };
+        all[i] = all[i].min(most);
+        left -= all[i];
+    }
     let mut x = r.x;
-    let one = |b: &NoticeButton| {
-        let w = (sh.measure(&b.label, 12.5, 600, None).0.ceil() + 24.0 + if b.icon.is_some() { 20.0 } else { 0.0 }).min((most - (count - 1.0) * 6.0) / count);
+    let one = |w: f32| {
         let place = rect(x, r.y, w, r.h);
         x += w + 6.0;
         place
     };
-    n.buttons.iter().map(one).collect()
+    all.into_iter().map(one).collect()
 }
 /// What a click on it asks for, if it leads anywhere.
 pub fn notice_ask(at: &ItemRef, n: &Notice) -> Option<Ask> {
@@ -852,6 +882,72 @@ mod tests {
         for s in &spots {
             assert!(matches!(s.act, Act::NotesClear) || rows.iter().any(|r| s.r.x >= r.x && s.r.right() <= r.right() && s.r.y >= r.y && s.r.bottom() <= r.bottom()), "{} {:?}", s.label, s.r);
         }
+    }
+
+    #[test]
+    fn a_website_on_a_button_never_loses_its_end() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let sh = &gfx.shared;
+        assert_eq!(whose(sh, "harbour.example", 500.0), "harbour.example");
+        for name in ["bank.example.com.harbour.example", "\u{2026}k.example.com.harbour.example"] {
+            let s = whose(sh, name, 80.0);
+            assert!(s.starts_with('\u{2026}') && s.ends_with("r.example") && s.chars().count() < 16, "{s}");
+        }
+        assert_eq!(whose(sh, "Mark as read, all of them", 40.0), "Mark as read, all of them", "the drawing cuts words at the end");
+        // It is read first, and all of them stay within their room, however many websites a module names.
+        let long = "bank.example.com.harbour.example";
+        for labels in [vec!["Reply", "Mark as read", "harbour.example"], vec!["Reply to them all", "Mark as read", long], vec![long, long, "Reply"], vec![long, long, long], vec![long]] {
+            let all: Vec<_> = labels.iter().map(|l| json!({ "label": l, "action": { "command": "x" } })).collect();
+            let n: Notice = serde_json::from_value(json!({ "source": "Chat", "title": "Ola", "time": 1, "buttons": all, "dismiss": { "command": "x" } })).unwrap();
+            let p = button_places(sh, &n, rect(0.0, 0.0, 296.0, 26.0), 296.0);
+            assert!(p.iter().all(|r| r.w >= 0.0) && p.last().unwrap().right() <= 296.5, "{labels:?} {p:?}");
+            if labels[2 % labels.len()] == "harbour.example" {
+                assert_eq!(whose(sh, "harbour.example", p[2].w - 24.0), "harbour.example");
+                assert!(p[0].w >= sh.measure("Reply", 12.5, 600, None).0 + 24.0, "the reply is whole, too");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_that_leads_nowhere_opens_up_to_all_of_its_text() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let notice = |time: u64, text: &str, leads: serde_json::Value| json!({ "item": "notice", "source": "Chat", "title": "Ola", "text": text, "time": time, "leads": leads, "dismiss": { "command": "hide" } });
+        let long = "Words that go on and on. ".repeat(20);
+        let mut st = state(
+            json!({ "long": notice(3000, &long, json!(null)), "short": notice(2000, "Short", json!(null)), "leads": notice(1000, &long, json!({ "to": [{ "link": "https://chat.example/" }] })) }),
+        );
+        st.gather();
+        st.tab = crate::state::Tab::Notes;
+        let look = |st: &State| {
+            let (list, h) = out(&gfx, st, &What::Home).body.unwrap();
+            let mut o = Out::default();
+            gfx.offscreen(list.w as u32, h as u32, 1.0, |p| {
+                let mut ui = Ui::new(p, st, Ctx { apps: 4, monitor: 0, w: 1000.0, h: 900.0 });
+                crate::views::body(&mut ui, &What::Home);
+                o = ui.out;
+            })
+            .unwrap();
+            (o, h, list.w)
+        };
+        let (o, low, w) = look(&st);
+        let rows: Vec<_> = o.spots.iter().filter(|s| s.r.w > w - 1.0).collect();
+        assert!(matches!(&rows[0].act, Act::Unfold(_)) && matches!(rows[1].act, Act::None) && matches!(&rows[2].act, Act::Lead(..)));
+        let Act::Unfold(e) = rows[0].act.clone() else { panic!() };
+        st.whole = Some(e);
+        let (o, high, _) = look(&st);
+        let row = o.spots.iter().find(|s| matches!(s.act, Act::Unfold(_))).unwrap();
+        assert!(high > low + 60.0 && row.r.h > 120.0 && o.goal == Some(row.r) && o.spots.last().unwrap().r.bottom() <= high, "{low} {high}");
+        // Also where the list of notifications is switched off.
+        st.cfg.home.notifications = false;
+        assert!(out(&gfx, &st, &What::Home).body.is_some());
     }
 
     #[test]

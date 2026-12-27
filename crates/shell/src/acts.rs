@@ -277,6 +277,10 @@ impl App {
             }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).cloned();
+                // Nothing opens, so it is not dealt with either.
+                if note.as_ref().is_some_and(|n| !self.st.note_leads(n)) {
+                    return self.unfold(Entry::Windows(id), at);
+                }
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
@@ -320,14 +324,40 @@ impl App {
                 match (ask, twin) {
                     (Some(a), _) => self.act(Act::Ask(a), at),
                     (None, Some(notify::Note { link: Some(l), .. })) => self.act(Act::Url(l), at),
-                    (None, Some(n)) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
-                    _ => {
-                        self.st.tab = Tab::Notes;
-                        self.act(Act::Open(What::Home), at);
-                    }
+                    (None, Some(n)) if self.st.note_leads(&n) => self.show(&self.st.sender(&n)),
+                    _ => self.unfold(Entry::Module { at: to, twin: None }, at),
                 }
             }
             Act::NoticeDismiss(to) => self.dismiss_notice(&to),
+            Act::Lead(to, lead, settles) => {
+                self.st.drop_card(&to);
+                self.dirty |= topic::NOTES;
+                if let Lead::App(id) = &lead {
+                    if self.st.owner.values().any(|o| o == id) {
+                        self.show(id);
+                        return self.led(&to, settles, true);
+                    }
+                    self.starts(id);
+                }
+                self.expect();
+                self.close(false);
+                let link = self.link.clone();
+                util::thread("open", move || {
+                    let done = match &lead {
+                        Lead::App(id) => apps::launch(id, false),
+                        Lead::Link(l) => util::open(l),
+                    };
+                    link.send(jobs::Msg::Led(to, settles, done));
+                });
+            }
+            Act::Unfold(e) => {
+                if self.st.is_whole(&e) {
+                    self.st.whole = None;
+                    self.dirty |= topic::VIEW | topic::NOTES;
+                } else {
+                    self.unfold(e, at);
+                }
+            }
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy(&c.digits) {
@@ -575,6 +605,24 @@ impl App {
         self.dirty |= topic::TIMER;
         if self.panel() == Some(&What::Start) {
             self.close(true);
+        }
+    }
+    /// It says all that it has to say in the list, which opens for that.
+    fn unfold(&mut self, e: Entry, at: At) {
+        if self.panel() != Some(&What::Home) || self.soft {
+            self.act(Act::Open(What::Home), at);
+        }
+        self.st.tab = Tab::Notes;
+        self.st.whole = Some(e);
+        self.reveal = true;
+        self.dirty |= topic::VIEW | topic::NOTES;
+    }
+    /// Where a notice leads was opened, or was not. Only then it is dealt with, as after a tap on the phone.
+    pub fn led(&mut self, at: &ItemRef, settles: Option<u64>, done: bool) {
+        if !done {
+            self.say(tr("That did not work"), "");
+        } else if settles.is_some_and(|t| self.st.settles(at, t)) {
+            self.dismiss_notice(at);
         }
     }
     fn dismiss_notice(&mut self, at: &ItemRef) {

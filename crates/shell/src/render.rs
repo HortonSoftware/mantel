@@ -139,9 +139,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Notes;
             What::Home
         }
-        "notices" | "notices-more" | "notices-reply" | "notices-kept" => {
+        "notices" | "notices-more" | "notices-reply" | "notices-kept" | "notices-whole" => {
             notices(st);
             st.tab = Tab::Notes;
+            if name == "notices-whole" {
+                st.history.drain(..3);
+                st.whole = st.history.first().cloned();
+            }
             if name == "notices-more" {
                 // What the list has further down.
                 st.history.drain(..5);
@@ -160,7 +164,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Home
         }
-        "card" | "card-notice" | "card-plain" | "card-long" | "card-own" | "card-new" => What::Card(card(st, name.strip_prefix("card-").unwrap_or(""))?),
+        "card" | "card-leads" | "card-nowhere" | "card-notice" | "card-plain" | "card-long" | "card-own" | "card-new" => What::Card(card(st, name.strip_prefix("card-").unwrap_or(""))?),
         "card-clear" => What::ClearCards,
         "start" => What::Start,
         "search" => {
@@ -387,6 +391,8 @@ fn card(st: &mut State, which: &str) -> Option<u64> {
         "notice" => module(st, "mail", "m1"),
         "plain" => module(st, "mail", "m2"),
         "long" => module(st, "phone", "p2"),
+        "leads" => module(st, "phone", "p3"),
+        "nowhere" => module(st, "phone", "p4"),
         "own" => {
             let n = os::notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: "Time is up".into(), body: "25:00".into(), at: 0, face: None, link: None };
             Some(st.show_card(n, To::Sender))
@@ -649,7 +655,7 @@ fn notices(st: &mut State) {
         "m3": { "item": "notice", "source": "Mail", "title": "Olek Kowal", "text": "Are we still on for tomorrow? I can bring the prints.", "icon": { "glyph": "mail" }, "time": now - 240_000, "dismiss": hide }
     });
     let phone = serde_json::json!({
-        "p1": { "item": "notice", "source": "Messages", "title": "Ola", "text": "I am at the north entrance", "time": now - 120_000, "group": "ola", "dismiss": hide },
+        "p1": { "item": "notice", "source": "Messages", "title": "Ola", "text": "I am at the north entrance", "time": now - 120_000, "group": "ola", "dismiss": hide, "leads": { "to": [{ "link": "https://chat.example/" }] } },
         "p2": {
             "item": "notice", "source": "A messenger with a long name", "title": "A title that is far too long to fit beside the time and the name of the app",
             "text": "Words that go on and on, so that they need more than the two lines there are for them in a row of the list, whatever else is in it.",
@@ -658,8 +664,12 @@ fn notices(st: &mut State) {
         },
         "p3": { "item": "notice", "source": "Messages", "title": "Ola", "text": "Where are you?\nWe start at 4:00 PM", "time": now - 60_000, "group": "ola", "dismiss": hide, "buttons": [
             { "label": "Reply", "icon": { "glyph": "reply" }, "action": { "command": "do" }, "field": { "id": "ola", "label": "Reply to Ola", "lines": ["The boat leaves from the second pier, not from the first one as I told you.", "You: Fine, I have the keys", "Where are you?", "We start at 4:00 PM"] } },
-            button("Mark as read", "check", "normal")
-        ] }
+            button("Mark as read", "check", "normal"), button("harbour.example", "link", "normal")
+        ], "leads": { "to": [{ "link": "https://chat.example/" }] } },
+        "p4": {
+            "item": "notice", "source": "Weather", "title": "Wind from the north-west", "time": now - 90_000, "dismiss": hide,
+            "text": "Strong gusts are expected along the coast from the late afternoon on.\nBoats that are not needed should stay in the harbour, and everything loose on the piers should be tied down or brought inside before 4:00 PM.\nThe next report comes in the evening."
+        }
     });
     st.ext.hear(News::On([("mail", "Mail"), ("phone", "Phone")].map(|(i, n)| (i.to_string(), n.to_string())).into()));
     st.ext.hear(News::Items("mail".into(), read(&mail)));

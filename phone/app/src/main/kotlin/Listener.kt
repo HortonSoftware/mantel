@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import app.mantel.phone.link.Seen
+import app.mantel.phone.link.site
 
 /** Android tells it about every notification. What it hides, such as codes for signing in, stays hidden. */
 class Listener : NotificationListenerService() {
@@ -81,6 +82,8 @@ class Listener : NotificationListenerService() {
             trial = trial,
             acts = if (goesOn) emptyList() else Buttons.of(s).map { it.act },
             lines = lines,
+            site = site(s.tag),
+            stays = flags and Notification.FLAG_AUTO_CANCEL == 0,
         )
     }.getOrNull()
     /** Of the phone itself and not of an app. Those have small numbers. */

@@ -27,6 +27,10 @@ data class Seen(
     val acts: List<Act> = emptyList(),
     /** The last lines of a conversation, oldest first. */
     val lines: List<String> = emptyList(),
+    /** The website it is from, if a browser shows it for one. */
+    val site: String? = null,
+    /** A tap leaves it there. */
+    val stays: Boolean = false,
 )
 
 /** `id`: made with `short` from what tells it from all others, also from the same button for another conversation. `text`: it asks for some. */
@@ -53,6 +57,9 @@ data class Notice(val seen: Seen, val id: String, val time: Long) {
             JSONObject().put("id", a.id).put("label", a.label.cut(40)).apply { if (a.text) put("text", true) }
         }))
         if (seen.lines.isNotEmpty()) put("lines", JSONArray(seen.lines.takeLast(5).map { it.cut(300) }))
+        // A PC before 0.3.0 passes over these.
+        seen.site?.let { put("site", it) }
+        if (seen.stays) put("stays", true)
     }
 
     /** What the PC would see. The time alone does not count, unless the app wants to be noticed again. */
@@ -70,6 +77,13 @@ fun sha256(vararg parts: ByteArray): ByteArray = MessageDigest.getInstance("SHA-
 fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 fun String.unhex(): ByteArray? =
     if (length % 2 != 0 || !all { it in '0'..'9' || it in 'a'..'f' }) null else ByteArray(length / 2) { substring(2 * it, 2 * it + 2).toInt(16).toByte() }
+
+/**
+ * The website in the tag of a notification. Chrome and the browsers made from it write `p#https://harbour.example/#…` there
+ * (`notification_id_generator.cc`). The rest of a tag is of the site and never leaves the phone.
+ */
+fun site(tag: String?): String? =
+    tag?.let { Regex("^(?:pb?|n)#(https://[A-Za-z0-9.-]+)/?#").find(it) }?.groupValues?.get(1)?.takeIf { it.length <= 261 }?.plus("/")
 
 /** Stays the same for the same thing and says nothing about it. */
 fun short(text: String) = sha256(text.toByteArray()).hex().take(24)

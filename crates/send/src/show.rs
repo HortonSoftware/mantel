@@ -141,6 +141,7 @@ fn notice(d: &Done) -> Notice {
         show: Show::Card,
         buttons: if there { vec![show] } else { vec![] },
         action: there.then(|| of("show", d)),
+        leads: None,
         dismiss: of("hide", d),
     }
 }

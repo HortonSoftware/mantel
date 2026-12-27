@@ -124,6 +124,11 @@ fn tidy(i: &mut Item) -> bool {
                 line(&mut b.label)
             });
             n.buttons.truncate(MAX_NOTICE_BUTTONS);
+            // The bar opens these, so it looks at them itself.
+            if let Some(l) = &mut n.leads {
+                l.to.retain(|p| p.link.as_ref().map_or(p.app.is_some(), |l| host(l).is_some()));
+            }
+            n.leads.take_if(|l| l.to.is_empty());
             line(&mut n.source) && line(&mut n.title)
         }
         Item::Unknown => false,

@@ -1,0 +1,14 @@
+{"about": "Where a notification is from, and that a tap would leave it there. The settled one is dismissed like any other."}
+{"on": "phone", "do": {"listening": [{"key": "0|example.browser|5|p#https://harbour.example/#1|10104", "pkg": "example.browser", "app": "Browser", "title": "Tide table", "text": "High water at 4:00 PM", "posted": 1790000000000, "site": "https://harbour.example/", "stays": true}]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
+{"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"phone": {"kind": "all", "notices": [{"id": "d8a62fe03e86d3f152ba1e23", "app": "Browser", "package": "example.browser", "title": "Tide table", "text": "High water at 4:00 PM", "time": 1790000000000, "stamp": 1790000000000, "dismissable": true, "site": "https://harbour.example/", "stays": true}]}}
+{"on": "phone", "do": {"posted": {"key": "0|example.browser|5|p#https://harbour.example/#1|10104", "pkg": "example.browser", "app": "Browser", "title": "Tide table", "text": "Low water at 10:00 PM", "posted": 1790000001000, "site": "https://harbour.example/"}}}
+{"phone": {"kind": "posted", "n": 1, "notice": {"id": "d8a62fe03e86d3f152ba1e23", "app": "Browser", "package": "example.browser", "title": "Tide table", "text": "Low water at 10:00 PM", "time": 1790000001000, "stamp": 1790000001000, "dismissable": true, "site": "https://harbour.example/"}}}
+{"pc": {"kind": "got", "n": 1}}
+{"on": "pc", "do": {"hide": "d8a62fe03e86d3f152ba1e23"}}
+{"pc": {"kind": "dismiss", "n": 1, "id": "d8a62fe03e86d3f152ba1e23", "stamp": 1790000001000}}
+{"on": "phone", "do": {"cancelled": ["0|example.browser|5|p#https://harbour.example/#1|10104"], "removed": "0|example.browser|5|p#https://harbour.example/#1|10104"}}
+{"phone": {"kind": "dismissed", "n": 1, "how": "done", "state": "awake"}}
+{"on": "pc", "do": {"answered": "ok", "shows": {}}}
