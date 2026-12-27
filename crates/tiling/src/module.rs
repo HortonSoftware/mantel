@@ -205,7 +205,11 @@ fn float(d: &mut Desk, input: &Value) -> Result<Option<String>, Outcome> {
     let floats = d.floats.clone();
     let Some(id) = d.change(|e| e.active().filter(|_| e.any_on())) else { return Err(failed("There is no window that could be arranged.")) };
     let (now, listed) = (d.engine.floats(id).unwrap_or(false), d.engine.listed(id));
-    let to = input["value"].as_str().unwrap_or(if now { "no" } else { "yes" });
+    let Some(to) = input["value"].as_str() else {
+        // The key is about this window only, and leaves the list alone.
+        d.change(|e| e.set_float(id, !now));
+        return Ok(None);
+    };
     let name = d.world.stem(id);
     let mut list: Vec<String> = floats.into_iter().filter(|p| *p != name).collect();
     if to == "always" {

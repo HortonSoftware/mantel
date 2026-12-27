@@ -37,9 +37,10 @@ pub enum Kind {
 }
 
 impl Facts {
-    /// Over everything, the taskbar included. A maximised window without a frame can look the same, and is not.
+    /// Over everything, the taskbar included. A maximised window does that too if there is no taskbar; only some games are maximised and
+    /// have no frame.
     pub fn full(&self) -> bool {
-        !self.maximised && !self.shell && !self.tool && !self.clear && self.place.covers(&self.screen)
+        !(self.maximised && self.sizable) && !self.shell && !self.tool && !self.clear && self.place.covers(&self.screen)
     }
     pub fn kind(&self, floats: &[String]) -> Kind {
         if !self.sizable || !self.ordinary || self.tool || self.topmost || self.dialog || self.shell || self.above_us {
@@ -84,7 +85,8 @@ mod tests {
         let screen = rect(0, 0, 1920, 1080);
         let f = Facts { place: screen, screen, ..Facts::default() };
         assert!(f.full());
-        assert!(!Facts { maximised: true, ..f.clone() }.full() && !Facts { shell: true, ..f.clone() }.full());
+        assert!(Facts { maximised: true, ..f.clone() }.full(), "without a frame");
+        assert!(!Facts { maximised: true, sizable: true, ..f.clone() }.full() && !Facts { shell: true, ..f.clone() }.full());
         assert!(!Facts { clear: true, ..f.clone() }.full() && !Facts { tool: true, ..f.clone() }.full(), "the overlay of a game");
         assert!(!Facts { place: rect(0, 40, 1920, 1040), ..f }.full());
     }

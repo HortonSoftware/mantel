@@ -20,9 +20,9 @@ With the mouse: a window dropped on another one changes places with it, or joins
 
 ## Which windows
 
-Ordinary ones that can change their size. Never: dialogs, tool windows, those that stay in front (the mini player), those with a fixed size, those of programs with more rights than ours. While a program covers a whole screen, nothing on that screen is touched. One that the person maximises stays so, and its place is kept.
+Ordinary ones that can change their size. Never: dialogs, tool windows, those that stay in front (the mini player), those with a fixed size, those of programs with more rights than ours. While a program covers a whole screen, nothing on that screen is touched; switched off meanwhile, the windows go back once it is gone. One that the person maximises stays so, and its place is kept.
 
-A window that needs more than its share gets it, also if that only shows once it does not get smaller. If there is no room for all, a late one goes back to where it was and floats. One that does not go where it is told is asked three times and then let be.
+A window that needs more than its share gets it, also if that only shows once it does not get smaller. If there is no room for all, a late one goes back to where it was and floats. One that does not go where it is told, or always leaves again, is asked three times and then let be. One that is busy is waited for.
 
 The panel shows the active window as arranged, floating, or always floating. The last one puts its program on the list in the settings.
 
@@ -32,7 +32,7 @@ The panel shows the active window as arranged, floating, or always floating. The
 - `world`: all that talks to Windows. `desk`: the one thread. It hears of changes through `SetWinEventHook`, out of context, and only while something is arranged. Movements are heard only from the threads of arranged windows, so the pointer wakes nobody.
 - Windows are moved all at once with `DeferWindowPos` and `SWP_ASYNCWINDOWPOS`, so one that hangs holds nobody up. They jump and do not glide: many programs paint too slowly for that.
 - Corners: `DWMWA_WINDOW_CORNER_PREFERENCE`. Windows gives none to maximised and snapped windows, so these are made ordinary first.
-- If a screen goes, its windows join another one, and return with it.
+- If a screen goes, its windows join another one, or are as large as before if nobody arranges anything there. They return with it.
 - If the module ends, the windows stay where they are. Where they were before is in its folder, with handles and no names, so after a crash off still puts them back.
 
 ## For other modules

@@ -75,7 +75,14 @@ struct Known {
     program: String,
     path: String,
     above_us: bool,
-    least: Option<(i32, i32)>,
+    /// False for a window of the Store whose app is not in it yet.
+    sure: bool,
+    /// What it calls itself, once somebody has asked.
+    called: Option<String>,
+    /// Asked anew where the scale is another one.
+    least: Option<(f32, (i32, i32))>,
+    /// Where we have sent it.
+    sent: Option<Rect>,
 }
 pub struct Real {
     known: HashMap<Id, Known>,
@@ -245,9 +252,14 @@ impl Real {
         let mut pid = 0;
         // SAFETY: the number lives through the call.
         unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-        if self.known.get(&id).is_none_or(|k| k.pid != pid) {
-            let (path, above_us) = about(if class == "ApplicationFrameWindow" { hosted(h).unwrap_or(pid) } else { pid }, self.level);
-            self.known.insert(id, Known { pid, program: program(&path), path, above_us, least: None });
+        let old = self.known.get(&id).filter(|k| k.pid == pid);
+        if old.is_none_or(|k| !k.sure) {
+            let app = if class == "ApplicationFrameWindow" { hosted(h) } else { Some(pid) };
+            if old.is_none() || app.is_some() {
+                let (least, sent) = old.map_or((None, None), |k| (k.least, k.sent));
+                let (path, above_us) = about(app.unwrap_or(pid), self.level);
+                self.known.insert(id, Known { pid, program: program(&path), path, above_us, sure: app.is_some(), called: None, least, sent });
+            }
         }
         self.known.get_mut(&id).expect("it was just put there")
     }
@@ -292,8 +304,9 @@ impl Real {
             let about = self.known(h, &class);
             (facts.above_us, facts.program) = (about.above_us, about.program.clone());
             let kind = facts.kind(floats);
-            if kind != Kind::Never && !away && here && about.least.is_none() {
-                about.least = Some(least(h));
+            let scale = all[screen].1.scale;
+            if kind != Kind::Never && !away && here && about.least.is_none_or(|l| l.0 != scale) {
+                about.least = Some((scale, least(h)));
             }
             let shape = if away {
                 Shape::Away
@@ -307,9 +320,10 @@ impl Real {
             if kind == Kind::Never && shape != Shape::Full && !known && !active {
                 return None;
             }
+            let busy = shape == Shape::Normal && about.sent.is_some_and(|s| s != place) && !answers(h);
             let was_large = large || (IsIconic(h).as_bool() && p.flags.contains(WPF_RESTORETOMAXIMIZED));
             let before = Before { outer: if large || IsIconic(h).as_bool() { normal } else { outer(h)? }, large: was_large };
-            Some(Seen { id: h.0 as Id, pid: about.pid, kind, shape, here, screen, place, least: about.least.unwrap_or_default(), before })
+            Some(Seen { id: h.0 as Id, pid: about.pid, kind, shape, here, screen, place, least: about.least.unwrap_or_default().1, busy, before })
         }
     }
 }
@@ -327,6 +341,11 @@ fn hosted(h: HWND) -> Option<u32> {
             (text(&class[..n]) == "Windows.UI.Core.CoreWindow").then_some(pid)
         })
     }
+}
+/// Whether its program is listening just now.
+fn answers(h: HWND) -> bool {
+    // SAFETY: no pointers, and a program that hangs is not waited for.
+    unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, None) }.0 != 0
 }
 /// What a window says is its least size, without the invisible borders.
 fn least(h: HWND) -> (i32, i32) {
@@ -372,7 +391,8 @@ fn back(h: HWND, b: Before) {
             let p = WINDOWPLACEMENT {
                 length: size_of::<WINDOWPLACEMENT>() as u32,
                 flags: WINDOWPLACEMENT_FLAGS(WPF_ASYNCWINDOWPLACEMENT.0 | more),
-                showCmd: if small { SW_SHOWMINNOACTIVE } else { SW_SHOWMAXIMIZED }.0 as u32,
+                // One that is large already must not come to the front.
+                showCmd: if small { SW_SHOWMINNOACTIVE } else if IsZoomed(h).as_bool() { SW_SHOWNA } else { SW_SHOWMAXIMIZED }.0 as u32,
                 rcNormalPosition: to(shift(b.outer, -1)),
                 ..Default::default()
             };
@@ -411,6 +431,9 @@ impl World for Real {
                 match *s {
                     Step::Place(id, r) => {
                         let h = hwnd(id);
+                        if let Some(k) = self.known.get_mut(&id) {
+                            k.sent = Some(r);
+                        }
                         let b = borders(h);
                         // Maximised or snapped windows have square corners and no size of their own.
                         if IsZoomed(h).as_bool() || IsWindowArranged(h).as_bool() {
@@ -448,11 +471,16 @@ impl World for Real {
         unsafe { GetWindowThreadProcessId(hwnd(id), None) }
     }
     fn program(&mut self, id: Id) -> String {
-        let Some(k) = self.known.get(&id) else { return String::new() };
-        described(&k.path).unwrap_or_else(|| {
-            let mut c = k.program.chars();
-            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-        })
+        let Some(k) = self.known.get_mut(&id) else { return String::new() };
+        // It stands in the file of the program, and is wanted after every look.
+        let (path, name) = (&k.path, &k.program);
+        let ask = || {
+            described(path).unwrap_or_else(|| {
+                let mut c = name.chars();
+                c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+            })
+        };
+        k.called.get_or_insert_with(ask).clone()
     }
     fn stem(&self, id: Id) -> String {
         self.known.get(&id).map(|k| k.program.clone()).unwrap_or_default()

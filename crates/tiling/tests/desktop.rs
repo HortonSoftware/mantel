@@ -29,7 +29,7 @@ fn hidden_on_and_off() {
         unsafe { GetWindowPlacement(w.h(), &mut p) }.unwrap();
         p.rcNormalPosition
     };
-    let normals = [b, small].map(normal);
+    let (normals, there) = ([b, small].map(normal), normal(c));
     println!("corners: {:?}; borders: {:?} in {:?}", a.round(), a.seen(), a.outer());
 
     l.on(true);
@@ -45,7 +45,14 @@ fn hidden_on_and_off() {
     wait("three again", || l.order().len() == 3);
     l.columns("three", &l.order());
 
+    // The person makes one large. It stays so, and knows where it was.
+    c.show(SW_MAXIMIZE);
+    std::thread::sleep(Duration::from_millis(300));
+
     l.on(false);
+    wait("where it goes when it is not large", || normal(c) == there);
+    assert!(c.large());
+    c.show(SW_SHOWNOACTIVATE);
     wait("all back", || [a, c].map(Win::outer)[..] == was[..2] && b.large());
     assert!(small.small());
     wait("where they go when they are not large or small", || [b, small].map(normal) == normals);
@@ -109,6 +116,25 @@ fn hidden_windows_come_and_go() {
     assert_eq!((d.outer(), game.outer()), (was, s));
     game.close();
     l.columns("after the game", &[a, d]);
+}
+
+#[test]
+fn hidden_a_busy_window_is_waited_for() {
+    if !hidden("hidden_a_busy_window_is_waited_for") {
+        return;
+    }
+    let mut p = Program::start();
+    let l = Lab::new("busy");
+    let (a, b) = (p.window("plain", 100, 100, 700, 500), p.window("plain", 900, 100, 700, 500));
+    l.on(true);
+    l.columns("two", &[a, b]);
+    // Its left edge stays, so it looks as if it only did not want to be smaller.
+    a.hang(2500);
+    std::thread::sleep(Duration::from_millis(50));
+    let c = p.window("plain", 1500, 100, 700, 500);
+    std::thread::sleep(Duration::from_millis(3000));
+    l.columns("three", &[a, b, c]);
+    assert!((a.seen().w - c.seen().w).abs() <= 1, "{:?} {:?}", a.seen(), c.seen());
 }
 
 /// In the place of Core: it listens, starts the program, and hears its topics.

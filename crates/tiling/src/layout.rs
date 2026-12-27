@@ -130,7 +130,7 @@ pub struct Arranged {
 
 struct Laid {
     rects: Vec<Rect>,
-    /// How long the parts of each split are, how short they may be, and whether they lie beside each other.
+    /// How long the parts of each split are, and how short they may be.
     splits: BTreeMap<String, (Vec<i32>, Vec<i32>)>,
 }
 

@@ -184,6 +184,7 @@ impl Desk {
             What::Moved if self.engine.grabbed().is_none() => self.soon(2 * SOON),
             What::Moved => {}
             What::Screens(ms) => {
+                self.engine.shaken = true;
                 self.quiet = if self.quiet == u64::MAX { now() } else { self.quiet }.max(now() + ms);
                 self.timer(LOOK, ms);
             }
@@ -224,6 +225,7 @@ impl Desk {
         }
         if !self.ready || !self.watching() {
             // Only the bar wants to know which screens there are.
+            self.engine.shaken &= !self.ready;
             self.engine.see_screens(now(), self.world.screens());
             return self.tell();
         }
@@ -233,6 +235,7 @@ impl Desk {
         }
         let v = self.view();
         self.engine.see(now(), v);
+        self.engine.shaken &= self.engine.held() || self.engine.grabbed().is_some();
         self.finish();
     }
     /// Something the person or another module wants, on the desktop as it is now.
