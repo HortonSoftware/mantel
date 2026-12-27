@@ -1,8 +1,14 @@
-//! Started by Core this is the module. With `--open` it is the helper that opens files for the person, see `out`.
+//! Started by Core this is the module. With `--open` it is the helper that opens files for the person, see `out`, and with `--pictures`
+//! the one that asks Windows for icons and thumbnails, see `pictures`.
+use mantel_files::pictures::helper;
 use mantel_files::{module, out};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // Before anything else: other people's code is loaded into this one, and it has no window and no Core.
+    if helper::asked() {
+        helper::run();
+    }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match &args[..] {
         [] => match module::run() {
