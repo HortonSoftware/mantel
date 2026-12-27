@@ -28,3 +28,7 @@ windows = { workspace = true, features = [
 ] }
 windows-core.workspace = true
 windows-numerics.workspace = true
+
+[dev-dependencies]
+# Runs the program as Core would.
+mantel-check = { path = "../check" }

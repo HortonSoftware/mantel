@@ -108,6 +108,7 @@ name = "mantel-recording"
 version = "0.1.0"
 dependencies = [
  "mantel-capture",
+ "mantel-check",
  "mantel-kit",
  "mantel-protocol",
  "serde",

@@ -13,3 +13,5 @@ pub mod trim;
 pub mod store;
 pub mod live;
 pub mod trimmer;
+pub mod app;
+pub mod module;

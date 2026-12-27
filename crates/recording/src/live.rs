@@ -104,6 +104,8 @@ pub enum Ask {
     There(u32, Which, bool),
     /// A file is in the store now, or it could not be read again.
     Stored(Result<u64, String>),
+    /// A file came into the store in another way.
+    New(u64),
     /// Something went wrong elsewhere, or works again.
     Trouble(Option<String>),
     /// The files are different.
@@ -253,10 +255,11 @@ impl Live {
             Ask::Stored(r) => {
                 self.storing -= 1;
                 match r {
-                    Ok(id) => (self.face.saved, self.said) = (Some(id), Some(Instant::now() + SAID)),
+                    Ok(id) => self.saved(id),
                     Err(e) => self.face.trouble = Some(format!("The recording could not be read again: {e}")),
                 }
             }
+            Ask::New(id) => self.saved(id),
             Ask::Trouble(t) => self.face.trouble = t,
             Ask::Changed => {
                 let gone = self.face.saved.is_some_and(|id| lock(&self.store).get(id).is_none());
@@ -269,6 +272,9 @@ impl Live {
                 let _ = self.stop();
             }
         }
+    }
+    fn saved(&mut self, id: u64) {
+        (self.face.saved, self.said) = (Some(id), Some(Instant::now() + SAID));
     }
     fn names(&self, what: &'static str) -> Names {
         let folder = self.folder.clone();
