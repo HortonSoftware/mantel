@@ -17,7 +17,8 @@ path = "src/main.rs"
 mantel-protocol.workspace = true
 mantel-kit.workspace = true
 serde_json.workspace = true
-windows.workspace = true
+# A drive that wants to go says so there.
+windows = { workspace = true, features = ["Win32_Devices_DeviceAndDriverInstallation"] }
 windows-core.workspace = true
 
 [dev-dependencies]
