@@ -518,12 +518,11 @@ mod tests {
         let w = World::new();
         let a = w.send(&[w.file("a.txt", b"one")]);
         a.code();
+        w.mailbox.until_inside();
         a.stop.stop();
         assert_eq!(a.ends(), Err(Why::Stopped));
         let b = w.receive("55-made-up");
-        while w.mailbox.taken() == 0 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        w.mailbox.until_inside();
         b.stop.stop();
         assert_eq!(b.ends(), Err(Why::Stopped));
         assert_eq!(w.mailbox.moods(), ["lonely", "lonely"]);

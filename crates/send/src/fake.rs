@@ -117,6 +117,14 @@ impl Mailbox {
         }
         lock(&self.rooms).moods.clone()
     }
+    /// Until somebody has come into a room. Whoever stops before that has nothing to take leave of.
+    pub fn until_inside(&self) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while lock(&self.rooms).rooms.values().all(|r| r.peers.is_empty()) {
+            assert!(std::time::Instant::now() < until, "nobody comes");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     /// How many numbers are still taken.
     pub fn taken(&self) -> usize {
         lock(&self.rooms).plates.len()
