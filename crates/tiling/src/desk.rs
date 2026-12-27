@@ -119,6 +119,10 @@ pub struct Desk {
     ready: bool,
     /// The place that is shown for the window in hand.
     pub shown: Option<Rect>,
+    /// The window in hand is followed.
+    follows: bool,
+    /// It was taken with the mouse. Once the button is up, Shift does not matter any more.
+    by_mouse: bool,
     bubble: Option<Bubble>,
     keys: Option<Keys>,
     /// How the bar looks.
@@ -161,6 +165,8 @@ impl Desk {
                 quiet: 0,
                 ready: false,
                 shown: None,
+                follows: false,
+                by_mouse: false,
                 bubble: None,
                 keys: None,
                 look: None,
@@ -217,20 +223,21 @@ impl Desk {
         match w {
             What::Grab(id) => {
                 if let Some(r) = self.world.place(id) {
-                    self.engine.grab(id, r);
-                    if self.world.real() && self.engine.floats(id).is_some() {
-                        // From now on its movements are heard, also if it floats.
-                        self.listen();
-                        keys::drag(true);
-                        self.bubble.get_or_insert_with(Bubble::start).look(self.look);
+                    if self.engine.floats(id).is_none() && self.ready && self.watching() && now() >= self.quiet {
+                        // Pulled out of another window it is in hand before anybody has looked at it.
+                        let v = self.view();
+                        self.engine.see(now(), v);
                     }
+                    self.engine.grab(id, r);
+                    (self.by_mouse, self.follows) = (self.world.pressed(), false);
+                    self.follow();
                 }
             }
             What::Drop(id) if self.engine.grabbed() == Some(id) => self.dropped(),
             What::Drop(_) | What::Changed => self.soon(SOON),
             What::Moved if self.engine.grabbed().is_none() => self.soon(2 * SOON),
             What::Moved => self.in_hand(None),
-            What::Shift(on) => self.in_hand(Some(on)),
+            What::Shift(on) => self.shift(on),
             What::Press(id, way, far) => self.press(id, way, far),
             What::Screens(ms) => {
                 self.engine.shaken = true;
@@ -244,11 +251,31 @@ impl Desk {
     pub fn press(&mut self, id: Id, way: Way, far: bool) {
         self.change(|e| e.go(id, way, far));
     }
+    /// From now on the movements of the one in hand are heard, also if it floats.
+    fn follow(&mut self) {
+        if !self.follows && self.world.real() && self.engine.grabbed().is_some_and(|id| self.engine.floats(id).is_some()) {
+            self.follows = true;
+            self.listen();
+            keys::drag(true);
+            self.bubble.get_or_insert_with(Bubble::start).look(self.look);
+            // It may have moved already, and be held still now.
+            self.in_hand(None);
+        }
+    }
+    /// Shift went down or up while a window is in hand.
+    pub fn shift(&mut self, on: bool) {
+        // People let go of both at once, and we may hear of Shift first.
+        if !self.by_mouse || self.world.pressed() {
+            self.in_hand(Some(on));
+        }
+    }
     /// The window in hand has moved, or Shift has. The key itself knows sooner than Windows whether it is held.
     fn in_hand(&mut self, shift: Option<bool>) {
         let Some(id) = self.engine.grabbed() else { return };
+        let shift = shift.or(self.engine.shifted().filter(|_| self.by_mouse && !self.world.pressed()));
         let hand = self.world.hand(id).map(|h| crate::engine::Hand { shift: shift.unwrap_or(h.shift), ..h });
-        self.show(id, hand.and_then(|h| self.engine.preview(&h)));
+        let place = hand.and_then(|h| self.engine.preview(&h));
+        self.show(id, place);
         if self.shown.is_some() {
             self.timer(HAND, 1_000);
         }
@@ -293,9 +320,14 @@ impl Desk {
         self.world.view(&self.floats, &known)
     }
     fn dropped(&mut self) {
+        // Before the look, which takes a while.
+        let hand = self.engine.grabbed().and_then(|id| self.world.hand(id));
         keys::drag(false);
         self.show(0, None);
-        let v = self.view();
+        let mut v = self.view();
+        if let Some(h) = hand {
+            (v.pointer, v.shift) = (h.pointer, h.shift);
+        }
         self.engine.drop(now(), v);
         self.finish();
     }
@@ -321,6 +353,7 @@ impl Desk {
         self.engine.see(now(), v);
         self.engine.shaken &= self.engine.held() || self.engine.grabbed().is_some();
         self.finish();
+        self.follow();
     }
     /// Something the person or another module wants, on the desktop as it is now.
     pub fn change<T>(&mut self, f: impl FnOnce(&mut Engine) -> T) -> T {

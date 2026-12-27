@@ -92,6 +92,11 @@ pub fn drag(on: bool) {
 pub fn shift() -> bool {
     down(VK_SHIFT)
 }
+/// Whether the first button of the mouse is held, whichever the person has chosen for that.
+pub fn button() -> bool {
+    // SAFETY: no pointers.
+    down(if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON })
+}
 fn down(k: VIRTUAL_KEY) -> bool {
     // SAFETY: no pointers.
     unsafe { GetAsyncKeyState(k.0.into()) < 0 }

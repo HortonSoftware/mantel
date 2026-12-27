@@ -27,6 +27,10 @@ pub trait World {
     fn hand(&self, id: Id) -> Option<Hand>;
     /// Whether the person holds it with the mouse right now.
     fn in_hand(&self, id: Id) -> bool;
+    /// The button of the mouse is down.
+    fn pressed(&self) -> bool {
+        self.real() && crate::keys::button()
+    }
     /// Its program has not answered Windows for some seconds.
     fn hangs(&self, id: Id) -> bool;
     fn thread(&self, id: Id) -> u32;
@@ -102,6 +106,9 @@ struct Known {
     least: Option<(f32, (i32, i32))>,
     /// Where we have sent it.
     sent: Option<Rect>,
+    /// Of a frame of the Store that is hidden though it is not minimised: whether its app was closed. Asked once, at the start of it: on
+    /// another virtual desktop the app is still in it then.
+    empty: Option<bool>,
 }
 pub struct Real {
     known: HashMap<Id, Known>,
@@ -265,6 +272,9 @@ const SHELL: &[&str] = &[
     "ApplicationManager_DesktopShellWindow",
 ];
 
+/// Apps of the Store are in one of these. Windows keeps it, hidden, when the app is closed.
+const FRAME: &str = "ApplicationFrameWindow";
+
 impl Real {
     fn known(&mut self, h: HWND, class: &str) -> &mut Known {
         let id = h.0 as Id;
@@ -273,11 +283,11 @@ impl Real {
         unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
         let old = self.known.get(&id).filter(|k| k.pid == pid);
         if old.is_none_or(|k| !k.sure) {
-            let app = if class == "ApplicationFrameWindow" { hosted(h) } else { Some(pid) };
+            let app = if class == FRAME { hosted(h) } else { Some(pid) };
             if old.is_none() || app.is_some() {
-                let (least, sent) = old.map_or((None, None), |k| (k.least, k.sent));
+                let (least, sent, empty) = old.map_or((None, None, None), |k| (k.least, k.sent, k.empty));
                 let (path, above_us) = about(app.unwrap_or(pid), self.level);
-                self.known.insert(id, Known { pid, program: program(&path), path, above_us, sure: app.is_some(), called: None, least, sent });
+                self.known.insert(id, Known { pid, program: program(&path), path, above_us, sure: app.is_some(), called: None, least, sent, empty });
             }
         }
         self.known.get_mut(&id).expect("it was just put there")
@@ -320,7 +330,17 @@ impl Real {
             // A hidden window as the owner is only how some programs are made.
             facts.dialog = class == "#32770" || has(ex, WS_EX_DLGMODALFRAME.0) || GetWindow(h, GW_OWNER).is_ok_and(|o| IsWindowVisible(o).as_bool());
             let here = attribute::<u32>(h, DWMWA_CLOAKED).unwrap_or(0) == 0;
+            if here && self.known.get(&(h.0 as Id)).is_some_and(|k| k.empty == Some(true)) {
+                // An app is opened in it, perhaps another one.
+                self.known.remove(&(h.0 as Id));
+            }
             let about = self.known(h, &class);
+            if here {
+                about.empty = None;
+            } else if class == FRAME && !IsIconic(h).as_bool() && *about.empty.get_or_insert_with(|| hosted(h).is_none()) {
+                // Nothing is in it. Once it is used again, it is a new window.
+                return None;
+            }
             (facts.above_us, facts.program) = (about.above_us, about.program.clone());
             let kind = facts.kind(floats);
             let scale = all[screen].1.scale;

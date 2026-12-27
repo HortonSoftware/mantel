@@ -140,6 +140,7 @@ fn failed(why: &str) -> Outcome {
     Outcome::failed("failed", why)
 }
 const OFF: &str = "The windows are not arranged here.";
+const ROOM: &str = "There is no room for it here.";
 const GONE: &str = "There is no such screen.";
 
 /// Everything but what needs Core. None: there is no such command.
@@ -242,7 +243,13 @@ fn float(d: &mut Desk, input: &Value) -> Result<Option<String>, Outcome> {
     let named = input["window"].as_i64().map(|w| w as Id);
     let Some(id) = d.change(|e| named.or(e.active()).filter(|id| e.floats(*id).is_some() && e.on_here(*id))) else { return Err(failed("There is no window that could be arranged.")) };
     let (now, listed) = (d.engine.floats(id).unwrap_or(false), d.engine.listed(id));
-    let Some(to) = input["value"].as_str() else {
+    let to = input["value"].as_str();
+    // Asked for, it says so if it cannot be. Then it goes on floating, and does not jump into a place much later.
+    if now && to.is_none_or(|t| t == "no") && !d.engine.has_room(id) {
+        d.change(|e| e.set_float(id, true));
+        return Err(failed(ROOM));
+    }
+    let Some(to) = to else {
         // The key is about this window only, and leaves the list alone.
         d.change(|e| e.set_float(id, !now));
         return Ok(None);
@@ -353,8 +360,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::View;
+    use crate::engine::{Before, Hand, Screen, Seen, Shape, Step, View};
+    use crate::geom::{rect, Rect};
+    use crate::kind::Kind;
     use mantel_protocol::manifest::Keys;
+    use std::collections::HashSet;
 
     fn desk() -> Desk {
         let folder = std::env::temp_dir().join(format!("mantel-tiling-module-{}-{:?}", std::process::id(), std::thread::current().id()));
@@ -407,6 +417,64 @@ mod tests {
         let join = m.settings.iter().find(|s| s.key == "new").unwrap().value.options.clone().unwrap()[1].clone();
         assert!(settings(&json!({ "new": join })).0.join);
         assert_eq!(settings(&json!({ "gap": "-4", "layout": "" })).0, Wants::default());
+    }
+    /// Four windows with room for no more, and one that floats.
+    struct Crowd;
+    impl World for Crowd {
+        fn view(&mut self, floats: &[String], _: &HashSet<Id>) -> View {
+            let one = |id: Id| {
+                let place = rect(8 + (id as i32 - 1) % 4 * 858, 56, 850, 1376);
+                let kind = if id == 5 && !floats.is_empty() { Kind::Listed } else { Kind::Tile };
+                Seen { id, pid: 7, kind, shape: Shape::Normal, here: true, screen: 0, place, snapped: false, least: (800, 200), busy: false, before: Before { outer: place, large: false } }
+            };
+            View { screens: self.screens(), seen: (1..=5).map(one).collect(), active: Some(5), ..View::default() }
+        }
+        fn screens(&self) -> Vec<Screen> {
+            Dry.screens()
+        }
+        fn run(&mut self, _: &[Step]) {}
+        fn place(&self, _: Id) -> Option<Rect> {
+            None
+        }
+        fn hand(&self, _: Id) -> Option<Hand> {
+            None
+        }
+        fn in_hand(&self, _: Id) -> bool {
+            false
+        }
+        fn hangs(&self, _: Id) -> bool {
+            false
+        }
+        fn thread(&self, _: Id) -> u32 {
+            0
+        }
+        fn program(&mut self, _: Id) -> String {
+            "Notes".into()
+        }
+        fn stem(&self, _: Id) -> String {
+            "notes".into()
+        }
+        fn title(&self, _: Id) -> String {
+            String::new()
+        }
+        fn real(&self) -> bool {
+            false
+        }
+    }
+    #[test]
+    fn who_asks_for_a_window_without_room_is_told() {
+        for listed in [false, true] {
+            let mut d = desk();
+            (d.world, d.floats) = (Box::new(Crowd), if listed { vec!["notes".into()] } else { vec![] });
+            d.settle();
+            d.change(|e| e.set_on("made-up-1", true));
+            d.change(|e| e.set_float(5, true));
+            for input in [json!({ "window": 5, "value": "no" }), json!({ "window": 5 })] {
+                let why = answer(Some(float(&mut d, &input).expect_err("there is no room")));
+                assert_eq!((&why["message"], d.engine.floating(), d.floats.len()), (&json!(ROOM), vec![5], usize::from(listed)), "{input}");
+            }
+            assert_eq!(d.engine.windows("made-up-1"), [1, 2, 3, 4]);
+        }
     }
     #[test]
     fn another_module_can_hold_ask_and_set() {

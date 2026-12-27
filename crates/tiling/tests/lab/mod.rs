@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -124,6 +125,9 @@ unsafe fn window(kind: &str) -> HWND {
         let place: Vec<i32> = w.split_off(1).iter().map(|n| n.parse().unwrap()).collect();
         let name = HSTRING::from(format!("Mantel.Lab.{}", w[0]));
         let instance: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+        // As the apps of the Store have it: with an app in it, or left over from one.
+        let frame = matches!(w[0], "frame" | "empty");
+        let name = if frame { HSTRING::from("ApplicationFrameWindow") } else { name };
         let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: PCWSTR(name.as_ptr()), hbrBackground: CreateSolidBrush(COLORREF(0x00a06030)), ..Default::default() };
         RegisterClassW(&class);
         let (style, ex) = match w[0] {
@@ -134,13 +138,25 @@ unsafe fn window(kind: &str) -> HWND {
             _ => (WS_OVERLAPPEDWINDOW, WINDOW_EX_STYLE(0)),
         };
         let show = if w[0] == "large" { WS_MAXIMIZE } else { WINDOW_STYLE(0) };
-        CreateWindowExW(ex, &name, w!("Example"), style | show | WS_VISIBLE, place[0], place[1], place[2], place[3], None, None, Some(instance), None).unwrap()
+        let h = CreateWindowExW(ex, &name, w!("Example"), style | show | WS_VISIBLE, place[0], place[1], place[2], place[3], None, None, Some(instance), None).unwrap();
+        if w[0] == "frame" {
+            let app = w!("Windows.UI.Core.CoreWindow");
+            RegisterClassW(&WNDCLASSW { lpszClassName: app, ..class });
+            CreateWindowExW(Default::default(), app, None, WS_CHILD | WS_VISIBLE, 0, 40, 300, 200, Some(h), None, Some(instance), None).unwrap();
+        }
+        if w[0] == "torn" {
+            // In hand from the first moment on.
+            NotifyWinEvent(EVENT_SYSTEM_MOVESIZESTART, h, OBJID_WINDOW.0, 0);
+        }
+        h
     }
 }
 /// Hangs for so many milliseconds.
 const HANG: u32 = WM_APP + 1;
 /// Says to everybody that the person has taken hold of it, or let go.
 const HAND: u32 = WM_APP + 2;
+/// Hidden without being minimised, as on another virtual desktop. Only its own program may do that.
+const CLOAK: u32 = WM_APP + 3;
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: the structures are those that belong to the messages.
     unsafe {
@@ -150,6 +166,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         match m {
             HANG => std::thread::sleep(Duration::from_millis(w.0 as u64)),
             HAND => NotifyWinEvent(w.0 as u32, h, OBJID_WINDOW.0, 0),
+            CLOAK => {
+                let on = BOOL::from(w.0 != 0);
+                DwmSetWindowAttribute(h, DWMWA_CLOAK, (&raw const on).cast(), size_of_val(&on) as u32).unwrap();
+            }
             WM_GETMINMAXINFO if kind.ends_with("broad") => {
                 (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize.x = 1100;
                 return LRESULT(0);
@@ -235,6 +255,10 @@ impl Win {
     pub fn hang(self, ms: usize) {
         self.post(HANG, ms);
     }
+    pub fn cloak(self, on: bool) {
+        // SAFETY: no pointers.
+        unsafe { SendMessageW(self.h(), CLOAK, Some(WPARAM(on.into())), None) };
+    }
     fn post(self, m: u32, w: usize) {
         // SAFETY: no pointers.
         unsafe { PostMessageW(Some(self.h()), m, WPARAM(w), LPARAM(0)) }.unwrap();
@@ -270,13 +294,16 @@ impl Win {
 // --- the module without Core ---
 
 #[derive(Clone, Default)]
-pub struct Pointer(Arc<Mutex<((i32, i32), bool)>>);
+pub struct Pointer(Arc<Mutex<((i32, i32), bool)>>, Arc<AtomicBool>);
 impl Pointer {
     pub fn go(&self, to: (i32, i32)) {
         self.0.lock().unwrap().0 = to;
     }
     pub fn shift(&self, on: bool) {
         self.0.lock().unwrap().1 = on;
+    }
+    pub fn button(&self, on: bool) {
+        self.1.store(on, SeqCst);
     }
     fn get(&self) -> ((i32, i32), bool) {
         *self.0.lock().unwrap()
@@ -307,6 +334,9 @@ impl World for Made {
     }
     fn in_hand(&self, _: Id) -> bool {
         true
+    }
+    fn pressed(&self) -> bool {
+        self.1 .1.load(SeqCst)
     }
     fn hangs(&self, id: Id) -> bool {
         self.0.hangs(id)

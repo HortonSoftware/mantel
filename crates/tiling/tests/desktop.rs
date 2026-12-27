@@ -191,6 +191,76 @@ fn hidden_new_windows_float_until_they_are_dropped() {
 }
 
 #[test]
+fn hidden_what_was_shown_is_what_happens() {
+    if !hidden("hidden_what_was_shown_is_what_happens") {
+        return;
+    }
+    let mut p = Program::start();
+    let l = Lab::new("shown");
+    let (a, b) = (p.window("plain", 100, 100, 700, 500), p.window("plain", 900, 100, 700, 500));
+    l.on(true);
+    l.columns("two", &[a, b]);
+    // A tab pulled out of a window: it is in hand before anybody has looked at it.
+    let left = |w: Win| (w.seen().x + 60, w.seen().y + 200);
+    let over = |p: (i32, i32)| rect(p.0 - 200, p.1 - 10, 800, 600);
+    l.pointer.go(left(b));
+    l.pointer.button(true);
+    let c = p.window("torn", 600, 300, 800, 600);
+    wait("it is followed", || {
+        c.put(over(left(b)));
+        l.shown().is_some()
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let said = l.shown();
+    // The button is up, and so is Shift, and the pointer flies on. We hear of the end only now.
+    l.pointer.button(false);
+    l.pointer.shift(true);
+    l.pointer.go(left(a));
+    c.drop();
+    l.columns("between them", &[a, c, b]);
+    assert_eq!(Some(c.seen()), said);
+    // The other way round: held with Shift, no place is shown, and none is given.
+    l.pointer.button(true);
+    l.pointer.go(left(b));
+    let there = over(left(b));
+    c.hold();
+    c.put(there);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(l.shown(), None);
+    l.pointer.button(false);
+    l.pointer.shift(false);
+    l.ask(|d| d.shift(false));
+    assert_eq!(l.shown(), None, "the button was up before");
+    c.drop();
+    l.columns("two again", &[a, b]);
+    assert_eq!((c.outer(), l.floating()), (there, vec![c]));
+}
+
+#[test]
+fn hidden_an_app_opened_in_an_old_frame_is_new() {
+    if !hidden("hidden_an_app_opened_in_an_old_frame_is_new") {
+        return;
+    }
+    let mut p = Program::start();
+    let l = Lab::new("frames");
+    let a = p.window("plain", 100, 100, 700, 500);
+    let (app, old) = (p.window("frame", 900, 100, 700, 500), p.window("empty", 500, 300, 800, 600));
+    // One is on another virtual desktop, and in the other one there was an app.
+    app.cloak(true);
+    old.cloak(true);
+    l.on(true);
+    l.columns("one", &[a]);
+    let own = old.outer();
+    app.cloak(false);
+    l.columns("back from the other desktop", &[a, app]);
+    old.cloak(false);
+    wait("it floats", || l.floating() == [old]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(old.outer(), own);
+    l.columns("nothing has moved", &[a, app]);
+}
+
+#[test]
 fn hidden_a_busy_window_is_waited_for() {
     if !hidden("hidden_a_busy_window_is_waited_for") {
         return;

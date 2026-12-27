@@ -26,10 +26,11 @@ Win and the arrows are as always for a window that floats.
 
 While a window is dragged by its title, a tinted shape shows the place it will get. No shape: it stays where it is dropped, and floats.
 
-- An arranged window changes places with the one under the pointer. From another screen it goes before or after it, by the half under the pointer.
+- An arranged window changes places with the one under the pointer, or with the nearest one at the edge of the screen. From another screen it goes before or after it, by the half under the pointer.
 - A floating one goes before or after the one under the pointer. Over the middle third of a window nothing happens, so it can be moved about without being arranged. A place was chosen for this and not a time to wait: one sees it, and it is the same each time.
 - With Shift it is the other way round: an arranged one floats where it is dropped, and a floating one stays floating anywhere. One of a program that always floats is arranged only with Shift.
 - Esc, or back where it was: nothing changes.
+- What was shown last counts, also if Shift goes up together with the button. A tab that is pulled out of a window gets its shape as soon as it is known; dropped before that, it floats.
 - A dragged edge changes both sides when it is let go.
 
 The snap areas of Windows can still show up. On an arranged screen our place counts in the end, and no setting of Windows is touched.
@@ -38,11 +39,11 @@ The snap areas of Windows can still show up. On an arranged screen our place cou
 
 Ordinary ones that can change their size. Never: dialogs, tool windows, those that stay in front (the mini player), those with a fixed size, those of programs with more rights than ours. While a program covers a whole screen, nothing on that screen is touched; switched off meanwhile, the windows go back once it is gone. One that the person maximises stays so, and its place is kept.
 
-A window that needs more than its share gets it, also if that only shows once it does not get smaller. If there is no room for all, a late one goes back to where it was and floats. One that does not go where it is told is asked three times and then let be. One that is busy is waited for.
+A window that needs more than its share gets it, also if that only shows once it does not get smaller. If there is no room for all, a late one goes back to where it was and floats until there is. It is listed with those that float; whoever asks for it is told that there is no room, and then it goes on floating. One that does not go where it is told is asked three times and then let be. One that is busy is waited for, also on its way to another screen.
 
 One that was in its place and is put elsewhere, by a program or by the person in some other way, is not sent back: it floats there. If Windows has snapped it, it gets the arranged place that is there. If that is its own, it goes back once, and the second time it floats where it was snapped.
 
-What is new: a window that opens, also of a program that was started again. What is not: one that was minimised, hidden or on another virtual desktop, one that was there when this module was started again, and one that takes the place of a window of the same program within 0.4 seconds, such as after a start picture. After Windows was started again, all that are there are arranged.
+What is new: a window that opens, also of a program that was started again. What is not: one that was minimised, hidden or on another virtual desktop, one that was there when this module was started again, and one that takes the place of a window of the same program within 0.4 seconds, such as after a start picture. Windows keeps the empty frame of a closed app of the Store; an app that is opened in it is new. After Windows was started again, all that are there are arranged.
 
 The panel shows the active window as arranged, floating, or always floating. The last one puts its program on the list in the settings. Below it are the other windows that float on arranged screens, at most twelve, each with a button that arranges it; for one of the list that also takes its program off. Titles are private: they are read only while the panel is open, only to tell two windows of one program apart, and are in `tiling/items` only for so long.
 
