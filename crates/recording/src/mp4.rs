@@ -658,6 +658,9 @@ impl Movie {
     }
 }
 fn table(stbl: &Bytes) -> io::Result<Vec<Sample>> {
+    if stbl.maybe(b"ctts")?.is_some() {
+        return Err(broken("its pictures are not in the order they are shown in"));
+    }
     let list = |name: &[u8; 4], each: usize| -> io::Result<(Bytes, usize)> {
         let mut b = stbl.find(name)?;
         b.head()?;
