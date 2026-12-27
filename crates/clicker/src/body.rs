@@ -147,6 +147,23 @@ fn send(flags: MOUSE_EVENT_FLAGS) -> bool {
     // SAFETY: one whole structure of the size that is given.
     unsafe { SendInput(&[input], size_of::<INPUT>() as i32) == 1 }
 }
+fn is_down(b: Button) -> bool {
+    let key = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON][here(b) as usize];
+    // SAFETY: only asks.
+    unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
+}
+/// Over a program with more rights Windows drops what is sent and says that it was taken. So it counts only once the button is seen to be
+/// up. If it is not, the run ends, and the helper goes on trying.
+fn let_go(send: impl FnOnce() -> bool, down: impl Fn() -> bool, rest: impl Fn()) -> bool {
+    const TRIES: usize = 5;
+    send()
+        && (0..TRIES).any(|i| {
+            if i > 0 {
+                rest();
+            }
+            !down()
+        })
+}
 impl Hand for Mouse {
     fn go(&mut self, x: i32, y: i32) -> bool {
         // A program may hold the pointer in its window. Then it is not where it should be.
@@ -161,11 +178,12 @@ impl Hand for Mouse {
         })
     }
     fn release(&mut self, b: Button) -> bool {
-        send(match here(b) {
+        let up = match here(b) {
             Button::Left => MOUSEEVENTF_LEFTUP,
             Button::Right => MOUSEEVENTF_RIGHTUP,
             Button::Middle => MOUSEEVENTF_MIDDLEUP,
-        })
+        };
+        let_go(|| send(up), || is_down(b), || std::thread::sleep(Duration::from_millis(1)))
     }
 }
 
@@ -216,15 +234,11 @@ pub fn mind(mut input: impl Read, b: Button, hand: &mut dyn Hand, desk: &dyn Fn(
 pub fn mind_really(word: &str) {
     let Some(b) = BUTTONS.iter().find(|b| b.1 == word).map(|b| b.0) else { return };
     let dry = dry();
-    let desk = || {
-        let key = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON][here(b) as usize];
-        // SAFETY: only asks.
-        match () {
-            _ if dry => Desk::Down,
-            _ if !at_home() => Desk::Away,
-            _ if unsafe { GetAsyncKeyState(key.0 as i32) } < 0 => Desk::Down,
-            _ => Desk::Up,
-        }
+    let desk = || match () {
+        _ if dry => Desk::Down,
+        _ if !at_home() => Desk::Away,
+        _ if is_down(b) => Desk::Down,
+        _ => Desk::Up,
     };
     let mut hand: Box<dyn Hand> = if dry { Box::new(Nothing) } else { Box::new(Mouse) };
     mind(std::io::stdin(), b, &mut *hand, &desk, &mut || std::thread::sleep(Duration::from_secs(1)));
@@ -307,6 +321,19 @@ mod tests {
     fn swapped_buttons_are_swapped_back() {
         assert_eq!([Button::Left, Button::Right, Button::Middle].map(|b| on_mouse(b, true)), [Button::Right, Button::Left, Button::Middle]);
         assert_eq!(on_mouse(Button::Left, false), Button::Left);
+    }
+    #[test]
+    fn a_button_counts_as_let_go_only_once_it_is_up() {
+        // How often it is still seen to be down.
+        let up_after = |taken: bool, n: u32| {
+            let (left, rests) = (Cell::new(n), Cell::new(0));
+            let down = || left.replace(left.get().saturating_sub(1)) > 0;
+            (let_go(|| taken, down, || rests.set(rests.get() + 1)), rests.get())
+        };
+        assert_eq!(up_after(true, 0), (true, 0), "no pause in the usual case");
+        assert_eq!(up_after(true, 2), (true, 2), "a little late");
+        assert_eq!(up_after(true, 1000), (false, 4), "Windows took it and did nothing");
+        assert_eq!(up_after(false, 0), (false, 0));
     }
     #[test]
     fn the_helper_lets_go_only_if_nobody_said_that_all_is_well() {
