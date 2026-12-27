@@ -10,9 +10,13 @@
 //! Nothing here writes a log, so nothing private can end up in one.
 
 pub mod api;
+pub mod calendar;
 pub mod http;
 pub mod keep;
+pub mod mail;
+pub mod outbox;
 pub mod sign;
+pub mod tasks;
 pub mod when;
 
 /// The id in the manifest.
