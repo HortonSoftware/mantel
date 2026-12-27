@@ -2,8 +2,11 @@
 use super::bar::{greeting, music_color};
 use crate::state::*;
 use crate::ui::*;
+use mantel_protocol::glyph::find;
+use mantel_protocol::item::Mark;
 use smooth_compose::Align;
 use smooth_core::date::{clock, countdown, minutes};
+use smooth_core::ext::Ask;
 use smooth_core::i18n::{capital, long_date, tr, weekday_short};
 use smooth_core::notices::Entry;
 use smooth_core::stash::StashKind;
@@ -164,6 +167,12 @@ fn media(ui: &mut Ui, r: Rect) {
     if t.sources > 1 {
         let b = top.cut_right(30.0);
         ui.icon_button(rect(b.x, b.y, 28.0, 28.0), g::CAST, tr("Another player"), Act::Media(smooth_platform::media::Cmd::Other));
+    }
+    // The mini player has a line in the menu while a video can be taken, or put back. Here it is at hand.
+    if let Some((at, line)) = st.ext.lines().find(|(at, _)| at.module == "miniplayer" && at.item == "video") {
+        let b = top.cut_right(30.0);
+        let glyph = if let Some(Mark::Glyph(name)) = &line.icon { find(name) } else { None };
+        ui.icon_button(rect(b.x, b.y, 28.0, 28.0), glyph.unwrap_or(g::CAST), &line.title, Act::Ask(Ask::new(&at.module, &line.title, &line.action)));
     }
     let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
     ui.text(&t.title, rect(top.x, top.y, top.w, 21.0), 14.5, 600, c.text);

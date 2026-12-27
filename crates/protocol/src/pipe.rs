@@ -43,6 +43,11 @@ impl PipeName {
         tail.map(|_| PipeName(full.into())).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not the name of a pipe on this computer"))
     }
 
+    /// Another pipe of this user, for a module with a helper that Core does not start.
+    pub fn of_user(what: &str) -> io::Result<PipeName> {
+        Self::named(&format!("{PREFIX}{what}-{}", user_sid()?))
+    }
+
     /// A name that nothing else has, for a test.
     pub fn for_test(what: &str) -> PipeName {
         static NEXT: AtomicU32 = AtomicU32::new(0);

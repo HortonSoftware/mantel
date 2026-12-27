@@ -1,0 +1,18 @@
+{
+  "id": "miniplayer",
+  "name": "Mini player",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-miniplayer.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "toggle", "about": "Takes the browser tab with the playing video into the mini player, or puts it back.", "input": { "type": "object" } },
+    { "name": "open", "about": "Sets the mini player up in the browser.", "input": { "type": "object" } }
+  ],
+  "events": [{ "name": "items", "about": "That there is a video to take, or one to put back." }],
+  "settings": [],
+  "shortcuts": [{ "id": "toggle", "title": "Mini player", "command": "toggle" }],
+  "needs": [
+    { "what": "browser", "why": "Its extension finds the tab with the video and moves it. It says nothing about the page." }
+  ]
+}
