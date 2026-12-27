@@ -38,10 +38,15 @@ fn save_replay(role: ButtonRole) -> Part {
 fn time(g: &Going) -> Part {
     match g.paused {
         None => Part::Time { running: Running::Since(g.since), role: TextRole::Number },
-        Some(t) => {
-            let (h, m, s) = (t / 3_600_000, t / 60_000 % 60, t / 1000 % 60);
-            Part::Text { text: if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }, role: TextRole::Number }
-        }
+        Some(t) => Part::Text { text: stands(t), role: TextRole::Number },
+    }
+}
+fn stands(t: u64) -> String {
+    let (h, m, s) = (t / 3_600_000, t / 60_000 % 60, t / 1000 % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
     }
 }
 /// What does not work at the moment, although it goes on.
@@ -90,7 +95,13 @@ pub fn items(face: &Face, store: &Store) -> Items {
         let pill = Activity { label: state.into(), parts: vec![dot, time(g), stop()], more, urgency: Urgency::High, open: None, action: None };
         out.insert("recording".into(), Item::Activity(pill));
         parts.extend(missing(g));
-        parts.extend([Part::Text { text: state.into(), role: TextRole::Heading }, time(g), go, stop()]);
+        let heading = |text: String| Part::Text { text, role: TextRole::Heading };
+        match g.paused {
+            // Two texts would be two lines.
+            Some(t) => parts.push(heading(format!("Paused at {}", stands(t)))),
+            None => parts.extend([heading(state.into()), time(g)]),
+        }
+        parts.extend([go, stop()]);
     } else {
         parts.push(button("Record", "record", ButtonRole::Primary, Action::new("start")));
         let options = Pick::ALL.iter().map(|p| ChoiceOption { id: p.1.into(), label: p.2.into() }).collect();
