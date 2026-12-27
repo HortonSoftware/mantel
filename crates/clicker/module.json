@@ -1,0 +1,37 @@
+{
+  "id": "clicker",
+  "name": "Auto clicker",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-clicker.exe",
+  "data_version": 1,
+  "commands": [
+    {
+      "name": "start",
+      "about": "Starts clicking with the real mouse, after some seconds. With a preset it is chosen first.",
+      "input": { "type": "object", "additionalProperties": false, "properties": { "preset": { "type": "integer" } } },
+      "destructive": true
+    },
+    { "name": "toggle", "about": "Starts or stops it. Only for the person: from the shortcut and the bar.", "input": { "type": "object" } },
+    { "name": "stop", "about": "Stops it.", "input": { "type": "object" } },
+    { "name": "open", "about": "Opens the window with all of its options.", "input": { "type": "object" } },
+    { "name": "places", "about": "Lets the person choose the places to click on.", "input": { "type": "object" } },
+    { "name": "button", "about": "Which button is clicked, from the next start on.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "enum": ["left", "right", "middle"] } } } },
+    { "name": "kind", "about": "Whether it clicks once, twice or holds the button, from the next start on.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "enum": ["single", "double", "hold"] } } } },
+    { "name": "preset.use", "about": "Sets what a preset has.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "preset.list", "about": "Lists the presets, the most used first.", "input": { "type": "object" } },
+    { "name": "preset.save", "about": "Keeps what is set now as a preset. One with the same name is changed.", "input": { "type": "object", "required": ["name"], "properties": { "name": { "type": "string", "minLength": 1, "maxLength": 40 } } } },
+    { "name": "preset.delete", "about": "Deletes a preset.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } }, "destructive": true }
+  ],
+  "events": [{ "name": "items", "about": "The mouse button with its panel, and that it is clicking." }],
+  "settings": [
+    { "key": "stop_with", "title": "Key that always stops it", "value": { "enum": ["Esc", "F8", "F9", "Pause"] }, "default": "Esc" },
+    { "key": "count_down", "title": "Seconds before it starts", "value": { "enum": ["1", "3", "5", "10"] }, "default": "3" }
+  ],
+  "shortcuts": [{ "id": "toggle", "title": "Start or stop clicking", "command": "toggle", "keys": "Ctrl+Shift+Y" }],
+  "needs": [
+    { "what": "mouse", "why": "To click with it, and to stop when it is used." },
+    { "what": "keyboard", "why": "To hear the key that stops it, only while it clicks." },
+    { "what": "screen", "why": "To choose places on it." }
+  ]
+}
