@@ -10,7 +10,7 @@ use mantel_protocol::pipe::PipeName;
 use mantel_protocol::{json, names, Hub, Value};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -66,6 +66,8 @@ pub struct State {
 pub enum Do {
     SetClient(Client),
     SignIn,
+    /// Both of the above, as one thing that can be cancelled.
+    SetUp(Client),
     /// With the application, too.
     SignOut(bool),
     Mute(Option<bool>),
@@ -84,7 +86,8 @@ type Tell = Box<dyn FnOnce(Result<Value, Why>) + Send>;
 enum Word {
     /// From the conversation with this number. Without an event: it has ended.
     Heard(u64, Option<(String, Value)>),
-    Do(Do, Tell),
+    /// With the number that a sign-in has.
+    Do(Do, u64, Tell),
     /// Whether anybody can see who talks.
     Seen(bool),
     /// Nobody holds the engine any more.
@@ -103,7 +106,15 @@ pub struct Engine {
 #[derive(Default)]
 struct Asking {
     cutter: Mutex<Option<Cutter>>,
-    cancelled: AtomicBool,
+    /// Of the newest sign-in that was asked for.
+    newest: AtomicU64,
+    /// This one and all before it are cancelled, also those that have not begun.
+    cancelled: AtomicU64,
+}
+impl Asking {
+    fn is_cancelled(&self, number: u64) -> bool {
+        self.cancelled.load(Ordering::SeqCst) >= number
+    }
 }
 
 impl Engine {
@@ -149,10 +160,11 @@ impl Engine {
     /// `then` is called once, on another thread.
     pub fn ask(&self, what: Do, then: impl FnOnce(Result<Value, Why>) + Send + 'static) {
         // A new sign-in, a new application or signing out ends the question that waits.
-        if matches!(what, Do::SetClient(_) | Do::SignIn | Do::SignOut(_)) {
+        if matches!(what, Do::SetClient(_) | Do::SignIn | Do::SetUp(_) | Do::SignOut(_)) {
             self.cancel_sign_in();
         }
-        let _ = self.tell.send(Word::Do(what, Box::new(then)));
+        let number = if matches!(what, Do::SignIn | Do::SetUp(_)) { self.asking.newest.fetch_add(1, Ordering::SeqCst) + 1 } else { 0 };
+        let _ = self.tell.send(Word::Do(what, number, Box::new(then)));
     }
     /// The same, for whoever can wait.
     pub fn ask_and_wait(&self, what: Do) -> Result<Value, Why> {
@@ -161,8 +173,8 @@ impl Engine {
         answer.recv().unwrap_or(Err(Why::Failed))
     }
     pub fn cancel_sign_in(&self) {
+        self.asking.cancelled.fetch_max(self.asking.newest.load(Ordering::SeqCst), Ordering::SeqCst);
         if let Some(c) = lock(&self.asking.cutter).take() {
-            self.asking.cancelled.store(true, Ordering::SeqCst);
             c.cut();
         }
     }
@@ -263,8 +275,8 @@ impl Worker {
                         self.stumbled(r);
                     }
                 }
-                Word::Do(what, tell) => {
-                    let r = self.act(what);
+                Word::Do(what, number, tell) => {
+                    let r = self.act(what, number);
                     // Whoever asked sees the new state first.
                     self.publish();
                     tell(r);
@@ -409,10 +421,18 @@ impl Worker {
     }
     fn listen_to_talk(&mut self, on: bool) -> Result<(), Fault> {
         let Some(channel) = self.s.call.as_ref().map(|c| c.channel.clone()) else { return Ok(()) };
+        self.listen_to(on, &TALK, &channel)?;
         if !on {
             self.s.call.iter_mut().for_each(|c| c.talking.clear());
+            self.unhear(&TALK);
         }
-        self.listen_to(on, &TALK, &channel)
+        Ok(())
+    }
+    /// Forgets what Discord has said of these and nobody has looked at yet.
+    fn unhear(&mut self, which: &[&str]) {
+        let n = self.number;
+        self.kept.extend(self.words.try_iter());
+        self.kept.retain(|w| !matches!(w, Word::Heard(m, Some((evt, _))) if *m == n && which.contains(&evt.as_str())));
     }
 
     fn join(&mut self, channel: &str, since: Option<u64>) -> Result<(), Fault> {
@@ -441,9 +461,8 @@ impl Worker {
             self.listen_to(false, &TALK, &c.channel)?;
         }
         // What was said about the old channel before Discord stopped must not count for the next one.
-        let n = self.number;
-        self.kept.extend(self.words.try_iter());
-        self.kept.retain(|w| !matches!(w, Word::Heard(m, Some((evt, _))) if *m == n && (PEOPLE.contains(&evt.as_str()) || TALK.contains(&evt.as_str()))));
+        self.unhear(&PEOPLE);
+        self.unhear(&TALK);
         Ok(())
     }
 
@@ -475,10 +494,14 @@ impl Worker {
 
     // --- what the person wants ---
 
-    fn act(&mut self, what: Do) -> Result<Value, Why> {
+    fn act(&mut self, what: Do, number: u64) -> Result<Value, Why> {
         match what {
             Do::SetClient(c) => self.set_client(c)?,
-            Do::SignIn => self.sign_in()?,
+            Do::SignIn => self.sign_in(number)?,
+            Do::SetUp(c) => {
+                self.set_client(c)?;
+                self.sign_in(number)?
+            }
             Do::SignOut(client) => return self.sign_out(client).map(|told| json!({ "withdrawn": told })),
             _ => {
                 if self.link.is_none() {
@@ -518,6 +541,10 @@ impl Worker {
                 let p = self.s.call.as_ref().ok_or(Why::NoCall)?.person(&id).ok_or(Why::Missing)?;
                 let from = if p.silenced { 0 } else { p.volume };
                 let to = (to.unwrap_or(from) + by).clamp(0, 200);
+                if p.silenced && to == 0 {
+                    // As quiet as it gets. The volume stays for when they are heard again.
+                    return Ok(());
+                }
                 let mut args = json!({ "user_id": id, "volume": to });
                 if p.silenced && to > 0 {
                     args["mute"] = json!(false);
@@ -557,10 +584,15 @@ impl Worker {
         self.folder.delete(File::Account).map_err(|_| Why::Disk)
     }
 
-    fn sign_in(&mut self) -> Result<(), Why> {
+    fn sign_in(&mut self, number: u64) -> Result<(), Why> {
         let client = self.client.clone().ok_or(Why::NoClient)?;
-        self.asking.cancelled.store(false, Ordering::SeqCst);
-        let r = self.permission(&client);
+        if self.asking.is_cancelled(number) {
+            return Err(Why::Cancelled);
+        }
+        // The person may think about it for minutes. A call that nobody follows must not be shown meanwhile.
+        self.leave_discord();
+        self.publish();
+        let r = self.permission(&client, number);
         match r {
             Ok(account) => {
                 let kept = self.folder.write(File::Account, &account);
@@ -589,13 +621,18 @@ impl Worker {
     }
 
     /// Discord asks the person, in its own window.
-    fn permission(&mut self, client: &Client) -> Result<Account, Why> {
+    fn permission(&mut self, client: &Client, number: u64) -> Result<Account, Why> {
         self.connect()?;
         let link = self.link()?;
         *lock(&self.asking.cutter) = Some(link.cutter());
+        // Whoever cancels says so first and cuts then, so one of the two is always seen.
+        if self.asking.is_cancelled(number) {
+            lock(&self.asking.cutter).take();
+            return Err(Why::Cancelled);
+        }
         let answer = link.ask("AUTHORIZE", json!({ "client_id": client.id, "scopes": SCOPES }), PATIENCE);
         *lock(&self.asking.cutter) = None;
-        if self.asking.cancelled.load(Ordering::SeqCst) {
+        if self.asking.is_cancelled(number) {
             return Err(Why::Cancelled);
         }
         let v = answer.map_err(sign::refused)?;

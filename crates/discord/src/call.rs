@@ -33,6 +33,8 @@ pub struct Person {
     pub deaf: bool,
     /// The server does not let them talk.
     pub by_server: bool,
+    /// The server does not let them hear.
+    pub deaf_by_server: bool,
 }
 
 impl Person {
@@ -50,6 +52,7 @@ impl Person {
             muted: is("self_mute") || by_server,
             deaf: is("self_deaf") || is("deaf"),
             by_server,
+            deaf_by_server: is("deaf"),
         })
     }
 }

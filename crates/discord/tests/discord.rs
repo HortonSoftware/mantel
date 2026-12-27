@@ -5,13 +5,13 @@ use common::*;
 use mantel_check::Options;
 use mantel_discord::engine::{Do, Phase};
 use mantel_discord::rpc::{Fault, Link, SOON};
-use mantel_discord::sign::Why;
+use mantel_discord::sign::{Client, Why};
 use mantel_discord::window::{size, Form, Status};
 use mantel_kit::compose::Gfx;
 use mantel_kit::shapes::color::rgb;
 use mantel_kit::shapes::rect;
 use mantel_kit::{offscreen, system, Line, State, Tokens};
-use mantel_protocol::item::{Item, Part};
+use mantel_protocol::item::{Item, Items, Mark, Part};
 use mantel_protocol::{json, Value};
 use std::path::Path;
 use std::time::Duration;
@@ -84,6 +84,16 @@ fn mute_deafen_volume_and_devices() {
     assert_eq!(rows(&b.items())[1], "Robin|Quieter|120%|Louder");
     volume(Some(200), 10).unwrap();
     assert_eq!(rows(&b.items())[1], "Robin|Quieter|200%|Louder");
+    // Quieter than not at all does not touch the volume that Discord keeps for them.
+    b.d().event("VOICE_STATE_UPDATE", "20", {
+        let mut p = person("2", "Robin");
+        p["mute"] = json!(true);
+        p
+    });
+    b.until("Robin is not heard", |i| rows(i)[1] == "Robin|Quieter|0%|Louder");
+    let before = b.d().count("SET_USER_VOICE_SETTINGS");
+    volume(None, -10).unwrap();
+    assert_eq!(b.d().count("SET_USER_VOICE_SETTINGS"), before);
     assert_eq!(b.engine.ask_and_wait(Do::Volume { id: "9".into(), to: None, by: 10 }), Err(Why::Missing));
 
     b.engine.ask_and_wait(Do::Speakers("head".into())).unwrap();
@@ -92,6 +102,89 @@ fn mute_deafen_volume_and_devices() {
     let Item::Panel(p) = &i["devices"] else { panic!() };
     assert!(p.parts.iter().any(|p| matches!(p, Part::Choice { label, chosen, .. } if label == "Speakers" && chosen == "head")));
     assert_eq!(b.engine.ask_and_wait(Do::Microphone("nothing".into())), Err(Why::Missing));
+}
+
+/// What the person sees of themselves has to be so, whoever has muted them and whichever word of Discord comes first.
+#[test]
+fn how_i_am_is_never_shown_wrong() {
+    let b = Bench::signed_in("me");
+    let me = |state: Value| {
+        let mut p = person(ME, "Me");
+        mantel_protocol::events::apply(&mut p["voice_state"], &state);
+        p
+    };
+    let sign = |i: &Items| match &i["call"] {
+        Item::Activity(a) => match &a.parts[0] {
+            Part::Icon { mark: Mark::Glyph(g), .. } => g.clone(),
+            _ => panic!(),
+        },
+        _ => panic!(),
+    };
+    b.d().voice["mute"] = json!(true);
+    b.d().event("VOICE_SETTINGS_UPDATE", "", json!({ "mute": true }));
+    b.d().go(channel("20", "Harbour", &[me(json!({ "self_mute": true }))]));
+    let i = b.until("muted", |i| rows(i) == ["Me|Muted"]);
+    assert!(pill(&i).contains("|Unmute|") && sign(&i) == "sound");
+    // The microphone is open from here on, although the list of people has not heard of it.
+    b.press("Unmute").unwrap();
+    assert_eq!(rows(&b.items()), ["Me"]);
+    // By the server. Our own switch stays open, but nobody hears us.
+    b.d().event("VOICE_STATE_UPDATE", "20", me(json!({ "mute": true })));
+    let i = b.until("muted by the server", |i| rows(i) == ["Me|Muted"]);
+    assert_eq!(sign(&i), "microphone-off");
+    b.d().event("VOICE_STATE_UPDATE", "20", me(json!({ "deaf": true })));
+    let i = b.until("deafened by the server", |i| rows(i) == ["Me|Deafened"]);
+    assert_eq!(sign(&i), "mute");
+}
+
+#[test]
+fn cancelling_counts_before_the_question_is_asked() {
+    let b = Bench::signed_in("early");
+    b.d().go(channel("20", "Harbour", &[person("2", "Robin")]));
+    b.until("the pill", |i| i.contains_key("call"));
+    b.d().reply = Reply::Nothing;
+    let asked = b.d().count("AUTHORIZE");
+    let (tell, answer) = std::sync::mpsc::channel();
+    for what in [Do::SignIn, Do::SetUp(Client::new(CLIENT, SECRET).unwrap())] {
+        // Discord is slow, so the question is not there yet.
+        let slow = b.d();
+        let tell = tell.clone();
+        b.engine.ask(what, move |r| drop(tell.send(r)));
+        b.engine.cancel_sign_in();
+        drop(slow);
+        assert_eq!(answer.recv_timeout(Duration::from_secs(5)).unwrap(), Err(Why::Cancelled));
+    }
+    assert_eq!(b.d().count("AUTHORIZE"), asked);
+
+    // While the person thinks about it nobody follows the call, so it is not shown.
+    b.until("the pill again", |i| i.contains_key("call"));
+    b.engine.ask(Do::SignIn, move |r| drop(tell.send(r)));
+    b.until("no pill", |i| i.len() == 1);
+    b.engine.cancel_sign_in();
+    assert_eq!(answer.recv_timeout(Duration::from_secs(5)).unwrap(), Err(Why::Cancelled));
+    b.until("the call that goes on", |i| i.contains_key("call"));
+}
+
+#[test]
+fn nobody_talks_for_ever_after_a_short_look_away() {
+    let b = Bench::signed_in("blink");
+    b.engine.seen(true);
+    b.d().go(channel("20", "Harbour", &[person("2", "Robin")]));
+    b.until("the pill", |i| i.contains_key("call"));
+    {
+        // Robin begins before Discord hears that nobody listens, and ends after.
+        let d = b.d();
+        b.engine.seen(false);
+        b.engine.seen(true);
+        d.event("SPEAKING_START", "20", json!({ "user_id": "2" }));
+    }
+    let i = b.until("Sam, who comes after all of that", |i| {
+        if b.d().count("SUBSCRIBE SPEAKING_STOP") == 2 {
+            b.d().event("VOICE_STATE_CREATE", "20", person("3", "Sam"));
+        }
+        rows(i).len() == 2
+    });
+    assert!(pill(&i).starts_with("Harbour|"), "{}", pill(&i));
 }
 
 #[test]

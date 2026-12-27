@@ -191,8 +191,10 @@ pub fn exchange(web: &dyn Web, places: &Places, client: &Client, code: &str, now
 
 pub fn renew(web: &dyn Web, places: &Places, client: &Client, old: &Account, now: u64) -> Result<Account, Why> {
     let v = form(web, &places.token, client, &[("grant_type", "refresh_token"), ("refresh_token", old.refresh.show())], now).map_err(|f| match f {
-        Fail::SignedOut | Fail::Refused(..) => Why::Expired,
+        Fail::SignedOut => Why::Expired,
         Fail::BadClient => Why::BadClient,
+        // A no in the words of OAuth. One without is from something in between, such as a filter that wants to see a browser.
+        Fail::Refused(_, reason) if !reason.is_empty() => Why::Expired,
         // Trouble that may pass.
         _ => Why::Unreachable,
     })?;
@@ -220,6 +222,28 @@ mod tests {
         }
         let c = Client::new("100000000000000001", "made-up").unwrap();
         assert!(!format!("{c:?}").contains("made-up"));
+    }
+
+    #[test]
+    fn only_a_no_of_discord_ends_the_sign_in() {
+        struct Says(u16, &'static str);
+        impl Web for Says {
+            fn send(&self, _: &Request) -> Result<mantel_google::http::Response, mantel_google::http::NetError> {
+                Ok(mantel_google::http::Response { status: self.0, body: self.1.into(), ..Default::default() })
+            }
+        }
+        let client = Client::new("100000000000000001", "made-up").unwrap();
+        let old = Account { access: Secret::new("a"), until: 0, refresh: Secret::new("r") };
+        for (status, body, why) in [
+            (400, r#"{"error":"invalid_grant"}"#, Why::Expired),
+            (400, r#"{"error":"invalid_scope"}"#, Why::Expired),
+            (401, r#"{"error":"invalid_client"}"#, Why::BadClient),
+            (403, "<html>Are you a person?</html>", Why::Unreachable),
+            (429, "{}", Why::Unreachable),
+            (502, "", Why::Unreachable),
+        ] {
+            assert_eq!(renew(&Says(status, body), &Places::discord(), &client, &old, 0).err(), Some(why), "{status} {body}");
+        }
     }
 
     #[test]

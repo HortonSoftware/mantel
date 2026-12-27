@@ -33,7 +33,10 @@ So an application that only you use, with yourself as a tester, takes the way th
 
 ## Good to know
 
-- **Discord takes changes back.** By its documentation, voice settings that a program has changed are locked for other programs, and go back to what they were when that program leaves. So **if you mute yourself with the pill and Mantel ends, Discord may turn your microphone on again.** The same goes for volumes and devices. Mantel changes nothing unless you click, or press a shortcut.
+- **Discord takes changes back.** By its documentation, voice settings that a program has changed are locked for other programs, and go back to what they were when that program leaves. So **if you mute yourself with the pill and Mantel ends, Discord may turn your microphone on again.** The same goes for volumes and devices.
+- **It also brings them back.** By the same documentation, Discord goes to the settings that a program had chosen when that program connects again. So if you unmute with the pill, Mantel ends, and you mute in Discord, **your microphone may be on again once Mantel is back**. The pill shows it. By itself Mantel changes nothing: only a click or a shortcut does.
+- If a server mutes or deafens you, the sign at the front of the pill shows it. Your own buttons cannot change that.
+- With two versions of Discord open, only the first is seen.
 - The time is there only if Mantel saw you join. Discord does not say since when a call has been going on.
 - *Unmute* while you are deafened takes both back, as in Discord.
 - Shortcuts for mute, deafen and hanging up have no keys until you choose them in the settings.
@@ -45,7 +48,7 @@ In its folder, protected by Windows for your user: `client.dat` (client ID and s
 
 ## How it works
 
-- One pipe, `\\.\pipe\discord-ipc-0` to `-9`, and only one of the same Windows user. All else is told by Discord: nothing is asked again and again during a call.
+- One pipe, `\\.\pipe\discord-ipc-0` to `-9`, and only one of the same Windows user. A program that runs as you could take the name before Discord does and would then be given the permission, though never the client secret. All else is told by Discord: nothing is asked again and again during a call.
 - **Finding Discord.** It does not announce itself. While it is not there, Mantel tries the ten names every 20 seconds, and only if you are signed in. Windows can report new pipes, but on a computer in use that came about a hundred times a second, which costs more than it saves. After trouble with a Discord that is there the pause doubles, up to 5 minutes. That it ends is heard at once.
 - **Who talks** is only listened to while the pill or its panel is in sight. A name stays for 1.2 seconds after the last word.
 - **Tokens** last a week. A new one is fetched when Mantel meets Discord and less than an hour is left, or when Discord refuses the old one.

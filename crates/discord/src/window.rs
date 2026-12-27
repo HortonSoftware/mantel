@@ -8,7 +8,7 @@ use mantel_kit::compose::Gfx;
 use mantel_kit::shapes::{rect, Rect};
 use mantel_kit::window::{prepare_process, run, App, Handle, Options, Window};
 use mantel_kit::{system, Act, Button, Field, Height, Id, Key, Line, Mods, Space, State, Tone, Ui, Value};
-use mantel_protocol::{Look, Value as ProtocolValue};
+use mantel_protocol::Look;
 use std::sync::{Arc, Mutex};
 use windows::core::Error;
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
@@ -170,18 +170,17 @@ impl Page {
             }
         };
         form.status = Status::Away;
-        let (engine, form) = (self.engine.clone(), self.form.clone());
-        std::thread::spawn(move || {
-            let r = client.map_or(Ok(ProtocolValue::Null), |c| engine.ask_and_wait(Ask::SetClient(c))).and_then(|_| engine.ask_and_wait(Ask::SignIn));
-            match r {
-                Ok(_) => {
-                    lock(&form).status = Status::In;
-                    window.close();
-                }
-                Err(why) => {
-                    lock(&form).status = if why == Why::Cancelled { Status::Writing } else { Status::Wrong(why.text()) };
-                    window.repaint();
-                }
+        drop(form);
+        let form = self.form.clone();
+        // Asked right here and as one thing, so that a click on Cancel always comes after it.
+        self.engine.ask(client.map_or(Ask::SignIn, Ask::SetUp), move |r| match r {
+            Ok(_) => {
+                lock(&form).status = Status::In;
+                window.close();
+            }
+            Err(why) => {
+                lock(&form).status = if why == Why::Cancelled { Status::Writing } else { Status::Wrong(why.text()) };
+                window.repaint();
             }
         });
     }

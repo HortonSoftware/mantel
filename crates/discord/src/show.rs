@@ -49,8 +49,16 @@ pub fn items(s: &State) -> Items {
     let Some(call) = &s.call else { return all };
     let name = call.title(&s.me);
 
+    let myself = call.person(&s.me);
+    // Our own buttons say nothing about what the server does, and an open microphone that nobody hears must not look open.
+    let barred = match myself {
+        Some(p) if p.deaf_by_server => Some(("mute", "This server does not let you hear.")),
+        Some(p) if p.by_server => Some(("microphone-off", "This server does not let you talk.")),
+        _ => None,
+    };
     let talkers = call.talkers();
-    let mut parts = vec![Part::Icon { mark: glyph(if call.direct { "person" } else { "sound" }), label: Some("Discord call".into()) }];
+    let (sign, about) = barred.unwrap_or((if call.direct { "person" } else { "sound" }, "Discord call"));
+    let mut parts = vec![Part::Icon { mark: glyph(sign), label: Some(about.into()) }];
     if talkers.is_empty() {
         parts.push(text(name.clone(), TextRole::Body));
     } else {
@@ -69,8 +77,8 @@ pub fn items(s: &State) -> Items {
 
     let mut parts = if s.may_change { vec![mute(s), deafen(s)] } else { vec![] };
     parts.push(hang_up());
-    if call.person(&s.me).is_some_and(|p| p.by_server) {
-        parts.push(Part::Note { text: "This server does not let you talk.".into(), role: Tone::Warning });
+    if let Some((_, about)) = barred {
+        parts.push(Part::Note { text: about.into(), role: Tone::Warning });
     }
     parts.extend(call.people.iter().take(MOST_ROWS).map(|p| row(s, call, p)));
     if call.people.len() > MOST_ROWS {
@@ -87,11 +95,12 @@ pub fn items(s: &State) -> Items {
 
 fn row(s: &State, call: &Call, p: &Person) -> Part {
     // The sign says how they are. In words for whoever cannot see it.
-    // For ourselves the settings know it first.
     let me = p.id == s.me;
+    // For ourselves the settings count, as for the buttons. The list of people hears of it later.
+    let (deaf, muted) = if me { (s.voice.deaf || p.deaf_by_server, s.voice.mute || p.by_server) } else { (p.deaf, p.muted) };
     let (sign, how) = match () {
-        _ if p.deaf || (me && s.voice.deaf) => ("mute", "Deafened"),
-        _ if p.muted || (me && s.voice.mute) => ("microphone-off", "Muted"),
+        _ if deaf => ("mute", "Deafened"),
+        _ if muted => ("microphone-off", "Muted"),
         _ => ("microphone", ""),
     };
     let mut parts = Vec::new();
