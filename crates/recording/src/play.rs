@@ -162,8 +162,10 @@ fn sound(s: &Shared, speakers: &Speakers) {
     if !s.wait(Duration::from_secs(4), |d| d.ready) {
         return;
     }
-    let find = || speakers().unwrap_or_else(|| Box::new(Mute { since: None, put: 0 }));
-    let mut out = find();
+    let mute = || Box::new(Mute { since: None, put: 0 });
+    // Without one it is looked for again after a while.
+    let later = || Some(Instant::now() + Duration::from_secs(1));
+    let (mut out, mut look): (Box<dyn Speaker>, _) = speakers().map_or_else(|| (mute() as _, later()), |o| (o, None));
     // What there is to hear, and up to where it was given away. `base` is where the present speaker began.
     let mut pcm: VecDeque<(u64, Vec<f32>)> = VecDeque::new();
     let (mut put, mut base, mut have, mut legs, mut more) = (0, 0, 0, 0, true);
@@ -201,18 +203,31 @@ fn sound(s: &Shared, speakers: &Speakers) {
             base = moved.0;
             put = base;
             lost += 1;
-            out = Box::new(Mute { since: None, put: 0 });
+            (out, look) = (mute(), None);
             // One that is lost again and again without a sound is not asked any more.
             if lost < 5 {
                 if !s.wait(Duration::from_millis(50), |_| false) {
                     return;
                 }
-                out = find();
+                match speakers() {
+                    Some(o) => out = o,
+                    None => look = later(),
+                }
             }
             continue;
         };
         if heard > moved.0 {
-            (moved, lost) = ((heard, Instant::now()), 0);
+            moved = (heard, Instant::now());
+            if look.is_none() {
+                lost = 0;
+            }
+        }
+        if look.is_some_and(|t| t <= Instant::now()) {
+            look = later();
+            if let Some(o) = speakers() {
+                (out, look, base, put) = (o, None, moved.0, moved.0);
+                continue;
+            }
         }
         while pcm.front().is_some_and(|(b, v)| b + (v.len() as u64 / 2) <= heard) {
             pcm.pop_front();
@@ -381,6 +396,34 @@ pub(crate) mod tests {
         for (is, should) in c.iter().zip([1.5, 3.5, 6.5]) {
             assert!((is - should).abs() < 0.08, "{c:?}");
         }
+    }
+    #[test]
+    fn a_speaker_that_comes_back_late_is_heard_again() {
+        let (f, _d) = made("play-late", &[(7, 320)], ROOM);
+        let (ears, got) = ear(30_000);
+        let asked = Arc::new(Mutex::new(0));
+        let n = asked.clone();
+        // None is there when the first one has just gone.
+        let speakers: Speakers = Arc::new(move || {
+            *lock(&n) += 1;
+            if *lock(&n) == 2 {
+                None
+            } else {
+                ears()
+            }
+        });
+        let p = Player::new(&f, 3 * RATE / 2, 320, Arc::new(Card::none()), speakers, Arc::new(|| {}));
+        let t = Instant::now();
+        while !p.ended() {
+            assert!(t.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((p.at(), *lock(&asked)), (f.list().sessions[0].to, 3));
+        // The click at six seconds is a second before the end. About one second was heard by nobody.
+        let got = lock(&got);
+        let end = got.len() as f64 / 96_000.0;
+        let c = clicks(&got);
+        assert!((3.9..4.8).contains(&end) && c.last().is_some_and(|c| (end - c - 1.0).abs() < 0.1), "{c:?} of {end}");
     }
     #[test]
     fn it_is_silent_at_once_when_it_is_dropped() {

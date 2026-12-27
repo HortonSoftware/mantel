@@ -77,7 +77,10 @@ pub struct Span {
     pub long: u64,
 }
 impl Span {
-    pub fn new(list: Listing) -> Span {
+    pub fn new(mut list: Listing) -> Span {
+        // A mark that was set just now waits for its footage. Until then it would stand at a wrong place.
+        let last = list.sessions.last().map_or(0, |s| s.to);
+        list.marks.retain(|m| m.at <= last);
         let mut long = 0;
         let before = list
             .sessions

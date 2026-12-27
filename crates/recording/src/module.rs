@@ -184,8 +184,7 @@ pub fn items(face: &Face, store: &Store) -> Items {
     }
     parts.push(Part::Switch { label: "Instant replay".into(), on: s.replay, action: Action::new("replay") });
     if face.no_card {
-        let what = if face.background.on { "Background recording" } else { "Instant replay" };
-        parts.push(Part::Note { text: format!("{what} needs a graphics card that encodes video."), role: Tone::Warning });
+        parts.push(Part::Note { text: "Instant replay needs a graphics card that encodes video.".into(), role: Tone::Warning });
     }
     let mut island = vec![Part::Icon { mark: Mark::Glyph("record".into()), label: Some("Recording".into()) }];
     island.extend(quiet(face));
@@ -510,6 +509,7 @@ mod tests {
         let (island, panel) = line(Back::Paused, Some(3));
         assert!(!island.contains("active") && !island.contains("microphone") && panel.contains("Paused, 3 min kept") && panel.contains("background.resume"));
         assert!(line(Back::Full, None).1.contains("nearly full") && line(Back::Broken("No folder.".into()), None).1.contains("No folder."));
+        assert!(line(Back::Broken("No card.".into()), None).0.contains(r#""role":"warning""#), "it is on and nothing is recorded");
         assert!(!line(Back::Off, None).0.contains("dot"));
     }
     #[test]

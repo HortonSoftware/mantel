@@ -13,7 +13,9 @@ use windows::Graphics::Capture::*;
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,6 +36,16 @@ impl Source {
             Source::Window(w) => handles().into_iter().find(|h| h.0 == *w)?.1,
         };
         Some((a.w as u32, a.h as u32))
+    }
+}
+/// Which screen is the main one now, and how large it is. It costs next to nothing.
+pub fn main() -> Option<(isize, u32, u32)> {
+    // SAFETY: plain numbers in and out.
+    unsafe {
+        let h = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let r = GetMonitorInfoW(h, &mut i).as_bool().then_some(i.rcMonitor)?;
+        Some((h.0 as isize, (r.right - r.left) as u32, (r.bottom - r.top) as u32))
     }
 }
 /// A source, and how many pictures of it are wanted in a second.
@@ -245,6 +257,11 @@ mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MSG, PM_REMOVE};
     use windows_numerics::Vector2;
 
+    #[test]
+    fn the_main_screen_is_the_one_that_is_recorded() {
+        // Without a screen neither knows one.
+        assert_eq!(main().map(|m| (m.1, m.2)), Source::Main.size());
+    }
     #[test]
     fn pictures_go_where_they_belong() {
         let s = Shape { w: 1920, h: 1080, fps: 60 };

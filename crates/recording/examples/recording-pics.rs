@@ -378,6 +378,7 @@ fn lines(gfx: &Rc<Gfx>, to: &Path) -> Result<()> {
     p.saving = timeline::Saving::Done(vec![1]);
     shot("saved", &mut p, &dark, size, 1.0, now)?;
     shot("saved-small", &mut p, &light, timeline::LEAST, 1.0, now)?;
+    shot("saved-small-large-text", &mut p, &light.with_text_scale(2.25), timeline::LEAST, 1.0, now)?;
     p.saving = timeline::Saving::Failed("The clip could not be saved: There is not enough room on the disk.".into());
     shot("failed", &mut p, &dark, size, 1.0, now)?;
     p.saving = timeline::Saving::No;

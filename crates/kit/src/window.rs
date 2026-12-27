@@ -45,8 +45,8 @@ pub trait App: 'static {
     fn key(&mut self, _key: Key, _mods: Mods, _st: &mut State, _window: Handle) -> bool {
         false
     }
-    /// The wheel was turned at a point where nothing scrolls. `by` is in units of the view, and positive is down, or to the right if
-    /// `mods` say Shift. True if it changed something.
+    /// The wheel was turned at a point where nothing scrolls, or with Shift or sideways anywhere. `by` is in units of the view, and positive
+    /// is down, or to the right if `mods` say Shift. True if it changed something; if not, Shift with the wheel scrolls like the wheel.
     fn wheel(&mut self, _x: f32, _y: f32, _by: f32, _mods: Mods, _st: &mut State) -> bool {
         false
     }
@@ -171,7 +171,8 @@ enum Event {
     Down(f32, f32, Mods),
     Up(f32, f32),
     Context(f32, f32),
-    Wheel(f32, f32, f32, Mods),
+    /// The last: it was turned sideways.
+    Wheel(f32, f32, f32, Mods, bool),
     /// `None`: a key we have no name for. What it types still follows.
     Key(Option<Key>, Mods),
     Char(char),
@@ -506,14 +507,13 @@ impl<P: App> Host<P> {
             Event::Down(x, y, m) => st.pointer_down(rec, x, y, m),
             Event::Up(x, y) => st.pointer_up(rec, x, y),
             Event::Context(x, y) => st.context(rec, x, y),
-            Event::Wheel(x, y, by, m) => {
-                let step = if m.shift { Step::default() } else { st.wheel(rec, x, y, by) };
-                if !step.used && rec.popup.is_none() {
-                    self.dirty |= self.app.wheel(x, y, by, m, st);
+            Event::Wheel(x, y, by, m, across) => match wheel(&mut self.app, st, rec, (x, y, by), m, across) {
+                Some(step) => step,
+                None => {
+                    self.dirty = true;
                     return Ok(());
                 }
-                step
-            }
+            },
             Event::Active(on) => {
                 st.away = !on;
                 self.dirty = true;
@@ -899,7 +899,7 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
                 let held = mods();
                 // Turned across, positive is to the right already.
                 let by = if across { -by } else { by };
-                put(Event::Wheel(x, y, by, Mods { shift: held.shift || across, ..held }))
+                put(Event::Wheel(x, y, by, held, across))
             }
             WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT => {
                 let field = sh.ask(|h| h.state.hover().and_then(|id| h.rec.spot(id)).is_some_and(|s| s.role == Role::Field)) == Some(true);
@@ -940,9 +940,60 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
     }
 }
 
+/// Who gets the wheel: the lists, and the program where there are none. With Shift or sideways the program comes first. None if it has used
+/// it and something looks different.
+fn wheel<T: App>(app: &mut T, st: &mut State, rec: &Record<T::Action>, (x, y, by): (f32, f32, f32), m: Mods, across: bool) -> Option<Step<T::Action>> {
+    let aside = m.shift || across;
+    let mut own = |st: &mut State| rec.popup.is_none() && app.wheel(x, y, by, Mods { shift: aside, ..m }, st);
+    if aside && own(st) {
+        return None;
+    }
+    let step = if across { Step::default() } else { st.wheel(rec, x, y, by) };
+    (step.used || aside || !own(st)).then_some(step)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_with_the_wheel_scrolls_unless_the_program_wants_it() {
+        use crate::{Row, Rows};
+        struct Lists(bool, Vec<Mods>);
+        impl App for Lists {
+            type Action = ();
+            fn view(&mut self, _: &mut Ui<()>, _: Rect) {}
+            fn act(&mut self, _: Act<()>, _: &mut State, _: Handle) {}
+            fn wheel(&mut self, _: f32, _: f32, _: f32, m: Mods, _: &mut State) -> bool {
+                self.1.push(m);
+                self.0
+            }
+        }
+        let _drawing = crate::system::prepare_thread().unwrap();
+        let gfx = Gfx::new().unwrap();
+        let t = Tokens::new(true, smooth_shapes::color::rgb(0x8b7cff));
+        let mut st = State::default();
+        let rec = crate::offscreen::record(&gfx, &t, &mut st, 0, &mut |ui: &mut Ui<()>| {
+            let rows = Rows { count: 50, height: 48.0, gap: 2.0, key: &|i| i as u64 };
+            ui.list("files", rect(0.0, 0.0, 180.0, 200.0), "Files", rows, |ui, i, id, r| {
+                ui.row(id, r, Row { title: &format!("File {i}"), ..Default::default() }, Some(()), |_, _| {});
+            });
+        })
+        .unwrap();
+        let shift = Mods { shift: true, ..Default::default() };
+        let mut app = Lists(false, vec![]);
+        for (m, across, scrolls, asked) in [(Mods::default(), false, true, 0), (shift, false, true, 1), (Mods::default(), true, false, 1)] {
+            app.1.clear();
+            let step = wheel(&mut app, &mut st, &rec, (20.0, 100.0, 10.0), m, across).unwrap();
+            assert_eq!((step.used, app.1.len()), (scrolls, asked));
+            assert!(app.1.iter().all(|m| m.shift));
+        }
+        // Beside the list.
+        assert!(wheel(&mut app, &mut st, &rec, (300.0, 100.0, 10.0), Mods::default(), false).is_some() && app.1.len() == 2);
+        app.0 = true;
+        assert!(wheel(&mut app, &mut st, &rec, (20.0, 100.0, 10.0), shift, false).is_none());
+        assert!(wheel(&mut app, &mut st, &rec, (300.0, 100.0, 10.0), Mods::default(), false).is_none());
+    }
 
     #[test]
     fn zones_leave_the_buttons_and_the_edges_their_own() {

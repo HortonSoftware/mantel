@@ -32,16 +32,16 @@ Off by default. While background recording is on, that has the last seconds, and
 
 ## Background recording
 
-Off by default. The main screen is recorded all the time, and the oldest footage goes when there is more than the hours or the gigabytes that are set, whichever comes first. The hours are those of the footage: pauses and sleep do not count. The sound of the computer goes by the setting for all recordings, the microphone has one of its own. It needs an encoder on the graphics card. Nothing leaves the PC.
+Off by default. The main screen is recorded all the time, and the oldest footage goes when there is more than the hours or the gigabytes that are set, whichever comes first. The hours are those of the footage: pauses and sleep do not count. The sound of the computer goes by the setting for all recordings, the microphone has one of its own. It needs an encoder on the graphics card; if there is none, the bar says so, and it is tried again after 30 seconds and then less and less often, up to every 16 minutes. Nothing leaves the PC.
 
 - **It can always be seen.** The island in the bar has a dot while it is on, and a microphone while that is heard. The panel has *Pause*. A pause lasts until *Resume*, also over a restart; switching the setting off and on ends it too. It is no activity of the bar, so an update does not wait for it.
-- **Little room on the disk.** Under 10 GB free the oldest footage goes, but never the last minute. If that is not enough, it stops, the bar says so, and it is tried again every 30 seconds. That is the only thing that looks again and again, and only then.
-- **Gaps** are where nothing was recorded: a pause, sleep, screens that are off, a crash, a disk that is too slow, other settings. Footage has places of its own that only go up, so a clock that is put back changes no order.
+- **Little room on the disk.** Under 10 GB free the oldest footage goes, but never the last minute. If that is not enough, it stops, the bar says so, and it is tried again every 30 seconds until 11 GB are free. Nothing looks again and again while all is well.
+- **Gaps** are where nothing was recorded: a pause, sleep, screens that are off, a crash, a disk that is too slow, other settings, another main screen or another size of it, which is followed within about ten seconds. Footage has places of its own that only go up, so a clock that is put back changes no order.
 - **Markers** are put with the command `mark`. New pictures of any module that has the topic `files`, and saved clips, get a mark by themselves. Marks go with their footage.
 - **`replay.save`** takes the last seconds from the footage, also when instant replay is off. It goes back over gaps of up to a minute, begins at the key before, and encodes nothing.
 - **A clip over a gap** is one video without the gap, like a recording with a pause. **Over a change** of the size, the picture rate or the tracks it is several videos, one for each side.
 - **A recording of the same screen** shares the encoder only if the sound is the same and the footage has at least 60 pictures a second and at least the bits that a recording has. For a screen of 3440 x 1440 these are more than 20 Mbit/s, so a recording usually has an encoder of its own.
-- **Another folder** begins anew. What is in the old one stays there, and *Delete all footage* means only the folder in use. It has to be on a drive of this PC. One that is copied to a cloud would copy all of the footage.
+- **Another folder** begins anew. What is in the old one stays there, and *Delete all footage* means only the folder in use, there also what is just being finished. It has to be on a drive of this PC. One that is copied to a cloud would copy all of the footage.
 
 More than 60 pictures a second work: Windows is asked for twice as many as are wanted. At 3440 x 1440 the encoder of an RTX 5080 did about 150 to 165 a second alone, so 144 leaves little of it for anything else.
 
@@ -72,6 +72,8 @@ More than 60 pictures a second work: Windows is asked for twice as many as are w
 ### On the disk
 
 In the folder *Mantel footage* there are `footage-0000000001.mp4` and so on, each of about ten seconds, beginning with a key, and ending on the edge of a packet of sound where the next one begins. The one that is being written is called `.part`; it is good up to the last half second after a crash, and up to about two and a half after a loss of power. `list.jsonl` says what there is, so that hours of it are there at once, and is made again from the videos if it is missing. `marks.jsonl` has the marks.
+
+A video that cannot be finished, because the disk is full, stays a `.part` until the next start. Two videos never have the same places; if one lies over another all the same, it is deleted at the next start.
 
 Each video says in its head where it belongs, with a checksum. Only files with the right name **and** that head are ever deleted, through the handle by which they were checked. A folder or file that is a link is not followed. Everything else in the folder is left alone.
 

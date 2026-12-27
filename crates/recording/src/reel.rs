@@ -227,7 +227,7 @@ impl Open {
     fn complete(&self) -> bool {
         self.full && self.count.iter().all(|n| *n >= self.to - self.from)
     }
-    fn finish(mut self, footage: &Footage) -> io::Result<(Vec<Told>, u64)> {
+    fn finish(mut self, footage: &Footage) -> io::Result<u64> {
         let n = self.to - self.from;
         for t in 0..self.count.len() {
             if self.count[t] < n {
@@ -242,7 +242,7 @@ impl Open {
         self.w.mark(&self.info.head())?;
         drop(self.w.finish()?);
         footage.add(self.info, &self.path)?;
-        Ok((self.told, self.info.to()))
+        Ok(self.info.to())
     }
 }
 
@@ -310,7 +310,7 @@ impl Rolls {
                 (None, Some(o)) => o.told.push(told),
                 _ => told(self.footage.list().sessions.last().map_or(0, |s| s.to)),
             },
-            Roll::Mark(t, m) => self.mark(t, m)?,
+            Roll::Mark(t, m) => self.mark(t, m),
             Roll::Forget(went) => {
                 // It goes on with the next key.
                 if self.now.is_some() {
@@ -365,9 +365,6 @@ impl Rolls {
         Ok(())
     }
     fn begin(&mut self, from: i64, p: &Arc<Packet>, run: Option<(u64, u64)>) -> io::Result<()> {
-        if let Some(o) = self.closing.back() {
-            self.footage.used(o.info.at + (o.to - o.from) as u64);
-        }
         let tracks = tracks(self.info.w, self.info.h, &self.config, self.hear);
         let n = tracks.len();
         let lead = ((p.time - time(from * SAMPLES as i64)).max(0) * 9 / 1000) as u32;
@@ -413,6 +410,7 @@ impl Rolls {
     fn end(&mut self, to: i64) {
         if let Some(mut o) = self.now.take() {
             (o.to, o.since) = (to, Instant::now());
+            self.footage.ends(o.info.number, o.info.at + (to - o.from) as u64);
             o.told = std::mem::take(&mut self.cuts).into_iter().map(|c| c.1).collect();
             self.closing.push_back(o);
         }
@@ -432,9 +430,17 @@ impl Rolls {
             }
         }
         while self.closing.front().is_some_and(|o| all || o.complete() || o.since.elapsed() > LATE) {
-            let Some(o) = self.closing.pop_front() else { break };
-            let (told, to) = o.finish(&self.footage)?;
-            told.into_iter().for_each(|t| t(to));
+            let Some(mut o) = self.closing.pop_front() else { break };
+            let (number, told) = (o.info.number, std::mem::take(&mut o.told));
+            match o.finish(&self.footage) {
+                Ok(to) => told.into_iter().for_each(|t| t(to)),
+                Err(e) => {
+                    self.footage.salvage(number);
+                    // They are told with the others when all is given up.
+                    self.cuts.extend(told.into_iter().map(|t| (0, t)));
+                    return Err(e);
+                }
+            }
         }
         Ok(())
     }
@@ -455,14 +461,14 @@ impl Rolls {
         told.into_iter().for_each(|t| t(to));
     }
     /// It is put where the pictures of that moment are. Without any it is nowhere.
-    fn mark(&mut self, t: i64, m: Mark) -> io::Result<()> {
-        let Some((from, at)) = self.run.filter(|_| self.now.is_some()) else { return Ok(()) };
+    fn mark(&mut self, t: i64, m: Mark) {
+        let Some((from, at)) = self.run.filter(|_| self.now.is_some()) else { return };
         let steps = place(t) / SAMPLES as f64 - from as f64;
         // What was a moment before the first picture is meant to be on it.
         if steps > -(2.0 * STEPS_A_SECOND) {
-            self.footage.mark(m, ((at as f64 + steps.max(0.0)) * STEP as f64) as u64)?;
+            // Footage without its mark is better than none.
+            let _ = self.footage.mark(m, ((at as f64 + steps.max(0.0)) * STEP as f64) as u64);
         }
-        Ok(())
     }
 }
 const STEPS_A_SECOND: f64 = VIDEO_RATE as f64 / STEP as f64;
@@ -485,6 +491,9 @@ mod tests {
         fn new(name: &str, limits: Limits) -> Set {
             let d = Folder::new(name);
             let f = Footage::open_with(&d.0, limits, Box::new(|_| u64::MAX)).unwrap();
+            Set::on(f, d)
+        }
+        fn on(f: Footage, d: Folder) -> Set {
             let job = Job {
                 footage: f.clone(),
                 size: (64, 64),
@@ -617,6 +626,45 @@ mod tests {
         s.r.take(Roll::Finish).unwrap();
         let l = s.f.list();
         assert!((l.seconds() - 2.0).abs() < 0.05 && l.sessions[0].from >= to, "no place is used twice: {l:?}");
+    }
+    #[test]
+    fn two_writers_never_get_the_same_places() {
+        let mut old = Set::new("reel-two", ROOM);
+        old.feed(0, 7 * SECOND, 2);
+        // Other settings: the next one begins while this one still waits for its last sound, and once before it even knows of its end.
+        let mut new = Set::on(old.f.clone(), Folder::new("reel-two-new"));
+        new.feed(7 * SECOND, 10 * SECOND, 2);
+        old.r.take(Roll::Pause(7 * SECOND)).unwrap();
+        let mut last = Set::on(old.f.clone(), Folder::new("reel-two-last"));
+        new.r.take(Roll::Pause(10 * SECOND)).unwrap();
+        last.feed(10 * SECOND, 12 * SECOND, 2);
+        for s in [&mut last, &mut new, &mut old] {
+            s.r.take(Roll::Finish).unwrap();
+        }
+        let l = old.f.list();
+        assert_eq!(l.sessions.iter().map(|s| ((s.to - s.from) as f64 / RATE as f64).round()).collect::<Vec<_>>(), [7.0, 3.0, 2.0]);
+        assert!(l.sessions.windows(2).all(|s| s[0].to <= s[1].from && s[0].start < s[1].start), "{l:?}");
+        assert_eq!(l.sessions[1].to, l.sessions[2].from, "nothing is left out where the end is known");
+        old.f.close();
+        let f = Footage::open(&old.d.0, ROOM).unwrap();
+        assert_eq!(f.list(), l);
+        f.clear().unwrap();
+        assert!(std::fs::read_dir(old.d.0.join(crate::footage::NAME)).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().contains("mp4")));
+    }
+    #[test]
+    fn what_is_still_being_finished_is_deleted_with_the_rest() {
+        let mut s = Set::new("reel-forget", ROOM);
+        s.feed(0, 13 * SECOND, 2);
+        s.r.take(Roll::Pause(13 * SECOND)).unwrap();
+        s.f.clear().unwrap();
+        s.r.take(Roll::Finish).unwrap();
+        assert!(s.f.list().sessions.is_empty());
+        assert!(std::fs::read_dir(s.d.0.join(crate::footage::NAME)).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().contains("mp4")));
+        // Whoever begins after that is not meant.
+        let mut s = Set::on(s.f.clone(), s.d);
+        s.feed(20 * SECOND, 22 * SECOND, 2);
+        s.r.take(Roll::Finish).unwrap();
+        assert_eq!(s.f.list().sessions.len(), 1);
     }
     #[test]
     fn a_disk_that_is_too_slow_makes_a_gap_and_no_queue() {

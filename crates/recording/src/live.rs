@@ -2,7 +2,7 @@
 //! after each it says how things look, as a [`Face`]. It sleeps in between.
 use crate::clips::{self, Start};
 use crate::flow::{self, Do, Engine, Eyes, Footing, Msg, Names, News, Plan};
-use crate::footage::{Footage, Kind, Limits as Bounds, Mark, Watch, FLOOR, RATE};
+use crate::footage::{Change, Footage, Kind, Limits as Bounds, Mark, Watch, FLOOR, RATE};
 use crate::grab::{Sight, Source};
 use crate::ring::Limits;
 use crate::sound::{Heard, Listen, There, Which};
@@ -183,8 +183,8 @@ pub enum Ask {
     /// The last seconds up to this place are to be saved.
     Upto(u64),
     Clipped(Result<Vec<u64>, String>),
-    /// The footage is different.
-    Kept,
+    /// The footage is different, and whether there is more of it.
+    Kept(bool),
     /// All screens are off, or on again.
     Dark(bool),
     /// Something went wrong elsewhere, or works again.
@@ -209,6 +209,10 @@ pub trait World: Send {
     fn dark(&self, _: Box<dyn Fn(bool) + Send + Sync>) -> Option<Box<dyn Any + Send>> {
         None
     }
+    /// Which screen is the main one, and how large it is. None if that cannot be known.
+    fn main(&self) -> Option<(isize, u32, u32)> {
+        None
+    }
     /// How much room there is on a disk.
     fn free(&self) -> Box<dyn Fn(&Path) -> u64 + Send> {
         Box::new(|dir| crate::tape::free(&dir.join("x")))
@@ -227,6 +231,9 @@ impl World for Real {
     }
     fn kind(&self) -> D3D_DRIVER_TYPE {
         D3D_DRIVER_TYPE_HARDWARE
+    }
+    fn main(&self) -> Option<(isize, u32, u32)> {
+        crate::grab::main()
     }
     fn dark(&self, tell: Box<dyn Fn(bool) + Send + Sync>) -> Option<Box<dyn Any + Send>> {
         Screens::new(tell).map(|s| Box::new(s) as Box<dyn Any + Send>)
@@ -307,6 +314,8 @@ struct Run {
     fps: u32,
     bits: Option<u32>,
     size: (u32, u32),
+    /// The main screen when it began.
+    main: Option<(isize, u32, u32)>,
     /// Until its file is made, which is a moment after it was told to stop.
     recording: bool,
     /// What is listened to. It can be less than there are tracks for.
@@ -334,6 +343,9 @@ impl Run {
 const HOLD: &str = "background.paused";
 /// After this long it is tried again to write footage. Windows tells nobody when there is room on a disk.
 const AGAIN: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(30) };
+
+/// Something else can have all of its encoders for a moment, so that is tried again too, less and less often.
+const NO_CARD: &str = "Background recording needs a graphics card that encodes video.";
 
 /// How long the bar says that something was saved.
 const SAID: Duration = Duration::from_secs(8);
@@ -368,6 +380,8 @@ pub struct Live {
     screens: Option<Box<dyn Any + Send>>,
     /// It cannot be written at the moment, and when that is tried again.
     held: Option<(Back, Instant)>,
+    /// How often in turn there was no encoder on the card for it.
+    misses: u32,
 }
 
 impl Live {
@@ -398,6 +412,7 @@ impl Live {
             dark: false,
             screens: None,
             held: None,
+            misses: 0,
         };
         (l, to)
     }
@@ -503,13 +518,12 @@ impl Live {
                 }
             }
             Ask::Background(b) => {
-                self.face.no_card &= b.on || self.face.settings.replay;
                 if self.told && b.on && !self.face.background.on && self.paused {
                     let _ = self.hold(false);
                 }
                 self.told = true;
                 if b != self.face.background {
-                    self.held = None;
+                    (self.held, self.misses) = (None, 0);
                 }
                 self.face.background = b;
                 self.stock();
@@ -523,7 +537,8 @@ impl Live {
                 false => Err("Background recording is off.".into()),
             }),
             Ask::Dark(d) => self.dark = d,
-            Ask::Kept => {}
+            Ask::Kept(more) if more => self.works(),
+            Ask::Kept(_) => {}
             Ask::Save(answer) => {
                 let run = self.runs.iter().find(|r| r.replay.is_some());
                 answer(match run {
@@ -536,7 +551,7 @@ impl Live {
                 });
             }
             Ask::Set(s) => {
-                self.face.no_card &= s.replay || self.face.background.on;
+                self.face.no_card &= s.replay;
                 let was = std::mem::replace(&mut self.face.settings, s).hear;
                 // Whoever switches the microphone off means now, not after the recording. What was chosen for this one alone stays.
                 for (from, to, which) in [(was.system, s.hear.system, Which::System), (was.microphone, s.hear.microphone, Which::Microphone)] {
@@ -612,6 +627,8 @@ impl Live {
         let Some(data) = &self.data else { return Err("Background recording is off.".into()) };
         let path = data.join(HOLD);
         self.paused = on;
+        // Whoever goes on with it means now.
+        (self.held, self.misses) = (None, 0);
         let done = match on {
             true => std::fs::write(&path, b""),
             false => std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
@@ -649,7 +666,7 @@ impl Live {
         }
         let f = Footage::open_with(&self.root, self.face.background.bounds(), self.world.free()).map_err(|e| e.to_string())?;
         let to = Mutex::new(self.to.clone());
-        self.kept = Some(f.watch(move |_| drop(lock(&to).send(Ask::Kept))));
+        self.kept = Some(f.watch(move |c| drop(lock(&to).send(Ask::Kept(matches!(c, Change::Added(_)))))));
         *lock(&self.shelf) = Some(f.clone());
         Ok(f)
     }
@@ -659,8 +676,18 @@ impl Live {
         if *at > Instant::now() {
             return;
         }
-        let full = *why == Back::Full && lock(&self.shelf).as_ref().is_some_and(|f| !f.room(true));
+        // Nothing has to make room for what is not wanted now.
+        let full = *why == Back::Full && !self.paused && lock(&self.shelf).as_ref().is_some_and(|f| !f.room(true));
         self.held = full.then(|| (Back::Full, Instant::now() + AGAIN));
+    }
+    /// There is new footage. That is also the time to see whether it still shows the main screen: nobody is woken for that alone.
+    fn works(&mut self) {
+        let main = self.world.main();
+        let Some(r) = self.runs.iter_mut().find(|r| r.footage.is_some()) else { return };
+        (self.misses, self.face.no_card) = (0, false);
+        if !r.recording && r.main.is_some() && main.is_some() && r.main != main {
+            stop_footage(r);
+        }
     }
     fn cannot(&mut self, why: Back) {
         self.held = Some((why, Instant::now() + AGAIN));
@@ -718,6 +745,7 @@ impl Live {
     }
 
     fn open(&mut self, source: Source, hear: Hear, card: bool, like: Option<Like>) -> Result<(), String> {
+        let main = self.world.main().filter(|_| source == Source::Main);
         let (w, h) = self.world.size(&source).ok_or("It is not there any more.")?;
         let (fps, bits) = (like.map_or(60, |l| l.fps), like.map(|l| l.bits));
         let plan = Plan { shape: Shape::fit(w, h, fps), bits, hear, kind: self.world.kind(), card };
@@ -730,7 +758,23 @@ impl Live {
             flow::run(Engine::new(plan, eyes, tell, news, flow::now()), msgs);
         });
         self.threads.push(thread.map_err(|e| e.to_string())?);
-        self.runs.push(Run { id, to, source, hear, replay: None, footage: None, fps, bits, size: (w, h), recording: false, on: Hear::default(), absent: [false; 2], ears: [None, None], lost: false });
+        self.runs.push(Run {
+            id,
+            to,
+            source,
+            hear,
+            replay: None,
+            footage: None,
+            fps,
+            bits,
+            size: (w, h),
+            main,
+            recording: false,
+            on: Hear::default(),
+            absent: [false; 2],
+            ears: [None, None],
+            lost: false,
+        });
         for (on, which) in [(hear.system, Which::System), (hear.microphone, Which::Microphone)] {
             self.listen(self.runs.len() - 1, which, on);
         }
@@ -785,10 +829,12 @@ impl Live {
                 }
             }
             News::NoCard => {
-                self.face.no_card = true;
-                if let Some(i) = at {
-                    self.runs[i].replay = None;
-                    stop_footage(&mut self.runs[i]);
+                let Some(r) = at.map(|i| &mut self.runs[i]) else { return };
+                self.face.no_card |= r.replay.take().is_some();
+                if r.footage.is_some() {
+                    stop_footage(r);
+                    self.held = Some((Back::Broken(NO_CARD.into()), Instant::now() + AGAIN * (1 << self.misses.min(5))));
+                    self.misses += 1;
                 }
             }
             News::NoFootage(e) => {
@@ -853,7 +899,7 @@ impl Live {
                 self.screens = Some(told.unwrap_or_else(|| Box::new(())));
             }
         }
-        let on = background && !self.paused && !self.dark && !self.face.no_card && !self.quitting;
+        let on = background && !self.paused && !self.dark && !self.quitting;
         if on && self.held.is_none() {
             match self.shelve() {
                 Ok(f) if f.room(false) => {}
@@ -863,7 +909,7 @@ impl Live {
         }
         let keeps = (on && self.held.is_none()).then_some(like);
         // The footage has the last seconds too. What the person has paused is not kept in another way either.
-        let want = s.replay && !self.face.no_card && !self.quitting && !(background && self.held.is_none());
+        let want = s.replay && !self.face.no_card && !self.quitting && !(background && (self.paused || self.held.is_none()));
         for i in (0..self.runs.len()).rev() {
             let r = &mut self.runs[i];
             let keep = want && r.replay.is_some();
@@ -918,7 +964,7 @@ impl Live {
         }
         self.face.replay = self.runs.iter().any(|r| r.replay.is_some());
         self.face.back = match self.runs.iter().find(|r| r.footage.is_some()) {
-            _ if !background || self.face.no_card => Back::Off,
+            _ if !background => Back::Off,
             _ if self.paused => Back::Paused,
             Some(r) if !r.lost => Back::Runs,
             _ => self.held.as_ref().map_or(Back::Waits, |h| h.0.clone()),
@@ -946,7 +992,7 @@ mod tests {
     use super::*;
     use crate::flow::tests::{Made as Screen, Shows};
     use crate::read::tests::Folder;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 
     /// A made-up screen, and devices that only say whether they are there.
@@ -954,7 +1000,8 @@ mod tests {
         shows: Arc<Mutex<Shows>>,
         opened: Arc<Mutex<Vec<Source>>>,
         microphone: bool,
-        card: bool,
+        card: Arc<AtomicBool>,
+        main: Arc<Mutex<(isize, u32, u32)>>,
         /// Whether each of them is listened to now.
         ears: Arc<Mutex<[bool; 2]>>,
         free: Arc<AtomicU64>,
@@ -969,7 +1016,11 @@ mod tests {
     }
     impl World for Stage {
         fn size(&self, _: &Source) -> Option<(u32, u32)> {
-            Some((320, 180))
+            let m = *lock(&self.main);
+            Some((m.1, m.2))
+        }
+        fn main(&self) -> Option<(isize, u32, u32)> {
+            Some(*lock(&self.main))
         }
         fn eyes(&self, s: &Source, _: u32) -> Box<dyn Eyes> {
             lock(&self.opened).push(*s);
@@ -981,7 +1032,7 @@ mod tests {
             Some(Box::new(Ear(self.ears.clone(), which)))
         }
         fn kind(&self) -> D3D_DRIVER_TYPE {
-            if self.card {
+            if self.card.load(Ordering::Relaxed) {
                 D3D_DRIVER_TYPE_HARDWARE
             } else {
                 D3D_DRIVER_TYPE_WARP
@@ -993,7 +1044,8 @@ mod tests {
         }
         fn free(&self) -> Box<dyn Fn(&Path) -> u64 + Send> {
             let f = self.free.clone();
-            Box::new(move |_| f.load(Ordering::Relaxed))
+            // What is deleted is free again.
+            Box::new(move |dir| f.load(Ordering::Relaxed).saturating_sub(std::fs::read_dir(dir).unwrap().flatten().map(|e| e.metadata().map_or(0, |m| m.len())).sum()))
         }
     }
     struct Set {
@@ -1008,6 +1060,8 @@ mod tests {
         free: Arc<AtomicU64>,
         dark: Arc<Mutex<Option<Tell>>>,
         shelf: Shelf,
+        card: Arc<AtomicBool>,
+        main: Arc<Mutex<(isize, u32, u32)>>,
         dir: Folder,
     }
     impl Set {
@@ -1021,12 +1075,13 @@ mod tests {
             let shows = Arc::new(Mutex::new(Shows { at: flow::now(), ..Default::default() }));
             let opened = Arc::new(Mutex::new(vec![]));
             let ears = Arc::new(Mutex::new([false; 2]));
-            let world = Stage { shows: shows.clone(), opened: opened.clone(), microphone: false, card, ears: ears.clone(), free: free.clone(), dark: dark.clone() };
+            let (card, main) = (Arc::new(AtomicBool::new(card)), Arc::new(Mutex::new((1, 320, 180))));
+            let world = Stage { shows: shows.clone(), opened: opened.clone(), microphone: false, card: card.clone(), main: main.clone(), ears: ears.clone(), free: free.clone(), dark: dark.clone() };
             let (l, to) = Live::new(Box::new(world), store.clone(), Box::new(move |f| drop(say.send(f.clone()))));
             let l = l.with(&dir.0);
             let shelf = l.shelf();
             let thread = std::thread::spawn(move || l.run());
-            Set { to, faces, last: Face::default(), store, shows, opened, ears, thread, free, dark, shelf, dir }
+            Set { to, faces, last: Face::default(), store, shows, opened, ears, thread, free, dark, shelf, card, main, dir }
         }
         fn ask(&self, a: impl FnOnce(Answer) -> Ask) -> Result<(), String> {
             let (say, hear) = channel();
@@ -1066,15 +1121,21 @@ mod tests {
         /// With background recording on. False if there is no encoder on the card.
         fn background(&mut self, b: Background) -> bool {
             self.to.send(Ask::All(Settings { hear: QUIET, ..Settings::default() }, b)).unwrap();
-            self.until("background recording", |f| f.back != Back::Off || f.no_card);
-            if self.last.back == Back::Runs {
-                self.lasts(1, 1.0);
+            self.until("background recording", |f| f.back != Back::Off);
+            let end = Instant::now() + Duration::from_secs(20);
+            while self.now().back == Back::Runs {
+                self.fresh();
+                if self.footage().list().sessions.last().is_some_and(|s| s.to - s.from >= RATE) {
+                    break;
+                }
+                assert!(Instant::now() < end, "no footage came");
+                std::thread::sleep(Duration::from_millis(100));
             }
-            self.now();
-            if self.last.no_card {
+            let card = self.last.back != Back::Broken(NO_CARD.into());
+            if !card {
                 eprintln!("no encoder on the card");
             }
-            !self.last.no_card
+            card
         }
         /// Waits until there are so many runs, and the last of them has so many seconds. An encoder can take a while to begin.
         fn lasts(&self, runs: usize, seconds: f64) {
@@ -1204,6 +1265,77 @@ mod tests {
         assert_eq!(s.now().back, Back::Full);
         s.free.store(20 << 30, Ordering::Relaxed);
         s.until("the rest", |f| f.back == Back::Runs);
+        s.end();
+    }
+    #[test]
+    fn it_never_stops_while_old_footage_can_make_room() {
+        let dir = Folder::new("back-floor");
+        let root = dir.0.join("footage");
+        std::fs::create_dir(&root).unwrap();
+        let old = Footage::open(&root, crate::footage::tests::ROOM).unwrap();
+        crate::footage::tests::run(&old, 1_000_000, 20, 1 << 20);
+        drop(old);
+        let mut s = Set::of(dir, true);
+        s.free.store(FLOOR + (12 << 20), Ordering::Relaxed);
+        if !s.background(BACK) {
+            return;
+        }
+        let was = s.footage().long();
+        s.free.fetch_sub(3 << 20, Ordering::Relaxed);
+        for _ in 0..5 {
+            s.fresh();
+            assert_eq!(s.now().back, Back::Runs);
+        }
+        assert!(s.faces.try_iter().all(|f| f.back == Back::Runs) && s.footage().long() < was);
+        s.end();
+    }
+    #[test]
+    fn a_pause_counts_with_a_full_disk_too() {
+        let mut s = Set::new("back-full-pause", true);
+        if !s.background(BACK) {
+            return;
+        }
+        s.to.send(Ask::Set(Settings { hear: QUIET, replay: true, ..Settings::default() })).unwrap();
+        s.free.store(5 << 30, Ordering::Relaxed);
+        s.fresh();
+        s.until("the replay instead", |f| f.back == Back::Full && f.replay);
+        s.ask(|a| Ask::Hold(true, a)).unwrap();
+        s.until("the pause", |f| f.back == Back::Paused);
+        assert!(!s.last.replay);
+        std::thread::sleep(Duration::from_millis(700));
+        let f = s.now();
+        assert!(f.back == Back::Paused && !f.replay && s.ask(Ask::Save).is_err());
+        s.end();
+    }
+    #[test]
+    fn background_recording_goes_on_when_the_card_has_an_encoder_again() {
+        use crate::{gpu::Gpu, video::Encoder};
+        let shape = Shape { w: 320, h: 180, fps: 60 };
+        if Gpu::new(D3D_DRIVER_TYPE_HARDWARE).and_then(|g| Encoder::card(&g, shape, Arc::new(|_| {})).map(drop)).is_err() {
+            return eprintln!("no encoder on the card");
+        }
+        let mut s = Set::new("back-card", false);
+        assert!(!s.background(BACK));
+        assert!(!s.last.no_card, "that is about instant replay");
+        s.card.store(true, Ordering::Relaxed);
+        s.until("another try", |f| f.back == Back::Runs);
+        s.until("the rest", |f| f.kept.is_some() || f.back != Back::Runs);
+        s.lasts(1, 0.5);
+        assert_eq!(s.now().back, Back::Runs);
+        s.end();
+    }
+    #[test]
+    fn another_main_screen_begins_another_session() {
+        let mut s = Set::new("back-screen", true);
+        if !s.background(BACK) {
+            return;
+        }
+        *lock(&s.main) = (2, 640, 360);
+        s.lasts(2, 0.5);
+        let l = s.footage().list();
+        assert_eq!(l.sessions.iter().map(|s| s.w).collect::<Vec<_>>(), [320, 640]);
+        assert_eq!(lock(&s.opened).len(), 2);
+        assert_eq!(s.now().back, Back::Runs);
         s.end();
     }
     #[test]

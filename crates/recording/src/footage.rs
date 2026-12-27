@@ -6,14 +6,14 @@
 //! recorded has no places, so they stay in order whatever the clock on the wall does, and none is ever used twice while the program runs.
 use crate::mp4::{repair, Movie, MARK, PACKET, SOUND_RATE, VIDEO_RATE};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::*;
 
@@ -27,6 +27,8 @@ pub const NAME: &str = "Mantel footage";
 pub const FLOOR: u64 = 10 << 30;
 /// This much is kept even then.
 const KEEP: u64 = 60 * RATE;
+/// Nobody knows yet where a video ends that is being written. What begins beside it does so this much later, in steps.
+const AHEAD: u64 = 3600 * RATE / STEP;
 const LIST: &str = "list.jsonl";
 const MARKS: &str = "marks.jsonl";
 const LOCK: &str = "in use";
@@ -220,7 +222,16 @@ struct Shared {
     hears: Mutex<Vec<(u64, Hears)>>,
     next: AtomicU64,
 }
+/// Says whether footage is the same as before, without keeping it.
+pub struct Trace(Weak<Shared>);
 type Free = Box<dyn Fn(&Path) -> u64 + Send>;
+/// A video that is being written.
+struct Open {
+    number: u64,
+    at: u64,
+    /// Where it ends, once that is known.
+    end: Option<u64>,
+}
 struct All {
     dir: PathBuf,
     parts: VecDeque<Info>,
@@ -229,8 +240,13 @@ struct All {
     /// Of new parts, runs and marks.
     number: u64,
     mark: u64,
-    /// Where the next run begins.
+    /// Where the next run begins, unless something is being written.
     end: u64,
+    open: Vec<Open>,
+    /// All was deleted. What belongs to a run up to this number is not wanted any more, also if somebody still writes it.
+    cleared: u64,
+    /// The marks are not on the disk as they are here.
+    behind: bool,
     /// Not in the footage any more, but somebody still reads them so that they cannot be deleted.
     stuck: Vec<Info>,
     /// How many lines the list has.
@@ -313,29 +329,44 @@ fn remove(path: &Path, number: u64) -> Went {
     }
 }
 
-/// Finishes a video that was cut off. None if there is nothing in it, or it is not ours, or still being written.
-fn rescue(dir: &Path, number: u64) -> Option<Info> {
+/// Finishes a video that was cut off. None if it is not ours, or there is nothing in it; then it is gone. After an error it is still there
+/// and can be finished later.
+fn rescue(dir: &Path, number: u64, repair: fn(File) -> io::Result<bool>) -> io::Result<Option<Info>> {
     let to = dir.join(file(number));
     let part = part(&to);
-    let (f, mut i) = ours(&part, number, BOTH, true).ok()?;
-    let mut again = f.try_clone().ok()?;
-    let whole = repair(f);
-    let m = Movie::read(&mut again).ok().filter(|m| whole.is_ok() && m.whole && m.video().is_some());
+    let nothing = |e: &io::Error| matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof);
+    let (f, mut i) = match ours(&part, number, BOTH, true) {
+        Err(e) if nothing(&e) || matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::Other) => return Ok(None),
+        r => r?,
+    };
+    let mut again = f.try_clone()?;
+    let whole = match repair(f) {
+        Err(e) if !nothing(&e) => return Err(e),
+        r => r.is_ok(),
+    };
+    let m = match Movie::read(&mut again) {
+        Err(e) if !nothing(&e) => return Err(e),
+        r => r.ok().filter(|m| whole && m.whole && m.video().is_some()),
+    };
     // As far as there are pictures and sound. What a track has too much is left out by whoever reads it.
     let each = |m: &Movie, t: usize| m.len(t) / if m.video() == Some(t) { STEP } else { PACKET as u64 };
     let steps = m.and_then(|m| (0..m.tracks.len()).map(|t| each(&m, t)).min()).unwrap_or(0);
     if steps == 0 {
         drop(again);
         remove(&part, number);
-        return None;
+        return Ok(None);
     }
     i.steps = steps;
-    again.seek(SeekFrom::Start(MARK)).ok()?;
-    again.write_all(&i.head()).ok()?;
-    again.sync_data().ok()?;
-    i.bytes = again.metadata().ok()?.len();
+    again.seek(SeekFrom::Start(MARK))?;
+    again.write_all(&i.head())?;
+    again.sync_data()?;
+    i.bytes = again.metadata()?.len();
     drop(again);
-    (!to.exists() && fs::rename(&part, &to).is_ok()).then_some(i)
+    if to.exists() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(&part, &to)?;
+    Ok(Some(i))
 }
 fn part(p: &Path) -> PathBuf {
     p.with_extension("mp4.part")
@@ -395,13 +426,13 @@ impl All {
     fn steps(&self) -> u64 {
         self.parts.iter().map(|p| p.steps).sum()
     }
-    /// Takes the oldest out of the list until it is within its limits. They still have to be deleted.
-    fn trim(&mut self) -> Vec<Info> {
+    /// Takes the oldest out of the list until it is within its limits, and so much is free on the disk. They still have to be deleted.
+    fn trim(&mut self, floor: u64) -> Vec<Info> {
         let mut out = vec![];
         let (mut steps, mut bytes) = (self.steps(), self.bytes());
         // The next one, which is being written, needs its room as well.
         let next = self.parts.back().map_or(0, |p| p.bytes / 4 * 5);
-        let mut need = self.limits.floor.saturating_sub((self.free)(&self.dir));
+        let mut need = floor.saturating_sub((self.free)(&self.dir));
         while let Some(p) = self.parts.front() {
             let long = (steps - p.steps) * STEP;
             let more = self.parts.len() > 1;
@@ -424,8 +455,22 @@ impl All {
         self.lines = self.parts.len();
         replace(&self.dir.join(LIST), self.parts.iter())
     }
-    fn write_marks(&self) -> io::Result<()> {
-        replace(&self.dir.join(MARKS), self.marks.iter())
+    fn write_marks(&mut self) -> io::Result<()> {
+        let done = replace(&self.dir.join(MARKS), self.marks.iter());
+        self.behind = done.is_err();
+        done
+    }
+    /// Nobody writes to this one any more. Its places are not given away again.
+    fn closed(&mut self, number: u64) {
+        if let Some(i) = self.open.iter().position(|o| o.number == number) {
+            self.end = self.end.max(self.open.remove(i).end.unwrap_or(0));
+        }
+    }
+    /// Puts it where it belongs. One that began later can be finished first.
+    fn insert(&mut self, i: Info) {
+        self.end = self.end.max(i.at + i.steps);
+        let n = self.parts.partition_point(|p| p.at <= i.at);
+        self.parts.insert(n, i);
     }
 }
 
@@ -467,25 +512,28 @@ impl Footage {
             // What the folder says is enough here, so that nothing has to be opened.
             let Some(m) = e.metadata().ok().filter(|m| m.is_file() && m.file_attributes() & LINKED == 0) else { continue };
             parts.extend(match known.get(&n) {
-                _ if part => rescue(&dir, n),
+                _ if part => rescue(&dir, n, repair).ok().flatten(),
                 Some(i) if i.bytes == m.len() => Some(*i),
                 _ => ours(&e.path(), n, READ, false).ok().map(|o| o.1).filter(|i| i.steps > 0),
             });
         }
-        parts.sort_by_key(|p| p.number);
-        // Nothing of ours lies over what came before it.
-        let mut end = 0;
+        parts.sort_by_key(|p| (p.at, p.number));
+        // Nothing of ours lies over what came before it. If something does, nobody can find it there, so it goes.
+        let (mut end, mut stuck) = (0, vec![]);
         parts.retain(|p| {
-            p.at >= end && {
+            let fits = p.at >= end;
+            if fits {
                 end = p.at + p.steps;
-                true
+            } else {
+                stuck.push(*p);
             }
+            fits
         });
         let mut marks: Vec<Mark> = marks.iter().filter_map(|l| serde_json::from_str(l).ok()).filter(|m: &Mark| m.at <= end * STEP).collect();
         marks.sort_by_key(|m| m.at);
         let mark = marks.iter().map(|m| m.id).max().unwrap_or(0);
         let same = parts.len() == list.len() && parts.iter().all(|p| known.get(&p.number) == Some(p));
-        let mut all = All { dir, parts: parts.into(), marks, limits, number: most, mark, end, stuck: vec![], lines: list.len(), free, held: Some(held) };
+        let mut all = All { dir, parts: parts.into(), marks, limits, number: most, mark, end, open: vec![], cleared: 0, behind: false, stuck, lines: list.len(), free, held: Some(held) };
         all.forget();
         if !same || list.is_empty() {
             all.write_list()?;
@@ -522,9 +570,13 @@ impl Footage {
 
     /// Deletes what is too much.
     fn tidy(&self) {
+        let floor = lock(&self.0.all).limits.floor;
+        self.tidy_to(floor);
+    }
+    fn tidy_to(&self, floor: u64) {
         let (out, dir) = {
             let mut a = lock(&self.0.all);
-            let old = a.trim();
+            let old = a.trim(floor);
             if !old.is_empty() && a.forget() {
                 let _ = a.write_marks();
             }
@@ -553,23 +605,39 @@ impl Footage {
         lock(&self.0.all).limits = limits;
         self.tidy();
     }
-    /// Whether there is room on the disk for more. `again`: after there was none, so that it does not change its mind all the time.
+    /// Whether there is room on the disk for more, after old footage has made some if it has to. `again`: after there was none, so that it
+    /// does not change its mind all the time.
     pub fn room(&self, again: bool) -> bool {
-        let a = lock(&self.0.all);
-        (a.free)(&a.dir) >= a.limits.floor + if again { a.limits.floor / 10 } else { 0 }
+        let floor = lock(&self.0.all).limits.floor;
+        let more = floor + floor / 10;
+        let enough = || {
+            let a = lock(&self.0.all);
+            (a.free)(&a.dir) >= if again { more } else { floor }
+        };
+        enough() || {
+            self.tidy_to(more);
+            enough()
+        }
+    }
+    pub fn trace(&self) -> Trace {
+        Trace(Arc::downgrade(&self.0))
+    }
+    pub fn is(&self, t: &Trace) -> bool {
+        std::ptr::eq(t.0.as_ptr(), Arc::as_ptr(&self.0))
     }
 
     /// A new video, which is in the footage only when it is given to [`Footage::add`]. The number and its bytes are filled in. Without a
-    /// run it begins one, at a place that nothing had yet.
+    /// run it begins one, at a place that nothing had yet and nothing gets that is being written.
     pub fn begin(&self, mut i: Info, run: Option<(u64, u64)>, tracks: Vec<crate::mp4::Track>) -> io::Result<(Info, PathBuf, crate::mp4::Writer<File>)> {
         let mut a = lock(&self.0.all);
         if a.held.is_none() {
             return Err(io::ErrorKind::NotFound.into());
         }
+        let free = a.open.iter().map(|o| o.end.unwrap_or(o.at + AHEAD)).fold(a.end, u64::max);
         loop {
             a.number += 1;
             i.number = a.number;
-            (i.run, i.at) = run.unwrap_or((i.number, a.end));
+            (i.run, i.at) = run.unwrap_or((i.number, free));
             i.steps = 0;
             let to = a.path(i.number);
             let part = part(&to);
@@ -578,28 +646,46 @@ impl Footage {
             }
             match File::options().read(true).write(true).create_new(true).share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0).open(&part) {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                f => return Ok((i, part, crate::mp4::Writer::marked(f?, tracks, &i.head())?)),
+                f => {
+                    let w = crate::mp4::Writer::marked(f?, tracks, &i.head())?;
+                    a.open.push(Open { number: i.number, at: i.at, end: None });
+                    return Ok((i, part, w));
+                }
             }
         }
     }
     /// This one is whole now, and nobody writes to it any more. Whatever is too old or too much goes.
     pub fn add(&self, mut i: Info, part: &Path) -> io::Result<()> {
         let mut a = lock(&self.0.all);
+        a.closed(i.number);
+        if i.run <= a.cleared {
+            remove(part, i.number);
+            return Ok(());
+        }
         let to = a.path(i.number);
         if to.exists() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         fs::rename(part, &to)?;
         i.bytes = fs::metadata(&to)?.len();
-        a.end = a.end.max(i.at + i.steps);
-        a.parts.push_back(i);
+        a.insert(i);
         a.lines += 1;
         // The list is made again if this fails.
         let _ = if a.lines > a.parts.len() * 4 + 2000 { a.write_list() } else { append(&a.dir.join(LIST), &i) };
+        if a.behind {
+            let _ = a.write_marks();
+        }
         drop(a);
-        self.tell(Change::Added(i.to()));
+        // First what is too much. Whoever hears of the new one may look whether there is room.
         self.tidy();
+        self.tell(Change::Added(i.to()));
         Ok(())
+    }
+    /// It is known now where this one will end.
+    pub fn ends(&self, number: u64, end: u64) {
+        if let Some(o) = lock(&self.0.all).open.iter_mut().find(|o| o.number == number) {
+            o.end = Some(end);
+        }
     }
     /// Nothing before this place is given away again.
     pub fn used(&self, steps: u64) {
@@ -609,13 +695,14 @@ impl Footage {
     /// After an error: what is in a video that was begun becomes part of the footage, if that is still possible. Nobody may write to it.
     pub fn salvage(&self, number: u64) {
         let mut a = lock(&self.0.all);
-        let Some(i) = rescue(&a.dir, number) else {
-            let p = part(&a.path(number));
-            drop(a);
-            return self.drop_part(&p, number);
-        };
-        a.end = a.end.max(i.at + i.steps);
-        a.parts.push_back(i);
+        a.closed(number);
+        // If it cannot be finished now, the next start does it.
+        let Ok(Some(i)) = rescue(&a.dir, number, repair) else { return };
+        if i.run <= a.cleared {
+            remove(&a.path(number), number);
+            return;
+        }
+        a.insert(i);
         // The list is made again if this fails.
         let _ = append(&a.dir.join(LIST), &i);
         drop(a);
@@ -623,10 +710,11 @@ impl Footage {
     }
     /// A video that never came to be.
     pub fn drop_part(&self, part: &Path, number: u64) {
+        lock(&self.0.all).closed(number);
         remove(part, number);
     }
 
-    /// Puts a mark at a place. It gets an id.
+    /// Puts a mark at a place. It gets an id. If its file cannot be written now, that is done with the next mark or video.
     pub fn mark(&self, mut m: Mark, at: u64) -> io::Result<u64> {
         let mut a = lock(&self.0.all);
         if a.held.is_none() {
@@ -635,9 +723,14 @@ impl Footage {
         a.mark += 1;
         (m.id, m.at) = (a.mark, at);
         let id = m.id;
-        append(&a.dir.join(MARKS), &m)?;
+        if !a.behind {
+            a.behind = append(&a.dir.join(MARKS), &m).is_err();
+        }
         let i = a.marks.partition_point(|o| o.at <= at);
         a.marks.insert(i, m);
+        if a.behind {
+            let _ = a.write_marks();
+        }
         drop(a);
         self.tell(Change::Marks);
         Ok(id)
@@ -655,16 +748,29 @@ impl Footage {
         self.tell(Change::Marks);
         Ok(true)
     }
-    /// Deletes all that is finished, with its marks. What is being written right now is up to whoever writes it.
+    /// Deletes all of it, with its marks. What was begun before is not taken any more either.
     pub fn clear(&self) -> io::Result<()> {
-        let (all, dir) = {
+        let (all, cut, dir) = {
             let mut a = lock(&self.0.all);
+            a.cleared = a.number;
             let mut all: Vec<Info> = std::mem::take(&mut a.stuck);
             all.extend(a.parts.drain(..));
             a.marks.clear();
-            (all, a.dir.clone())
+            // Also what is in no list, such as a video that could not be finished.
+            let known: HashSet<u64> = all.iter().map(|i| i.number).collect();
+            let mut cut = vec![];
+            for e in fs::read_dir(&a.dir)?.flatten() {
+                let Some((n, part)) = e.file_name().to_str().and_then(number) else { continue };
+                let Some(m) = e.metadata().ok().filter(|m| m.is_file() && m.file_attributes() & LINKED == 0) else { continue };
+                if part && a.open.iter().all(|o| o.number != n) {
+                    cut.push(n);
+                } else if !part && !known.contains(&n) {
+                    all.push(Info { number: n, bytes: m.len(), ..Info::default() });
+                }
+            }
+            (all, cut, a.dir.clone())
         };
-        let left = self.delete(&dir, all);
+        let left = self.delete(&dir, all) + cut.into_iter().filter(|n| remove(&part(&dir.join(file(*n))), *n) == Went::Busy).count();
         let done = {
             let mut a = lock(&self.0.all);
             a.write_list().and_then(|_| a.write_marks())
@@ -770,7 +876,7 @@ pub(crate) mod tests {
         i
     }
     /// That many parts without a gap.
-    fn run(f: &Footage, wall: u64, parts: u64, bytes: usize) {
+    pub fn run(f: &Footage, wall: u64, parts: u64, bytes: usize) {
         let mut on = None;
         for n in 0..parts {
             let i = put(f, wall + n * TEN * STEP * 1000 / RATE, on, bytes);
@@ -835,6 +941,79 @@ pub(crate) mod tests {
         assert_eq!(names(&d).len(), 6, "a minute");
         free.store(1_050_000, Ordering::Relaxed);
         assert!(f.room(false) && !f.room(true));
+    }
+    #[test]
+    fn old_footage_has_made_room_before_anybody_is_told() {
+        let d = Folder::new("foot-room");
+        let disk = Arc::new(AtomicU64::new(u64::MAX));
+        let n = disk.clone();
+        // What is deleted is free again.
+        let free = move |dir: &Path| n.load(Ordering::Relaxed).saturating_sub(fs::read_dir(dir).unwrap().flatten().map(|e| e.metadata().map_or(0, |m| m.len())).sum());
+        let f = Footage::open_with(&d.0, Limits { floor: 1_000_000, ..ROOM }, Box::new(free)).unwrap();
+        run(&f, 0, 20, 100_000);
+        let (say, hear) = std::sync::mpsc::channel();
+        let (say, g) = (Mutex::new(say), f.clone());
+        let w = f.watch(move |c| {
+            if matches!(c, Change::Added(_)) {
+                lock(&say).send(g.room(false)).unwrap();
+            }
+        });
+        disk.store(3_000_000, Ordering::Relaxed);
+        run(&f, 900_000, 2, 100_000);
+        assert_eq!(hear.try_iter().collect::<Vec<_>>(), [true, true]);
+        let was = names(&d).len();
+        assert!((18..20).contains(&was), "{was}");
+        // Another program takes some more, and nothing new comes. A little more than needed goes, so that it does not stop again at once.
+        disk.fetch_sub(100_000, Ordering::Relaxed);
+        assert!(f.room(false) && f.room(true) && names(&d).len() < was);
+        disk.store(0, Ordering::Relaxed);
+        assert!(!f.room(false) && names(&d).len() == 6, "the last minute stays");
+        drop(w);
+    }
+    #[test]
+    fn what_lies_over_something_else_does_not_stay_on_the_disk() {
+        let d = Folder::new("foot-over");
+        let f = Footage::open(&d.0, ROOM).unwrap();
+        let i = put(&f, 0, None, 100);
+        put(&f, 5000, Some((i.run, i.at + TEN / 2)), 100);
+        run(&f, 100_000, 1, 100);
+        f.close();
+        let f = Footage::open(&d.0, ROOM).unwrap();
+        assert_eq!((f.list().sessions.len(), names(&d).len()), (2, 2));
+    }
+    #[test]
+    fn a_video_that_cannot_be_finished_now_stays_for_the_next_start() {
+        let d = Folder::new("foot-later");
+        let f = Footage::open(&d.0, ROOM).unwrap();
+        let (i, part, mut w) = f.begin(info(0), None, tracks()).unwrap();
+        fill(&mut w, 5000);
+        drop(w);
+        assert!(rescue(&d.0.join(NAME), i.number, |_| Err(io::ErrorKind::StorageFull.into())).is_err() && part.exists());
+        f.close();
+        let f = Footage::open(&d.0, ROOM).unwrap();
+        assert!(!part.exists() && f.list().sessions.len() == 1);
+        // One that nobody writes any more goes with all the others.
+        let (i, part, mut w) = f.begin(info(0), None, tracks()).unwrap();
+        fill(&mut w, 5000);
+        drop(w);
+        lock(&f.0.all).closed(i.number);
+        f.clear().unwrap();
+        assert!(!part.exists() && names(&d).is_empty());
+    }
+    #[test]
+    fn a_mark_that_cannot_be_written_yet_is_not_lost() {
+        let d = Folder::new("foot-mark");
+        let f = Footage::open(&d.0, ROOM).unwrap();
+        run(&f, 0, 1, 100);
+        let held = File::options().read(true).share_mode(FILE_SHARE_READ.0).open(d.0.join(NAME).join(MARKS)).unwrap();
+        for at in [1, 2] {
+            f.mark(Mark::new(Kind::Marker, 0, None), at * STEP).unwrap();
+        }
+        assert_eq!(f.list().marks.len(), 2);
+        drop(held);
+        run(&f, 20_000, 1, 100);
+        f.close();
+        assert_eq!(Footage::open(&d.0, ROOM).unwrap().list().marks.len(), 2);
     }
     #[test]
     fn a_clock_that_goes_back_changes_no_order() {

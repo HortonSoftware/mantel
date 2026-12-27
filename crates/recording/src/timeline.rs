@@ -1,7 +1,7 @@
 //! The window with the footage of background recording: a large picture of one moment, and below it all that is kept, with the marks on
 //! it. A part of it can be chosen and saved. It goes on while more is recorded: what is new comes at the end, and what is too old goes at
 //! the front, without anything else moving.
-use crate::footage::{Change, Footage, Kind, Listing, Mark, Watch, RATE};
+use crate::footage::{Change, Footage, Kind, Listing, Mark, Trace, Watch, RATE};
 use crate::live::{lock, Answer, Clipped, Shelf};
 use crate::peek::{Card, Peek};
 use crate::play::{Player, Speakers};
@@ -118,6 +118,8 @@ pub struct Page {
     pub news: Arc<News>,
     footage: Option<Footage>,
     _watch: Option<Watch>,
+    /// Which footage it was last.
+    was: Option<Trace>,
     pub span: Span,
     /// None: all of it is seen.
     pub zoom: Option<(f64, f64)>,
@@ -129,6 +131,8 @@ pub struct Page {
     /// The beginning of the part is not kept any more.
     eaten: bool,
     pub saving: Saving,
+    /// The part is still the one that was saved last.
+    same: bool,
     pub asking: bool,
     eyes: Option<Eyes>,
     picture: Option<Rc<Bitmap>>,
@@ -151,6 +155,7 @@ impl Page {
             news: Arc::default(),
             footage: None,
             _watch: None,
+            was: None,
             span: Span::default(),
             zoom: None,
             view: View::all(&Span::default(), 1.0),
@@ -159,6 +164,7 @@ impl Page {
             part: None,
             eaten: false,
             saving: Saving::No,
+            same: false,
             asking: false,
             eyes: None,
             picture: None,
@@ -180,6 +186,11 @@ impl Page {
                 n.closed |= c == Change::Closed;
             })
         }));
+        // Other footage can have the same places.
+        if self.was.as_ref().is_some_and(|w| !f.is(w)) {
+            self.sync(Listing::default());
+        }
+        self.was = Some(f.trace());
         self.sync(f.list());
         self.footage = Some(f);
     }
@@ -223,7 +234,9 @@ impl Page {
             f
         };
         if let Some(s) = fresh.saving {
-            self.saving = s;
+            // What it says and offers stands beside the part, and this may be another one by now.
+            let other = matches!(s, Saving::Done(_)) && self.part.is_some() && !self.same;
+            self.saving = if other { Saving::No } else { s };
         }
         if fresh.closed {
             (self.footage, self._watch) = (None, None);
@@ -232,8 +245,10 @@ impl Page {
         if self.footage.is_none() {
             // The program may have changed to another folder.
             let next = lock(&self.world.shelf).clone();
-            if let Some(f) = next {
-                self.take(f);
+            match next {
+                Some(f) => self.take(f),
+                None if !self.span.is_empty() => self.sync(Listing::default()),
+                None => {}
             }
         } else if let Some(f) = self.footage.as_ref().filter(|_| fresh.changed) {
             let list = f.list();
@@ -341,7 +356,7 @@ impl Page {
         self.set(part.0, part.1);
     }
     fn set(&mut self, from: u64, to: u64) {
-        (self.part, self.eaten) = (Some((from, self.end(to))), false);
+        (self.part, self.eaten, self.same) = (Some((from, self.end(to))), false, false);
         self.quiet();
     }
     /// How the last clip was saved is not worth saying any more.
@@ -426,9 +441,9 @@ impl Page {
         self.walk(g.marks[next].at);
     }
     fn save(&mut self) {
-        let Some((from, to)) = self.part.filter(|_| self.saving != Saving::Now) else { return };
+        let Some((from, to)) = self.part.filter(|_| !matches!(self.saving, Saving::Now | Saving::Done(_))) else { return };
         self.pause();
-        self.saving = Saving::Now;
+        (self.saving, self.same) = (Saving::Now, true);
         let news = self.news.clone();
         (self.world.clip)(
             from,
@@ -792,6 +807,8 @@ impl Page {
         let words = if full <= there { &when } else { &brief };
         ui.text(rect(row.x, row.y, there.max(0.0), row.h), words, Type::Strong, Ink::Text);
 
+        // Not beside what clears the part. In a row of its own it is at the other end, and the words get what is left.
+        let bin = (!one).then(|| low.cut_left(h));
         let r = if one { &mut row } else { &mut low };
         if main_there {
             ui.button("main", r.cut_right(main_w), main, if self.part.is_some() { Do::Save } else { Do::Part(true) });
@@ -812,11 +829,13 @@ impl Page {
                 Ink::Dim
             };
             r.cut_right(gap - tight);
-            ui.text_as(r.cut_right(said_w.min(r.w)), &said, Type::Body, ink, Align::Right);
+            // Large letters in a small window: what the buttons say is enough then.
+            if said_w <= r.w {
+                ui.text_as(r.cut_right(said_w), &said, Type::Body, ink, Align::Right);
+            }
             r.cut_right(tight);
         }
-        // Not beside what clears the part. In a row of its own it is at the other end.
-        let bin = if one { r.cut_right(h) } else { r.cut_left(h) };
+        let bin = bin.unwrap_or_else(|| r.cut_right(h));
         ui.icon_button("delete", bin, "trash", "Delete footage", false, Do::Ask);
     }
     fn ask(&self, ui: &mut Ui<Do>, area: Rect) {
@@ -938,8 +957,8 @@ impl App for Page {
             }
             _ => return,
         }
-        // After a click, the keys are for the timeline again.
-        if matches!(st.way(), Way::Pointer(_)) && !self.asking {
+        // After a click, the keys are for the timeline again, also when the question it opened is gone.
+        if matches!(st.way(), Way::Pointer(_)) {
             st.set_focus(Id::from("at"), false);
         }
         window.repaint();
@@ -954,7 +973,11 @@ impl App for Page {
             _ if self.span.is_empty() => return false,
             Key::Space if !m.repeat => self.play(),
             Key::Left | Key::Right if m.ctrl => self.mark(key == Key::Right),
-            Key::Char('s' | 'S') if self.part.is_some() => self.save(),
+            Key::Char('s' | 'S') if self.part.is_some() => {
+                if !m.repeat {
+                    self.save();
+                }
+            }
             _ if m.ctrl => return false,
             Key::Char('i' | 'I') => match self.part {
                 Some((_, to)) if self.span.flat(self.at) + SHORT <= self.span.flat(to) => self.set(self.at, to),
@@ -989,11 +1012,13 @@ impl App for Page {
     fn seen(&mut self, yes: bool) {
         if !yes {
             self.rest();
+            // Nobody asks it to let go of its folder while it is not drawn. It takes what is there then.
+            (self.footage, self._watch) = (None, None);
         }
     }
     fn closed(&mut self) {
         self.rest();
-        self._watch = None;
+        (self.footage, self._watch) = (None, None);
         (self.world.closed)();
     }
 }
@@ -1150,6 +1175,10 @@ mod tests {
             s.key(k, CTRL);
             near(&s, at);
         }
+        // One whose footage is not there yet is not shown at a wrong place.
+        f.mark(Mark::new(Kind::Marker, 0, None), s.page.span.last() + 3 * RATE).unwrap();
+        s.draw();
+        assert_eq!(s.page.span.list.marks.len(), 3);
         // A part around the line, and then its ends.
         s.key(Key::Char('i'), NONE);
         let (from, _) = s.page.part.unwrap();
@@ -1227,6 +1256,23 @@ mod tests {
         assert_eq!(s.asked.borrow().shown, [8]);
         s.click("none");
         assert_eq!((s.page.part, &s.page.saving), (None, &Saving::No));
+        // Another part is chosen while one is saved. That it is done says nothing about this one.
+        s.page.go(2 * RATE);
+        s.draw();
+        s.click("main");
+        s.click("main");
+        s.key(Key::Right, NONE);
+        s.key(Key::Char('i'), NONE);
+        let next = s.page.part;
+        done(&mut s)(Ok(vec![9]));
+        s.draw();
+        assert!(s.has("main") && !s.has("show"));
+        s.click("main");
+        assert_eq!(s.asked.borrow().clips.last().map(|c| (c.0, c.1)), next);
+        done(&mut s)(Ok(vec![10]));
+        s.draw();
+        s.key(Key::Char('s'), NONE);
+        assert!(s.asked.borrow().clips.is_empty() && s.has("show"), "it is saved already");
         // An end that lies at a gap is the end of what comes before.
         let seam = s.page.span.list.sessions[1].from;
         s.page.set(RATE, seam);
@@ -1316,6 +1362,39 @@ mod tests {
     }
 
     #[test]
+    fn a_window_that_is_not_seen_holds_no_folder() {
+        let mut s = Set::new("line-folder", &[(3, 320)]);
+        s.page.go(RATE);
+        s.draw();
+        let shelf = s.page.world.shelf.clone();
+        // Minimised and brought back, all is as it was.
+        s.page.seen(false);
+        s.page.seen(true);
+        s.draw();
+        assert_eq!(s.page.at, RATE);
+        s.page.seen(false);
+        lock(&shelf).take().unwrap().retire();
+        let t = Instant::now();
+        let f = loop {
+            match Footage::open(&s._dir.0, ROOM) {
+                Ok(f) => break f,
+                Err(e) => assert!(t.elapsed() < Duration::from_secs(5), "{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        // It is other footage now, so nothing is kept of the old one.
+        *lock(&shelf) = Some(f);
+        s.page.seen(true);
+        s.draw();
+        assert!(s.page.at == s.page.span.last() && s.page.at > RATE);
+        s.page.seen(false);
+        lock(&shelf).take();
+        s.page.seen(true);
+        s.draw();
+        assert!(!s.has("play"));
+    }
+
+    #[test]
     fn footage_is_deleted_only_after_a_question() {
         let mut s = Set::new("line-delete", &[(3, 320)]);
         s.click("delete");
@@ -1327,6 +1406,11 @@ mod tests {
         s.key(Key::Tab, NONE);
         s.key(Key::Enter, NONE);
         assert!(!s.has("yes") && s.asked.borrow().forget.is_empty());
+        // With the mouse, the keys are for the timeline again after it.
+        s.click("delete");
+        s.click("no");
+        s.key(Key::Space, NONE);
+        assert!(s.page.plays() && !s.page.asking);
         s.click("delete");
         s.click("yes");
         let done = s.asked.borrow_mut().forget.pop().unwrap();
