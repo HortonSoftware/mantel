@@ -53,6 +53,9 @@ pub struct Watch {
     guarded: AtomicBool,
     /// The oplock has been renewed since the last look at the folder.
     renewed: AtomicBool,
+    /// So many milliseconds pass before the oplock is answered for.
+    #[cfg(test)]
+    pub slow: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -194,8 +197,17 @@ pub fn begin(path: &Path, whose: Weak<Open>, far: bool, may_go: bool) -> Option<
     }
     // Behind a letter, or a link on a disk of this PC, there may be a server all the same. The open folder knows.
     let far = far || is_remote(handle.0);
-    let watch =
-        Arc::new(Watch { whose, handle: Mutex::new(Some(handle)), drive: Mutex::new(None), far, armed: AtomicBool::new(false), guarded: AtomicBool::new(false), renewed: AtomicBool::new(false) });
+    let watch = Arc::new(Watch {
+        whose,
+        handle: Mutex::new(Some(handle)),
+        drive: Mutex::new(None),
+        far,
+        armed: AtomicBool::new(false),
+        guarded: AtomicBool::new(false),
+        renewed: AtomicBool::new(false),
+        #[cfg(test)]
+        slow: Default::default(),
+    });
     if may_go && !far {
         watch.ask_before_going();
     }
@@ -386,11 +398,17 @@ impl Op {
                     }
                 }
             }
-            What::Guard => {
+            What::GivenUp if result == ERROR_SUCCESS => {}
+            What::Guard | What::GivenUp => {
+                #[cfg(test)]
+                std::thread::sleep(std::time::Duration::from_millis(watch.slow.load(Ordering::Acquire)));
                 watch.guarded.store(false, Ordering::Release);
                 let handle = lock(&watch.handle);
-                let Some(h) = handle.as_ref().map(|h| h.0).filter(|_| result == ERROR_SUCCESS) else { return };
-                let only_changed = self.output.NewOplockLevel == 0;
+                // Without one it has been let go of already, and this only says so.
+                let Some(h) = handle.as_ref().map(|h| h.0) else { return };
+                // An error says that the oplock cannot be had again, as with ERROR_CANNOT_GRANT_REQUESTED_OPLOCK: somebody came for the
+                // folder before we had answered for a change in it. They wait until it is let go of, for ever if it is not.
+                let only_changed = result == ERROR_SUCCESS && self.output.NewOplockLevel == 0;
                 // Something in the folder has changed, for which nobody waits. But they would for the next step, a deletion of all of it,
                 // until this is answered. It is renewed once, and after that only with the next look: a folder in which much happens
                 // should not wake us for all of it.
@@ -412,7 +430,6 @@ impl Op {
                     }
                 }
             }
-            What::GivenUp => {}
         }
     }
 }

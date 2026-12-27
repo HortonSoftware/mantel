@@ -152,6 +152,27 @@ fn disk_is_not_in_the_way_of_deleting() {
     w.until_names(&["b", "c"]);
 }
 
+/// Whoever deletes is at the folder itself before we have answered for the file that was in it. On a busy PC that happens by itself.
+#[test]
+fn disk_lets_go_when_it_was_too_slow_to_answer() {
+    let s = Scratch::new("too-slow");
+    let folder = s.0.join("above/shown");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("a"), "").unwrap();
+    let w = open(&folder);
+    w.until_names(&["a"]);
+    w.watch().unwrap().slow.store(100, Ordering::SeqCst);
+    let (say, said) = std::sync::mpsc::channel();
+    let above = s.0.join("above");
+    std::thread::spawn(move || say.send(fs::remove_dir_all(above)));
+    let done = said.recv_timeout(Duration::from_secs(5));
+    // Closed first in any case, or the deletion would hold up the end of this test as well.
+    let gone = done.is_ok().then(|| w.until("gone", |s| s.how == How::Failed(Why::Gone)));
+    drop(w);
+    done.expect("the deletion still waits for us").unwrap();
+    assert!(gone.is_some());
+}
+
 #[test]
 fn disk_is_not_in_the_way_of_renaming() {
     let s = Scratch::new("renaming");
