@@ -23,3 +23,5 @@ windows-core.workspace = true
 
 [dev-dependencies]
 mantel-check = { path = "../check" }
+# The stopwatch in examples: a hidden desktop, and an end for all that runs on it.
+windows = { workspace = true, features = ["Win32_System_Com_Urlmon", "Win32_System_JobObjects", "Win32_System_StationsAndDesktops"] }
