@@ -136,7 +136,11 @@ fn of_explorer(process: u32) -> bool {
 }
 /// Tests show the same view in a program of their own.
 fn lab() -> Option<String> {
-    if cfg!(debug_assertions) { std::env::var("MANTEL_MENU_LAB").ok() } else { None }
+    if cfg!(debug_assertions) {
+        std::env::var("MANTEL_MENU_LAB").ok()
+    } else {
+        None
+    }
 }
 fn image_of(process: u32) -> Option<String> {
     // SAFETY: the handle is closed again, and the text stays within its room.
@@ -397,7 +401,11 @@ const WITHIN: [&str; 7] = ["cut", "copy", "paste", "delete", "properties", "link
 /// For the folder itself only these. The others would be done to the folder that is open.
 const WITHIN_BACK: [&str; 3] = ["paste", "pastelink", "properties"];
 fn by_window(verb: &str, what: &What) -> bool {
-    if what.items.is_empty() { WITHIN_BACK.contains(&verb) } else { WITHIN.contains(&verb) }
+    if what.items.is_empty() {
+        WITHIN_BACK.contains(&verb)
+    } else {
+        WITHIN.contains(&verb)
+    }
 }
 
 impl Place for View {

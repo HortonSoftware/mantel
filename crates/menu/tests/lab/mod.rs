@@ -60,7 +60,14 @@ pub fn hidden(test: &str, apart: bool) -> bool {
             let _ = SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT);
             h
         };
-        let start = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desk.as_mut_ptr()), dwFlags: STARTF_USESTDHANDLES, hStdOutput: out(STD_OUTPUT_HANDLE), hStdError: out(STD_ERROR_HANDLE), ..Default::default() };
+        let start = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: PWSTR(desk.as_mut_ptr()),
+            dwFlags: STARTF_USESTDHANDLES,
+            hStdOutput: out(STD_OUTPUT_HANDLE),
+            hStdError: out(STD_ERROR_HANDLE),
+            ..Default::default()
+        };
         let mut p = PROCESS_INFORMATION::default();
         CreateProcessW(None, Some(PWSTR(line.as_mut_ptr())), None, None, true, CREATE_SUSPENDED | CREATE_NO_WINDOW, None, None, &start, &mut p).unwrap();
         AssignProcessToJobObject(job, p.hProcess).unwrap();
@@ -177,13 +184,20 @@ impl Lab {
         // SAFETY: calls into the view.
         unsafe {
             let n = self.folder.ItemCount(SVGIO_ALLVIEW).unwrap();
-            (0..n).find(|i| self.folder.GetItem::<IShellItem>(*i).unwrap().GetDisplayName(SIGDN_PARENTRELATIVEPARSING).unwrap().to_string().unwrap() == name).unwrap_or_else(|| panic!("{name} is not there"))
+            (0..n)
+                .find(|i| self.folder.GetItem::<IShellItem>(*i).unwrap().GetDisplayName(SIGDN_PARENTRELATIVEPARSING).unwrap().to_string().unwrap() == name)
+                .unwrap_or_else(|| panic!("{name} is not there"))
         }
     }
     fn element(&self, kind: UIA_CONTROLTYPE_ID, name: Option<&str>) -> IUIAutomationElement {
         // SAFETY: as above.
         unsafe {
-            let all = self.uia.ElementFromHandle(self.files.list()).unwrap().FindAll(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0)).unwrap()).unwrap();
+            let all = self
+                .uia
+                .ElementFromHandle(self.files.list())
+                .unwrap()
+                .FindAll(TreeScope_Descendants, &self.uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0)).unwrap())
+                .unwrap();
             (0..all.Length().unwrap()).map(|i| all.GetElement(i).unwrap()).find(|e| name.is_none_or(|n| e.CurrentName().unwrap() == n)).unwrap_or_else(|| panic!("no {name:?}"))
         }
     }
@@ -254,7 +268,11 @@ impl Lab {
         unsafe {
             let Ok(e) = self.uia.ElementFromHandle(w) else { return vec![] };
             let Ok(all) = e.FindAll(TreeScope_Descendants, &self.uia.CreateTrueCondition().unwrap()) else { return vec![] };
-            (0..all.Length().unwrap_or(0)).filter_map(|i| all.GetElement(i).ok()).filter(|e| [UIA_MenuItemControlTypeId, UIA_ButtonControlTypeId].contains(&e.CurrentControlType().unwrap_or_default())).map(|e| (e.CurrentName().unwrap_or_default().to_string(), e)).collect()
+            (0..all.Length().unwrap_or(0))
+                .filter_map(|i| all.GetElement(i).ok())
+                .filter(|e| [UIA_MenuItemControlTypeId, UIA_ButtonControlTypeId].contains(&e.CurrentControlType().unwrap_or_default()))
+                .map(|e| (e.CurrentName().unwrap_or_default().to_string(), e))
+                .collect()
         }
     }
     pub fn press(&self, w: HWND, name: &str) {
@@ -338,7 +356,8 @@ pub fn desk_for(env: &[(&str, &str)], hook: bool) -> (Door, std::thread::JoinHan
     let env = env.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
     let t = std::thread::spawn(move || {
         let f = folder.clone();
-        let setup = Setup { program: env!("CARGO_BIN_EXE_mantel-menu").into(), env, folder, around: Box::new(Fake), hands: if hook { Some(|| Box::new(Fake)) } else { None }, real: false, warm: !hook };
+        let setup =
+            Setup { program: env!("CARGO_BIN_EXE_mantel-menu").into(), env, folder, around: Box::new(Fake), hands: if hook { Some(|| Box::new(Fake)) } else { None }, real: false, warm: !hook };
         desk::run(setup, |door| {
             door.settings(Settings { on: true, hidden: vec![] });
             to.send(door).unwrap();

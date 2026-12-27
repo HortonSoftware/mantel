@@ -247,7 +247,11 @@ pub fn changes(old: &Tree, new: &Tree) -> Vec<News> {
 }
 
 fn expanded(open: bool) -> ExpandCollapseState {
-    if open { ExpandCollapseState_Expanded } else { ExpandCollapseState_Collapsed }
+    if open {
+        ExpandCollapseState_Expanded
+    } else {
+        ExpandCollapseState_Collapsed
+    }
 }
 fn kind(r: Role) -> UIA_CONTROLTYPE_ID {
     match r {
@@ -449,11 +453,19 @@ impl IToggleProvider_Impl for Element_Impl {
 }
 impl IExpandCollapseProvider_Impl for Element_Impl {
     fn Expand(&self) -> Result<()> {
-        if self.node()?.opens == Some(true) { Ok(()) } else { self.act(Ask::Press) }
+        if self.node()?.opens == Some(true) {
+            Ok(())
+        } else {
+            self.act(Ask::Press)
+        }
     }
     fn Collapse(&self) -> Result<()> {
         // Going back to the line closes what came out of it.
-        if self.node()?.opens == Some(true) { self.act(Ask::Focus) } else { Ok(()) }
+        if self.node()?.opens == Some(true) {
+            self.act(Ask::Focus)
+        } else {
+            Ok(())
+        }
     }
     fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> {
         Ok(expanded(self.node()?.opens == Some(true)))

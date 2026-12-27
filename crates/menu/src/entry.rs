@@ -68,25 +68,56 @@ impl Entry {
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum Ask {
     /// Ask everybody once, so that it goes faster the next time.
-    Warm { things: Vec<What> },
+    Warm {
+        things: Vec<What>,
+    },
     /// `view` is the view of the folder as written by COM, for handlers that ask for it.
-    Load { menu: u64, what: What, extended: bool, view: Option<String> },
+    Load {
+        menu: u64,
+        what: What,
+        extended: bool,
+        view: Option<String>,
+    },
     /// What is in an entry that opens.
-    Under { menu: u64, node: u32 },
-    Do { menu: u64, node: u32, at: (i32, i32), shift: bool, ctrl: bool },
+    Under {
+        menu: u64,
+        node: u32,
+    },
+    Do {
+        menu: u64,
+        node: u32,
+        at: (i32, i32),
+        shift: bool,
+        ctrl: bool,
+    },
     /// Make a new folder, which lies a menu deeper.
-    NewFolder { menu: u64, at: (i32, i32) },
+    NewFolder {
+        menu: u64,
+        at: (i32, i32),
+    },
     /// The menu was closed.
-    Drop { menu: u64 },
+    Drop {
+        menu: u64,
+    },
 }
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "say", rename_all = "snake_case")]
 pub enum Say {
     Warm,
-    Menu { menu: u64, node: Option<u32>, entries: Vec<Entry> },
-    Failed { menu: u64, node: Option<u32> },
+    Menu {
+        menu: u64,
+        node: Option<u32>,
+        entries: Vec<Entry>,
+    },
+    Failed {
+        menu: u64,
+        node: Option<u32>,
+    },
     /// `made`: this is new in the folder, and its name wants to be written.
-    Done { menu: u64, made: Option<Pidl> },
+    Done {
+        menu: u64,
+        made: Option<Pidl>,
+    },
 }
 
 #[cfg(test)]

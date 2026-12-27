@@ -20,7 +20,6 @@ One program to look at, separate modules underneath. For one person first. Toru 
 3. At the same time:
    - Capture: the [prototype](CAPTURE.md) was tried by hand on 2026-12-26 and its look and feel stay. Drawing, the [library](LIBRARY.md), and [recording and replay](RECORDING.md) are built, not yet seen live.
    - [Google](GOOGLE.md): sign-in, Calendar, Tasks and Gmail are built against a made-up server, not yet tried with a real account.
-   - Notifications: cards and history for modules, and the [phone](PHONE.md) as far as its test over night.
    - Notifications: cards in the corner, history for modules, and the [phone](PHONE.md) as far as its test over night. It also answers messages, rings the phone and shares copied text; not yet tried with a real one.
 4. Built and tested without the real desktop, not yet tried by hand:
    - [Sending files](SEND.md) and the [auto clicker](CLICKER.md).

@@ -335,7 +335,13 @@ impl Sheet {
             let mut i = from;
             for _ in 0..=n + 1 {
                 i += by;
-                i = if i > n - 1 { -1 } else if i < -1 { n - 1 } else { i };
+                i = if i > n - 1 {
+                    -1
+                } else if i < -1 {
+                    n - 1
+                } else {
+                    i
+                };
                 match i {
                     -1 => {
                         if let Some(a) = first() {
@@ -357,8 +363,20 @@ impl Sheet {
             (1..=n).map(|k| At::Quick((i as isize + by * k).rem_euclid(n) as usize)).find(|a| self.can(*a)).map_or(Step::Nothing, Step::Go)
         };
         match (key, at) {
-            (Key::Escape, _) => if deep { Step::Back } else { Step::Close },
-            (Key::Enter | Key::Space, Some(a)) => if self.can(a) { Step::Press(a) } else { Step::Nothing },
+            (Key::Escape, _) => {
+                if deep {
+                    Step::Back
+                } else {
+                    Step::Close
+                }
+            }
+            (Key::Enter | Key::Space, Some(a)) => {
+                if self.can(a) {
+                    Step::Press(a)
+                } else {
+                    Step::Nothing
+                }
+            }
             (Key::Down, None) => first().map_or_else(|| seek(-1, 1), Step::Go),
             (Key::Up | Key::End, None) => seek(n, -1),
             (Key::End, _) => seek(n, -1),
@@ -423,14 +441,29 @@ pub(crate) mod tests {
 
     #[test]
     fn what_is_used_most_comes_first_and_nothing_is_lost() {
-        let own = [OwnLine::new(Own::Send, "Send with Send Files", "send", Spot::Middle), OwnLine::new(Own::CopyPath, "Copy path", "copy", Spot::Middle), OwnLine::new(Own::Terminal, "Open in terminal", "window", Spot::Middle)];
+        let own = [
+            OwnLine::new(Own::Send, "Send with Send Files", "send", Spot::Middle),
+            OwnLine::new(Own::CopyPath, "Copy path", "copy", Spot::Middle),
+            OwnLine::new(Own::Terminal, "Open in terminal", "window", Spot::Middle),
+        ];
         let s = arrange(&file(), &own, MORE);
         assert_eq!(s.quick.iter().map(|l| l.verb.as_str()).collect::<Vec<_>>(), ["cut", "copy", "rename", "delete"]);
         assert_eq!(
             words(&s),
             [
-                "Open", "Open with", "-Send with Send Files", "Open in terminal", "Copy as path", "Send to", "-Print", "Archive", "-Give access to", "Restore previous versions", "Create shortcut",
-                "-Properties", "More options"
+                "Open",
+                "Open with",
+                "-Send with Send Files",
+                "Open in terminal",
+                "Copy as path",
+                "Send to",
+                "-Print",
+                "Archive",
+                "-Give access to",
+                "Restore previous versions",
+                "Create shortcut",
+                "-Properties",
+                "More options"
             ],
             "Windows has a line for the path, so ours is not needed"
         );
@@ -450,7 +483,8 @@ pub(crate) mod tests {
             OwnLine::new(Own::NewFolder, "New folder", "folder", Spot::Quick),
             OwnLine { kids: vec![OwnLine::new(Own::Look(0), "Details", "", Spot::Middle)], ..OwnLine::new(Own::Group, "View", "show", Spot::First) },
         ];
-        let theirs = [Entry { off: true, ..entry(1, "&Paste", "paste") }, Entry { opens: true, apart: true, ..entry(2, "Ne&w", "New") }, Entry { apart: true, ..entry(3, "P&roperties", "properties") }];
+        let theirs =
+            [Entry { off: true, ..entry(1, "&Paste", "paste") }, Entry { opens: true, apart: true, ..entry(2, "Ne&w", "New") }, Entry { apart: true, ..entry(3, "P&roperties", "properties") }];
         let s = arrange(&theirs, &own, Wish { back: true, ..MORE });
         assert_eq!(s.quick.iter().map(|l| (l.text.as_str(), l.off, l.glyph)).collect::<Vec<_>>(), [("Paste", true, "paste"), ("New folder", false, "folder")]);
         assert_eq!(words(&s), ["View", "-New", "-Properties", "More options"]);

@@ -75,7 +75,8 @@ impl Hands for Real {
                 all.insert(0, go(at));
                 all.push(go((now.x, now.y)));
             }
-            let all: Vec<INPUT> = all.into_iter().map(|(f, dx, dy)| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, dwFlags: f, dwExtraInfo: MARK, ..Default::default() } } }).collect();
+            let all: Vec<INPUT> =
+                all.into_iter().map(|(f, dx, dy)| INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, dwFlags: f, dwExtraInfo: MARK, ..Default::default() } } }).collect();
             SendInput(&all, size_of::<INPUT>() as i32);
         }
     }
@@ -304,7 +305,10 @@ fn give_key_back(hot: usize) {
             .map(|(k, down)| {
                 let up = if down { Default::default() } else { KEYEVENTF_KEYUP };
                 let far = if k == VK_APPS { KEYEVENTF_EXTENDEDKEY } else { Default::default() };
-                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, wScan: MapVirtualKeyW(k.0 as u32, MAPVK_VK_TO_VSC) as u16, dwFlags: up | far, dwExtraInfo: MARK, ..Default::default() } } }
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, wScan: MapVirtualKeyW(k.0 as u32, MAPVK_VK_TO_VSC) as u16, dwFlags: up | far, dwExtraInfo: MARK, ..Default::default() } },
+                }
             })
             .collect();
         SendInput(&all, size_of::<INPUT>() as i32);
@@ -391,7 +395,13 @@ impl Front {
         for (i, (m, k)) in [(MOD_NOREPEAT, VK_APPS), (MOD_SHIFT | MOD_NOREPEAT, VK_APPS), (MOD_SHIFT | MOD_NOREPEAT, VK_F10)].into_iter().enumerate() {
             // If somebody else has them, Windows' menu comes as ever.
             // SAFETY: the keys belong to this thread.
-            let _ = unsafe { if keys { RegisterHotKey(Some(self.window), i as i32 + 1, m, k.0 as u32) } else { UnregisterHotKey(Some(self.window), i as i32 + 1) } };
+            let _ = unsafe {
+                if keys {
+                    RegisterHotKey(Some(self.window), i as i32 + 1, m, k.0 as u32)
+                } else {
+                    UnregisterHotKey(Some(self.window), i as i32 + 1)
+                }
+            };
         }
     }
 }

@@ -283,7 +283,11 @@ fn another_program_gets_its_menus_without_waiting_for_a_helper() {
     if !hidden("another_program_gets_its_menus_without_waiting_for_a_helper", false) {
         return;
     }
-    use mantel_menu::{desk::Wanted, explorer::Nowhere, pidl::{Pidl, What}};
+    use mantel_menu::{
+        desk::Wanted,
+        explorer::Nowhere,
+        pidl::{Pidl, What},
+    };
     let l = Lab::open("show");
     let (door, thread) = desk_for(&[], false);
     nap(4000);

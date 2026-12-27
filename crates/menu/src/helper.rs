@@ -242,7 +242,8 @@ impl Open {
         if ctrl {
             mask |= CMIC_MASK_CONTROL_DOWN;
         }
-        let mut c = CMINVOKECOMMANDINFOEX { cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32, fMask: mask, hwnd: owner, nShow: SW_SHOWNORMAL.0, ptInvoke: POINT { x: at.0, y: at.1 }, ..Default::default() };
+        let mut c =
+            CMINVOKECOMMANDINFOEX { cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32, fMask: mask, hwnd: owner, nShow: SW_SHOWNORMAL.0, ptInvoke: POINT { x: at.0, y: at.1 }, ..Default::default() };
         // A number in the place of a name.
         (c.lpVerb, c.lpVerbW) = (PCSTR(id as _), PCWSTR(id as _));
         if !folder.is_empty() {

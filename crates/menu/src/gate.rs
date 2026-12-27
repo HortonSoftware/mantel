@@ -13,9 +13,14 @@ pub const HOLDING: u32 = 5000;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum In {
     /// `ours`: over files, and nothing speaks against it.
-    Down { at: (i32, i32), ours: bool },
+    Down {
+        at: (i32, i32),
+        ours: bool,
+    },
     Up,
-    Move { at: (i32, i32) },
+    Move {
+        at: (i32, i32),
+    },
     /// Any other button.
     Other,
     /// The key for the menu, with the focus on files.
@@ -30,13 +35,24 @@ pub enum In {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Do {
     /// Find out what is there.
-    Ask { menu: u64, at: (i32, i32) },
-    AskKey { menu: u64 },
+    Ask {
+        menu: u64,
+        at: (i32, i32),
+    },
+    AskKey {
+        menu: u64,
+    },
     Show(u64),
     /// Give the button back, as if we had not been there. Only if nobody has shown the menu.
-    Play { menu: u64, at: (i32, i32), up: bool },
+    Play {
+        menu: u64,
+        at: (i32, i32),
+        up: bool,
+    },
     /// The same for the key.
-    PlayKey { menu: u64 },
+    PlayKey {
+        menu: u64,
+    },
     Timer(u32),
     NoTimer,
 }
@@ -44,11 +60,23 @@ pub enum Do {
 enum State {
     Idle,
     /// The button is down, and only we know.
-    Held { menu: u64, at: (i32, i32), ready: bool },
+    Held {
+        menu: u64,
+        at: (i32, i32),
+        ready: bool,
+    },
     /// It is up again, and we are not ready.
-    Waiting { menu: u64, at: (i32, i32) },
-    Showing { menu: u64, at: Option<(i32, i32)> },
-    Keyed { menu: u64 },
+    Waiting {
+        menu: u64,
+        at: (i32, i32),
+    },
+    Showing {
+        menu: u64,
+        at: Option<(i32, i32)>,
+    },
+    Keyed {
+        menu: u64,
+    },
     /// Explorer has it. The button going up is for Explorer, too.
     Passing,
     /// Explorer has had the whole click already, so the button going up is for nobody.
@@ -298,7 +326,8 @@ mod tests {
     /// Any order of what can happen: each kept press ends in exactly one menu, ours or that of Windows.
     #[test]
     fn no_order_of_events_loses_a_menu() {
-        let all = [DOWN, In::Down { at: P, ours: false }, In::Up, In::Move { at: (150, 100) }, In::Other, In::Key, In::Ready(1), In::Ready(2), In::No(1), In::No(2), In::Shown(1), In::Shown(2), In::Late];
+        let all =
+            [DOWN, In::Down { at: P, ours: false }, In::Up, In::Move { at: (150, 100) }, In::Other, In::Key, In::Ready(1), In::Ready(2), In::No(1), In::No(2), In::Shown(1), In::Shown(2), In::Late];
         let mut n = 0usize;
         let mut stack: Vec<Vec<In>> = all.iter().map(|i| vec![*i]).collect();
         while let Some(way) = stack.pop() {

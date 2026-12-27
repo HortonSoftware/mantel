@@ -126,11 +126,32 @@ impl Popup {
         // SAFETY: the window belongs to this thread; what it points to is taken back in the drop.
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-            let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, style: CS_DROPSHADOW, lpfnWndProc: Some(procedure), hInstance: instance, hCursor: LoadCursorW(None, IDC_ARROW)?, lpszClassName: w!("Mantel.Menu"), ..Default::default() };
+            let class = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                style: CS_DROPSHADOW,
+                lpfnWndProc: Some(procedure),
+                hInstance: instance,
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpszClassName: w!("Mantel.Menu"),
+                ..Default::default()
+            };
             RegisterClassExW(&class);
             let still = if first { Default::default() } else { WS_EX_NOACTIVATE };
             // The thick frame is never seen; with it Windows adds the shadow and round corners.
-            let w = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | still, class.lpszClassName, &HSTRING::from(name), WS_POPUP | WS_THICKFRAME, area.x, area.y, area.w, area.h, None, None, Some(instance), None)?;
+            let w = CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | still,
+                class.lpszClassName,
+                &HSTRING::from(name),
+                WS_POPUP | WS_THICKFRAME,
+                area.x,
+                area.y,
+                area.w,
+                area.h,
+                None,
+                None,
+                Some(instance),
+                None,
+            )?;
             let made: Result<_> = (|| {
                 let set = |a: DWMWINDOWATTRIBUTE, v: i32| DwmSetWindowAttribute(w, a, (&raw const v).cast(), 4);
                 let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
@@ -148,7 +169,25 @@ impl Popup {
             let (target, stage, live, size) = made.inspect_err(|_| drop(DestroyWindow(w)))?;
             let uia = Shared::new(w, WM_ASKED);
             SetWindowLongPtrW(w, GWLP_USERDATA, Arc::into_raw(uia.clone()) as isize);
-            let mut p = Popup { window: w, pics: Pics::of(&sheet), sheet, area, scale: k, size, name: name.into(), state: State::default(), rec: Record::default(), at: None, ring: false, open: None, tokens, live, stage, _target: target, uia };
+            let mut p = Popup {
+                window: w,
+                pics: Pics::of(&sheet),
+                sheet,
+                area,
+                scale: k,
+                size,
+                name: name.into(),
+                state: State::default(),
+                rec: Record::default(),
+                at: None,
+                ring: false,
+                open: None,
+                tokens,
+                live,
+                stage,
+                _target: target,
+                uia,
+            };
             p.paint()?;
             Ok(p)
         }

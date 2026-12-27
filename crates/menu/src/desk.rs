@@ -100,7 +100,10 @@ enum Note {
     Pressed((i32, i32)),
     Said(u64, Option<Say>),
     /// Explorer could not do it, so it is done in the helper.
-    Instead { menu: u64, node: u32 },
+    Instead {
+        menu: u64,
+        node: u32,
+    },
     /// Explorer has done it.
     Finished(u64),
     Look(Option<Look>),
