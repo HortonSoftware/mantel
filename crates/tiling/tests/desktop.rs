@@ -4,7 +4,7 @@ use lab::*;
 use mantel_protocol::message::ItemRef;
 use mantel_protocol::pipe::{Listener, PipeName};
 use mantel_protocol::*;
-use mantel_tiling::geom::{rect, Rect};
+use mantel_tiling::geom::{rect, Rect, Way};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -69,6 +69,7 @@ fn hidden_windows_come_and_go() {
     let (mut p, mut q) = (Program::start(), Program::start());
     let l = Lab::new("come");
     let (a, b) = (p.window("plain", 100, 100, 700, 500), p.window("plain", 900, 100, 700, 500));
+    l.joining();
     l.on(true);
     l.columns("two", &[a, b]);
     let c = q.window("secret", 1500, 100, 1000, 500);
@@ -86,10 +87,6 @@ fn hidden_windows_come_and_go() {
     b.drag(Rect { w: r.w + 90, ..r });
     wait("both sides", || b.seen().w == s.w + 90 && a.seen().w == w - 90);
     l.columns("another size", &[b, a, c]);
-    // Put elsewhere by itself.
-    // SAFETY: no pointers.
-    unsafe { SetWindowPos(a.h(), None, 10, 10, 500, 400, SWP_NOZORDER | SWP_NOACTIVATE) }.unwrap();
-    l.columns("back in its place", &[b, a, c]);
     // The person makes it large, and it stays so.
     a.show(SW_MAXIMIZE);
     std::thread::sleep(Duration::from_millis(900));
@@ -119,6 +116,81 @@ fn hidden_windows_come_and_go() {
 }
 
 #[test]
+fn hidden_new_windows_float_until_they_are_dropped() {
+    if !hidden("hidden_new_windows_float_until_they_are_dropped") {
+        return;
+    }
+    let mut p = Program::start();
+    let l = Lab::new("float");
+    let (a, b) = (p.window("plain", 100, 100, 700, 500), p.window("plain", 900, 100, 700, 500));
+    l.on(true);
+    l.columns("two", &[a, b]);
+    let was = [a, b].map(Win::outer);
+    let c = p.window("plain", 600, 300, 800, 600);
+    let own = c.outer();
+    wait("it is known", || l.floating() == [c]);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!((c.outer(), [a, b].map(Win::outer)), (own, was), "nothing has moved");
+    assert_eq!(bubble(), None);
+
+    // Held over the left part of the second one, and over its middle.
+    let at = |x: f32| (b.seen().x + (b.seen().w as f32 * x) as i32, b.seen().y + 200);
+    let over = |p: (i32, i32)| rect(p.0 - 200, p.1 - 10, own.w, own.h);
+    c.hold();
+    l.pointer.go(at(0.1));
+    c.put(over(at(0.1)));
+    wait("the preview", || l.shown().is_some());
+    wait("and its window", || bubble().is_some());
+    let (ex, r, above) = bubble().unwrap();
+    assert!(ex.contains(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED) && !ex.contains(WS_EX_TOPMOST), "{ex:?}");
+    assert_eq!((above, r.x, r.y, r.w), (c, l.screen.work.x, l.screen.work.y, l.screen.work.w), "right below the one in hand");
+    assert_eq!([a, b].map(Win::outer), was, "nothing moves yet");
+    l.pointer.go(at(0.5));
+    c.put(over(at(0.5)));
+    wait("nothing would happen", || l.shown().is_none());
+    wait("it has faded", || bubble().is_none());
+    l.pointer.go(at(0.1));
+    c.put(over(at(0.1)));
+    wait("the preview again", || l.shown().is_some());
+    let said = l.shown().unwrap();
+    c.drop();
+    l.columns("between them", &[a, c, b]);
+    assert_eq!((c.seen(), l.shown()), (said, None), "where the preview was");
+    wait("it is gone", || bubble().is_none());
+
+    // With Shift it floats where it is dropped, as large as it is there.
+    l.pointer.shift(true);
+    l.pointer.go(at(0.5));
+    let r = Rect { x: 500, y: 400, ..c.outer() };
+    c.drag(r);
+    l.columns("two again", &[a, b]);
+    assert_eq!((c.outer(), l.floating()), (r, vec![c]));
+    l.pointer.shift(false);
+    // And from the bar.
+    l.ask(move |d| d.change(|e| e.set_float(c.0, false)));
+    wait("three", || l.order().len() == 3);
+    let all = l.order();
+    l.columns("arranged again", &all);
+    // Somebody puts it elsewhere. It is not sent back even once.
+    std::thread::sleep(Duration::from_millis(500));
+    let r = rect(300, 350, 800, 600);
+    c.put(r);
+    l.columns("two at last", &[a, b]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((c.outer(), l.floating()), (r, vec![c]));
+    // The keys of Windows, from where the hook hands them over.
+    l.ask(move |d| d.press(a.0, Way::Right, false));
+    l.columns("changed places", &[b, a]);
+    l.ask(move |d| d.press(a.0, Way::Up, false));
+    wait("large", || a.large());
+    l.ask(move |d| d.press(a.0, Way::Down, false));
+    l.columns("not large", &[b, a]);
+    l.ask(move |d| d.press(a.0, Way::Down, false));
+    wait("small", || a.small());
+    l.columns("alone", &[b]);
+}
+
+#[test]
 fn hidden_a_busy_window_is_waited_for() {
     if !hidden("hidden_a_busy_window_is_waited_for") {
         return;
@@ -126,6 +198,7 @@ fn hidden_a_busy_window_is_waited_for() {
     let mut p = Program::start();
     let l = Lab::new("busy");
     let (a, b) = (p.window("plain", 100, 100, 700, 500), p.window("plain", 900, 100, 700, 500));
+    l.joining();
     l.on(true);
     l.columns("two", &[a, b]);
     // Its left edge stays, so it looks as if it only did not want to be smaller.

@@ -1,6 +1,6 @@
 //! All that asks Windows something or tells it something. Nothing is decided here. With `MANTEL_TEST` there is a made-up desktop without
 //! windows instead.
-use crate::engine::{Before, Id, Screen, Seen, Shape, Step, View};
+use crate::engine::{Before, Hand, Id, Screen, Seen, Shape, Step, View};
 use crate::geom::{rect, Rect};
 use crate::kind::{program, Facts, Kind};
 use std::collections::{HashMap, HashSet};
@@ -23,15 +23,25 @@ pub trait World {
     fn run(&mut self, steps: &[Step]);
     /// What one sees of a window.
     fn place(&self, id: Id) -> Option<Rect>;
+    /// How a dragged window is just now. Cheap enough for every movement.
+    fn hand(&self, id: Id) -> Option<Hand>;
     /// Whether the person holds it with the mouse right now.
     fn in_hand(&self, id: Id) -> bool;
+    /// Its program has not answered Windows for some seconds.
+    fn hangs(&self, id: Id) -> bool;
     fn thread(&self, id: Id) -> u32;
     /// The name of its program, for the person.
     fn program(&mut self, id: Id) -> String;
     /// The same as it stands on the list.
     fn stem(&self, id: Id) -> String;
+    /// What stands in its title. It is private: only for the person, and never written down.
+    fn title(&self, id: Id) -> String;
     /// Whether there is anything to listen to.
     fn real(&self) -> bool;
+    /// Whether the keyboard may be listened to as well.
+    fn keys(&self) -> bool {
+        self.real()
+    }
 }
 
 /// Nothing real may be touched.
@@ -52,7 +62,13 @@ impl World for Dry {
     fn place(&self, _: Id) -> Option<Rect> {
         None
     }
+    fn hand(&self, _: Id) -> Option<Hand> {
+        None
+    }
     fn in_hand(&self, _: Id) -> bool {
+        false
+    }
+    fn hangs(&self, _: Id) -> bool {
         false
     }
     fn thread(&self, _: Id) -> u32 {
@@ -62,6 +78,9 @@ impl World for Dry {
         String::new()
     }
     fn stem(&self, _: Id) -> String {
+        String::new()
+    }
+    fn title(&self, _: Id) -> String {
         String::new()
     }
     fn real(&self) -> bool {
@@ -323,7 +342,7 @@ impl Real {
             let busy = shape == Shape::Normal && about.sent.is_some_and(|s| s != place) && !answers(h);
             let was_large = large || (IsIconic(h).as_bool() && p.flags.contains(WPF_RESTORETOMAXIMIZED));
             let before = Before { outer: if large || IsIconic(h).as_bool() { normal } else { outer(h)? }, large: was_large };
-            Some(Seen { id: h.0 as Id, pid: about.pid, kind, shape, here, screen, place, least: about.least.unwrap_or_default().1, busy, before })
+            Some(Seen { id: h.0 as Id, pid: about.pid, kind, shape, here, screen, place, snapped: IsWindowArranged(h).as_bool(), least: about.least.unwrap_or_default().1, busy, before })
         }
     }
 }
@@ -424,7 +443,7 @@ impl World for Real {
         let seen: Vec<Seen> = all.into_iter().filter_map(|h| self.seen(h, &screens, floats, known.contains(&(h.0 as Id)), h == front)).collect();
         // SAFETY: no pointers.
         self.known.retain(|id, _| unsafe { IsWindow(Some(hwnd(*id))) }.as_bool());
-        View { screens: screens.into_iter().map(|s| s.1).collect(), seen, active: (!front.is_invalid()).then_some(front.0 as Id), pointer: (pointer.x, pointer.y) }
+        View { screens: screens.into_iter().map(|s| s.1).collect(), seen, active: (!front.is_invalid()).then_some(front.0 as Id), pointer: (pointer.x, pointer.y), shift: crate::keys::shift() }
     }
     fn screens(&self) -> Vec<Screen> {
         screens().into_iter().map(|s| s.1).collect()
@@ -456,6 +475,13 @@ impl World for Real {
                     Step::Focus(id) => {
                         let _ = SetForegroundWindow(hwnd(id));
                     }
+                    // As with the keys of Windows: only one that has the button for it.
+                    Step::Large(id) | Step::Small(id) => {
+                        let (button, how) = if matches!(s, Step::Large(_)) { (WS_MAXIMIZEBOX, SW_MAXIMIZE) } else { (WS_MINIMIZEBOX, SW_MINIMIZE) };
+                        if GetWindowLongPtrW(hwnd(id), GWL_STYLE) as u32 & button.0 != 0 {
+                            let _ = ShowWindowAsync(hwnd(id), how);
+                        }
+                    }
                 }
             }
             put(&places);
@@ -467,6 +493,19 @@ impl World for Real {
     }
     fn place(&self, id: Id) -> Option<Rect> {
         shown(hwnd(id))
+    }
+    fn hand(&self, id: Id) -> Option<Hand> {
+        let mut p = POINT::default();
+        // SAFETY: the point lives through the call.
+        let large = unsafe {
+            GetCursorPos(&mut p).ok()?;
+            IsZoomed(hwnd(id)).as_bool()
+        };
+        Some(Hand { place: shown(hwnd(id))?, large, pointer: (p.x, p.y), shift: crate::keys::shift() })
+    }
+    fn hangs(&self, id: Id) -> bool {
+        // SAFETY: no pointers.
+        unsafe { IsHungAppWindow(hwnd(id)) }.as_bool()
     }
     fn in_hand(&self, id: Id) -> bool {
         let mut i = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
@@ -491,6 +530,12 @@ impl World for Real {
     }
     fn stem(&self, id: Id) -> String {
         self.known.get(&id).map(|k| k.program.clone()).unwrap_or_default()
+    }
+    fn title(&self, id: Id) -> String {
+        let mut b = [0u16; 256];
+        // SAFETY: the buffer knows its size. For another program Windows answers by itself, so one that hangs is not waited for.
+        let n = unsafe { GetWindowTextW(hwnd(id), &mut b) }.max(0) as usize;
+        text(&b[..n]).trim().to_string()
     }
     fn real(&self) -> bool {
         true

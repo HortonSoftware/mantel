@@ -1,7 +1,7 @@
 //! A desktop that nobody sees, and on it windows of another program of ours. Nothing in here reaches the desktop of the person: windows of
 //! one desktop can neither be seen nor listed from another.
 use mantel_tiling::desk::{Desk, Door};
-use mantel_tiling::engine::{Id, Screen, Step, View};
+use mantel_tiling::engine::{Hand, Id, Screen, Step, View};
 use mantel_tiling::geom::{rect, Rect};
 use mantel_tiling::store::Store;
 use mantel_tiling::world::{Real, World};
@@ -241,14 +241,23 @@ impl Win {
     }
     /// As if the person took hold of it, put it there, and let go. Only the messages that Windows sends about it, and no mouse.
     pub fn drag(self, to: Rect) {
+        self.hold();
+        self.put(to);
+        std::thread::sleep(Duration::from_millis(80));
+        self.drop();
+    }
+    pub fn hold(self) {
         // SAFETY: no pointers.
-        unsafe {
-            SendMessageW(self.h(), HAND, Some(WPARAM(EVENT_SYSTEM_MOVESIZESTART as usize)), None);
-            std::thread::sleep(Duration::from_millis(80));
-            SetWindowPos(self.h(), None, to.x, to.y, to.w, to.h, SWP_NOZORDER | SWP_NOACTIVATE).unwrap();
-            std::thread::sleep(Duration::from_millis(80));
-            SendMessageW(self.h(), HAND, Some(WPARAM(EVENT_SYSTEM_MOVESIZEEND as usize)), None);
-        }
+        unsafe { SendMessageW(self.h(), HAND, Some(WPARAM(EVENT_SYSTEM_MOVESIZESTART as usize)), None) };
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    pub fn put(self, to: Rect) {
+        // SAFETY: no pointers.
+        unsafe { SetWindowPos(self.h(), None, to.x, to.y, to.w, to.h, SWP_NOZORDER | SWP_NOACTIVATE) }.unwrap();
+    }
+    pub fn drop(self) {
+        // SAFETY: no pointers.
+        unsafe { SendMessageW(self.h(), HAND, Some(WPARAM(EVENT_SYSTEM_MOVESIZEEND as usize)), None) };
     }
     /// Whether Windows lets us say how the corners of a window of another program are.
     pub fn round(self) -> Result<()> {
@@ -261,17 +270,24 @@ impl Win {
 // --- the module without Core ---
 
 #[derive(Clone, Default)]
-pub struct Pointer(Arc<Mutex<(i32, i32)>>);
+pub struct Pointer(Arc<Mutex<((i32, i32), bool)>>);
 impl Pointer {
     pub fn go(&self, to: (i32, i32)) {
-        *self.0.lock().unwrap() = to;
+        self.0.lock().unwrap().0 = to;
+    }
+    pub fn shift(&self, on: bool) {
+        self.0.lock().unwrap().1 = on;
+    }
+    fn get(&self) -> ((i32, i32), bool) {
+        *self.0.lock().unwrap()
     }
 }
-/// The real one, with a made-up pointer.
+/// The real one, with a made-up pointer and a made-up Shift. The keyboard is not listened to.
 struct Made(Real, Pointer);
 impl World for Made {
     fn view(&mut self, floats: &[String], known: &HashSet<Id>) -> View {
-        View { pointer: *self.1 .0.lock().unwrap(), ..self.0.view(floats, known) }
+        let (pointer, shift) = self.1.get();
+        View { pointer, shift, ..self.0.view(floats, known) }
     }
     fn screens(&self) -> Vec<Screen> {
         self.0.screens()
@@ -285,8 +301,21 @@ impl World for Made {
     fn place(&self, id: Id) -> Option<Rect> {
         self.0.place(id)
     }
+    fn hand(&self, id: Id) -> Option<Hand> {
+        let (pointer, shift) = self.1.get();
+        Some(Hand { place: self.0.place(id)?, large: Win(id).large(), pointer, shift })
+    }
     fn in_hand(&self, _: Id) -> bool {
         true
+    }
+    fn hangs(&self, id: Id) -> bool {
+        self.0.hangs(id)
+    }
+    fn title(&self, id: Id) -> String {
+        self.0.title(id)
+    }
+    fn keys(&self) -> bool {
+        false
     }
     fn thread(&self, id: Id) -> u32 {
         self.0.thread(id)
@@ -338,6 +367,16 @@ impl Lab {
         let key = self.screen.key.clone();
         self.ask(move |d| d.engine.windows(&key)).into_iter().map(Win).collect()
     }
+    /// As the setting "New windows" has it.
+    pub fn joining(&self) {
+        self.ask(|d| d.engine.wants.join = true);
+    }
+    pub fn floating(&self) -> Vec<Win> {
+        self.ask(|d| d.engine.floating()).into_iter().map(Win).collect()
+    }
+    pub fn shown(&self) -> Option<Rect> {
+        self.ask(|d| d.shown)
+    }
     /// Until these stand beside each other from edge to edge, with the gap that is set.
     pub fn columns(&self, what: &str, all: &[Win]) {
         let (work, gap) = (self.screen.work, (8.0 * self.screen.scale).round() as i32);
@@ -360,6 +399,14 @@ impl Drop for Lab {
         self.door.quit();
         let _ = self.thread.take().map(|t| t.join());
         let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+/// The window of the preview, if it can be seen: its style, and the window right above it.
+pub fn bubble() -> Option<(WINDOW_EX_STYLE, Rect, Win)> {
+    // SAFETY: the name lives through the call.
+    unsafe {
+        let h = FindWindowW(&HSTRING::from(mantel_tiling::bubble::CLASS), None).ok().filter(|h| IsWindowVisible(*h).as_bool())?;
+        Some((WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32), Win(h.0 as Id).outer(), Win(GetWindow(h, GW_HWNDPREV).ok()?.0 as Id)))
     }
 }
 pub fn folder(name: &str) -> PathBuf {

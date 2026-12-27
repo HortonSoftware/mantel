@@ -23,8 +23,8 @@
     { "name": "even", "about": "Gives the windows of a screen the sizes of the layout again.", "input": { "type": "object", "properties": { "screen": { "type": "string" } } } },
     {
       "name": "float",
-      "about": "Whether the active window floats: no, yes, or always, for every window of its program. Without a value: the other way round.",
-      "input": { "type": "object", "properties": { "value": { "enum": ["no", "yes", "always"] } } }
+      "about": "Whether a window floats: no, yes, or always, for every window of its program. Without a value: the other way round. Without a window: the active one.",
+      "input": { "type": "object", "properties": { "value": { "enum": ["no", "yes", "always"] }, "window": { "type": "integer" } } }
     },
     {
       "name": "hold",
@@ -35,7 +35,7 @@
     { "name": "state", "about": "How each screen is arranged, with the shares that the person has dragged.", "input": { "type": "object" } },
     {
       "name": "set",
-      "about": "Sets how a screen is arranged, all of it or a part, as state answers it. Windows that are named go first.",
+      "about": "Sets how a screen is arranged, all of it or a part, as state answers it. Windows that are named are arranged and go first.",
       "input": {
         "type": "object",
         "required": ["screen"],
@@ -57,6 +57,7 @@
   "settings": [
     { "key": "gap", "title": "Gap between windows", "value": { "enum": ["0", "4", "8", "12", "16", "24"] }, "default": "8" },
     { "key": "layout", "title": "First layout of a screen", "value": { "enum": ["columns", "main", "middle", "grid", "spiral"] }, "default": "columns" },
+    { "key": "new", "title": "New windows", "value": { "enum": ["Float", "Join at once"] }, "default": "Float" },
     { "key": "float", "title": "Programs that always float", "about": "Names with commas, such as calc, paint.", "value": { "type": "string", "maxLength": 2000 }, "default": "" }
   ],
   "shortcuts": [
@@ -76,7 +77,10 @@
     { "id": "swap-up", "title": "Swap with the window above", "command": "swap", "input": { "to": "up" } },
     { "id": "swap-down", "title": "Swap with the window below", "command": "swap", "input": { "to": "down" } },
     { "id": "even", "title": "Make the windows even again", "command": "even" },
-    { "id": "float", "title": "Let the window float", "command": "float" }
+    { "id": "float", "title": "Float or arrange the window", "command": "float", "keys": "Ctrl+Alt+Shift+F" }
   ],
-  "needs": [{ "what": "windows", "why": "To move them and to change their size, only on screens where it is switched on." }]
+  "needs": [
+    { "what": "windows", "why": "To move them and to change their size, only on screens where it is switched on." },
+    { "what": "keys", "why": "To see Win and the arrows over an arranged window, only while there is one." }
+  ]
 }

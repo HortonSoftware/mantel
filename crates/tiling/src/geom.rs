@@ -22,6 +22,11 @@ impl Rect {
     pub fn centre(&self) -> (i32, i32) {
         (self.x + self.w / 2, self.y + self.h / 2)
     }
+    /// How far a point is outside, squared.
+    pub fn away(&self, (x, y): (i32, i32)) -> i64 {
+        let d = |v: i32, from: i32, to: i32| i64::from((from - v).max(v - to + 1).max(0));
+        d(x, self.x, self.right()).pow(2) + d(y, self.y, self.bottom()).pow(2)
+    }
     pub fn has(&self, (x, y): (i32, i32)) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }

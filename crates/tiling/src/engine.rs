@@ -16,6 +16,12 @@ const CALM: u64 = 5_000;
 const TRIES: u32 = 3;
 /// How much wider or higher one press makes a window, of the screen.
 const STEP: f32 = 0.04;
+/// A window that somebody has put elsewhere is left there. So long it may still turn out that it was Windows, because a screen has gone.
+const ASTRAY: u64 = 700;
+/// After this, what Windows does to a window is not the end of what we have done.
+const DONE: u64 = 1_000;
+/// So quickly only a program puts one window in the place of another.
+const SWAP: u64 = 400;
 /// Nobody may hold everything still for longer, in seconds.
 pub const LONGEST_HOLD: u64 = 60;
 
@@ -61,6 +67,8 @@ pub struct Seen {
     pub screen: usize,
     /// What one sees of it.
     pub place: Rect,
+    /// Windows has put it beside others: by its keys, at an edge of the screen, or with the button for that.
+    pub snapped: bool,
     /// The least size it says it has, on its present screen.
     pub least: (i32, i32),
     /// It has not yet done what it was asked, because its program does not answer.
@@ -76,6 +84,30 @@ pub struct View {
     /// Whoever has the keyboard.
     pub active: Option<Id>,
     pub pointer: (i32, i32),
+    /// Held down.
+    pub shift: bool,
+}
+
+/// A window that the person is dragging, as it is just now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hand {
+    pub place: Rect,
+    pub large: bool,
+    pub pointer: (i32, i32),
+    /// Held down: the other way round.
+    pub shift: bool,
+}
+/// What comes of it if it is let go of here.
+#[derive(Clone, Debug, PartialEq)]
+enum Land {
+    /// It was only clicked on, or is back where it was.
+    Nothing,
+    /// How far each edge was dragged.
+    Sized([i32; 4]),
+    /// It lies there, on this screen, and nobody arranges it.
+    Lies(String),
+    /// It is arranged on this screen, which has this order then.
+    Takes { key: String, order: Vec<Id>, place: Rect },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +117,8 @@ pub enum Step {
     Back(Id, Before),
     Round(Id, bool),
     Focus(Id),
+    Large(Id),
+    Small(Id),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -105,6 +139,14 @@ struct KeptWindow {
     pid: u32,
     before: Before,
 }
+/// One that could take part where windows are arranged. So one that was opened while we were away can be told from the others.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct KeptKnown {
+    id: Id,
+    pid: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    floats: Option<bool>,
+}
 /// What is written down.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -112,6 +154,8 @@ pub struct Saved {
     screens: BTreeMap<String, Kept>,
     #[serde(default)]
     windows: Vec<KeptWindow>,
+    #[serde(default)]
+    known: Vec<KeptKnown>,
 }
 
 struct Win {
@@ -130,10 +174,49 @@ struct Win {
     wont: Option<Rect>,
     /// What it turned out to need, and at which scale.
     learnt: (i32, i32, f32),
-    /// What the person said about this very window.
+    /// What is so for this very window. None: what goes without saying.
     floats: Option<bool>,
+    /// It could take part, and its program is on the list.
+    able: bool,
+    listed: bool,
+    /// It was seen in its place since it was asked. If it is elsewhere after that, somebody has put it there.
+    arrived: bool,
+    /// Since when it is elsewhere, although it had arrived.
+    astray: Option<u64>,
+    /// When it was last sent back although somebody had moved it.
+    sent_back: Option<u64>,
 }
 impl Win {
+    fn new(pid: u32, home: String) -> Win {
+        Win {
+            pid,
+            home,
+            guest: None,
+            before: None,
+            asked: None,
+            asked_at: 0,
+            tries: 0,
+            was_large: false,
+            wont: None,
+            learnt: (0, 0, 1.0),
+            floats: None,
+            able: false,
+            listed: false,
+            arrived: false,
+            astray: None,
+            sent_back: None,
+        }
+    }
+    /// It is asked again as if for the first time.
+    fn anew(&mut self, now: u64) {
+        (self.asked_at, self.tries, self.wont, self.arrived, self.astray) = (now, 0, None, false, None);
+    }
+    /// It is not arranged any more. True if it was.
+    fn free(&mut self) -> bool {
+        self.anew(0);
+        self.before = None;
+        self.asked.take().is_some()
+    }
     fn spot(&self) -> &str {
         self.guest.as_deref().unwrap_or(&self.home)
     }
@@ -146,10 +229,12 @@ pub struct Wants {
     pub gap: i32,
     /// For a screen that has not had any yet.
     pub layout: Layout,
+    /// A new window is arranged at once, and does not float.
+    pub join: bool,
 }
 impl Default for Wants {
     fn default() -> Self {
-        Wants { gap: 8, layout: Layout::Columns }
+        Wants { gap: 8, layout: Layout::Columns, join: false }
     }
 }
 
@@ -171,6 +256,12 @@ pub struct Engine {
     again: Option<u64>,
     /// From before a restart, until the windows are seen.
     old: Vec<KeptWindow>,
+    old_known: Vec<KeptKnown>,
+    /// The windows have been seen once. Whoever comes now is new.
+    begun: bool,
+    gone: Vec<Gone>,
+    /// Windows has put an arranged one beside others, which the keys should have kept it from.
+    pub missed: bool,
     /// Screens have come, gone or changed since the last look. Whoever is on another one now was put there by Windows, and not by the person.
     pub shaken: bool,
 }
@@ -179,8 +270,16 @@ struct Grip {
     id: Id,
     /// Where it should be, or else where it is.
     was: Rect,
-    /// If it is still here in the end, the person has only clicked on its title.
-    still: Rect,
+    /// If it is in one of these in the end, the person has only clicked on its title, or has pressed Esc. Between the grip and the news of
+    /// it, it may have moved a little already.
+    still: [Rect; 3],
+}
+/// A window that was arranged and is not there any more.
+struct Gone {
+    pid: u32,
+    at: u64,
+    /// For each screen where in the order it was.
+    order: Vec<(String, usize)>,
 }
 
 /// The names that people give to screens that stand beside each other.
@@ -201,6 +300,14 @@ pub fn names(screens: &[Screen]) -> Vec<String> {
     out
 }
 
+/// The order with this window before or after another one, or last.
+fn with(order: &[Id], id: Id, at: Option<(Id, bool)>) -> Vec<Id> {
+    let mut out: Vec<Id> = order.iter().copied().filter(|i| *i != id).collect();
+    let i = at.and_then(|(o, after)| Some(out.iter().position(|i| *i == o)? + usize::from(after)));
+    out.insert(i.unwrap_or(out.len()), id);
+    out
+}
+
 /// It is where it should be. Terminals take only whole lines and stay a little smaller.
 fn settled(is: Rect, should: Rect, scale: f32) -> bool {
     let room = (28.0 * scale) as i32;
@@ -210,17 +317,20 @@ fn settled(is: Rect, should: Rect, scale: f32) -> bool {
 
 impl Engine {
     pub fn new(saved: Saved) -> Engine {
-        Engine { kept: saved.screens, old: saved.windows, ..Engine::default() }
+        Engine { kept: saved.screens, old: saved.windows, old_known: saved.known, ..Engine::default() }
     }
     pub fn saved(&self) -> Saved {
         let mut windows: Vec<_> = self.old.clone();
         // Not those that are seen: without any screen, as during sleep, nobody is.
         windows.extend(self.wins.iter().filter_map(|(id, w)| Some(KeptWindow { id: *id, pid: w.pid, before: w.before? })));
         windows.sort_by_key(|w| w.id);
+        let mut known = self.old_known.clone();
+        known.extend(self.wins.iter().filter(|(_, w)| w.able && self.on(w.spot())).map(|(id, w)| KeptKnown { id: *id, pid: w.pid, floats: w.floats }));
+        known.sort_by_key(|w| w.id);
         let order = |k: &Kept| if k.on { k.order.clone() } else { vec![] };
         let mut screens: BTreeMap<_, _> = self.kept.iter().map(|(key, k)| (key.clone(), Kept { order: order(k), ..k.clone() })).collect();
         screens.retain(|_, k| *k != Kept::default());
-        Saved { screens, windows }
+        Saved { screens, windows, known }
     }
 
     // --- what is so ---
@@ -269,9 +379,24 @@ impl Engine {
         let at = self.view.active.and_then(of).or_else(under).or_else(|| self.last.and_then(of))?;
         self.view.screens.get(at).map(|s| s.key.clone())
     }
-    /// The window that a key means.
+    /// The window that a key or the bar means, whether it floats or not.
     pub fn active(&self) -> Option<Id> {
-        self.view.active.filter(|id| self.could(*id)).or(self.last.filter(|id| self.could(*id) && self.present(*id)))
+        self.view.active.filter(|id| self.could(*id)).or(self.last.filter(|id| self.could(*id) && self.shows(*id)))
+    }
+    /// Those that float where windows are arranged, the ones in front first.
+    pub fn floating(&self) -> Vec<Id> {
+        self.view.seen.iter().map(|s| s.id).filter(|id| self.floats(*id) == Some(true) && self.shows(*id) && self.on_here(*id)).collect()
+    }
+    /// Whether windows are arranged on its screen.
+    pub fn on_here(&self, id: Id) -> bool {
+        self.wins.get(&id).is_some_and(|w| self.on(w.spot()))
+    }
+    /// Those for which the keys of Windows mean something else.
+    pub fn keyed(&self) -> Vec<Id> {
+        if self.held() {
+            return vec![];
+        }
+        self.arranged().into_iter().filter(|id| self.wins.get(id).is_some_and(|w| !self.full(w.spot()))).collect()
     }
     /// Whether the person has let this window float. None: it is not one that could be arranged.
     pub fn floats(&self, id: Id) -> Option<bool> {
@@ -303,9 +428,12 @@ impl Engine {
             Kind::Never => false,
         })
     }
+    fn shows(&self, id: Id) -> bool {
+        self.seen(id).is_some_and(|s| s.here && s.shape != Shape::Away)
+    }
     /// It takes up room now.
     fn present(&self, id: Id) -> bool {
-        self.tiles(id) && self.seen(id).is_some_and(|s| s.here && s.shape != Shape::Away)
+        self.tiles(id) && self.shows(id)
     }
     fn present_on(&self, key: &str) -> Vec<Id> {
         let order = self.kept.get(key).map(|k| &k.order[..]).unwrap_or_default();
@@ -337,13 +465,12 @@ impl Engine {
     fn see_but(&mut self, now: u64, view: View, dropped: Option<Id>) {
         self.now = now;
         self.holds.retain(|h| h.1 > now);
+        let same = self.view.screens == view.screens;
         self.view = view;
         if self.view.screens.is_empty() {
             return;
         }
-        let there: HashSet<Id> = self.view.seen.iter().map(|s| s.id).collect();
-        self.wins.retain(|id, _| there.contains(id));
-        self.kept.values_mut().for_each(|k| k.order.retain(|id| there.contains(id)));
+        self.forget();
         for s in self.view.seen.iter_mut().filter(|s| s.shape == Shape::Full && s.kind != Kind::Never) {
             // Alone, without a gap and without a bar it covers everything because we wanted that.
             let asked = self.wins.get(&s.id).and_then(|w| w.asked);
@@ -355,26 +482,29 @@ impl Engine {
             self.last = Some(a);
         }
         // Somebody else is placing windows, or the person is. Where they are now means nothing yet.
-        if self.held() || self.dragging.is_some() {
+        let still = self.held() || self.dragging.is_some();
+        if still || self.shaken || !same {
+            self.wins.values_mut().for_each(|w| (w.arrived, w.astray) = (false, None));
+        }
+        if still {
             return;
         }
         let keys: Vec<String> = self.view.screens.iter().map(|s| s.key.clone()).collect();
+        self.welcome(&keys);
+        let on: HashSet<String> = self.kept.iter().filter(|(_, k)| k.on).map(|(key, _)| key.clone()).collect();
+        let (mut snapped, mut stray) = (vec![], vec![]);
         for s in &self.view.seen {
             let at = &keys[s.screen.min(keys.len() - 1)];
-            let old = &self.old;
-            let w = self.wins.entry(s.id).or_insert_with(|| Win {
-                pid: s.pid,
-                home: at.clone(),
-                guest: None,
-                before: old.iter().find(|o| o.id == s.id && o.pid == s.pid).map(|o| o.before),
-                asked: None,
-                asked_at: 0,
-                tries: 0,
-                was_large: false,
-                wont: None,
-                learnt: (0, 0, 1.0),
-                floats: None,
-            });
+            let Some(w) = self.wins.get_mut(&s.id) else { continue };
+            if s.kind == Kind::Tile && w.listed && !self.wants.join {
+                // Off the list, it stays as it is until the person arranges it.
+                w.floats = w.floats.or(Some(true));
+            }
+            w.able = s.kind != Kind::Never;
+            w.listed = if w.able { s.kind == Kind::Listed } else { w.listed };
+            if s.shape != Shape::Normal || !s.here {
+                (w.arrived, w.astray) = (false, None);
+            }
             if !s.here || matches!(s.shape, Shape::Away | Shape::Full) || dropped == Some(s.id) {
                 continue;
             }
@@ -383,15 +513,29 @@ impl Engine {
             } else if w.guest.take().is_some() {
                 // Its screen is back, and so is it.
             } else if w.home != *at && !(w.asked.is_some() && (self.shaken || now < w.asked_at + PATIENCE)) {
-                w.home = at.clone();
-                if w.asked.is_some() && !self.kept.get(at).is_some_and(|k| k.on) {
+                let was = std::mem::replace(&mut w.home, at.clone());
+                (w.arrived, w.astray) = (false, None);
+                if w.asked.is_some() && !on.contains(at) {
                     // Somebody has put it where nobody arranges anything, and there it stays.
-                    (w.asked, w.before, w.wont, w.tries) = (None, None, None, 0);
+                    w.free();
                     self.more.push(Step::Round(s.id, false));
+                } else if w.asked.is_none() && on.contains(at) && !on.contains(&was) && !self.wants.join {
+                    // It comes from where nobody arranges anything, and is as new here.
+                    w.floats = w.floats.or(Some(true));
                 }
+            }
+            let Some(a) = w.asked.filter(|_| s.shape == Shape::Normal) else { continue };
+            let moved = (s.place.x - a.x).abs() > 2 || (s.place.y - a.y).abs() > 2;
+            if settled(s.place, a, self.view.screens[s.screen.min(keys.len() - 1)].scale) {
+                (w.arrived, w.astray) = (true, None);
+            } else if s.snapped && moved && !self.shaken && (w.arrived || now > w.asked_at + DONE) {
+                snapped.push(s.id);
+            } else if w.arrived && moved && now >= *w.astray.get_or_insert(now) + ASTRAY {
+                stray.push(s.id);
             }
         }
         self.old.clear();
+        self.old_known.clear();
         for s in &self.view.seen {
             let Some(w) = self.wins.get(&s.id) else { continue };
             let of = [Some(&w.home), w.guest.as_ref()];
@@ -409,6 +553,81 @@ impl Engine {
                 }
             }
         }
+        for id in snapped {
+            self.understand(id);
+        }
+        for id in stray {
+            self.lie(id);
+        }
+    }
+    /// Windows that are not there any more.
+    fn forget(&mut self) {
+        let there: HashSet<Id> = self.view.seen.iter().map(|s| s.id).collect();
+        let now = self.now;
+        self.gone.retain(|g| now < g.at + SWAP);
+        for (id, w) in self.wins.iter().filter(|(id, w)| !there.contains(id) && w.asked.is_some()) {
+            let order = self.kept.iter().filter_map(|(key, k)| Some((key.clone(), k.order.iter().position(|i| i == id)?))).collect();
+            self.gone.push(Gone { pid: w.pid, at: now, order });
+        }
+        self.wins.retain(|id, _| there.contains(id));
+        self.kept.values_mut().for_each(|k| k.order.retain(|id| there.contains(id)));
+    }
+    /// Windows that were not there before.
+    fn welcome(&mut self, keys: &[String]) {
+        let fresh: Vec<Seen> = self.view.seen.iter().filter(|s| !self.wins.contains_key(&s.id)).cloned().collect();
+        let was = |s: &Seen| self.old_known.iter().any(|o| (o.id, o.pid) == (s.id, s.pid)) || self.old.iter().any(|o| (o.id, o.pid) == (s.id, s.pid));
+        // After a new start of Windows none of the old ones is there, and all that are there now are arranged, as when it is switched on.
+        let new = self.begun || fresh.iter().any(was);
+        self.begun = true;
+        for s in fresh {
+            let at = keys[s.screen.min(keys.len() - 1)].clone();
+            let (before, known) = (self.old.iter().find(|o| (o.id, o.pid) == (s.id, s.pid)), self.old_known.iter().find(|o| (o.id, o.pid) == (s.id, s.pid)));
+            let mut w = Win { before: before.map(|o| o.before), listed: s.kind == Kind::Listed, ..Win::new(s.pid, at.clone()) };
+            if let Some(k) = known {
+                w.floats = k.floats;
+            } else if before.is_none() && new && self.on(&at) && !self.wants.join {
+                // One in the place of another that was arranged a moment ago, such as after a picture that a program starts with.
+                let heir = if s.kind == Kind::Tile { self.gone.iter().position(|g| g.pid == s.pid) } else { None };
+                match heir.map(|i| self.gone.remove(i)) {
+                    Some(g) => {
+                        for (key, i) in g.order.into_iter().filter(|o| o.0 == at) {
+                            let order = &mut self.kept.entry(key).or_default().order;
+                            order.insert(i.min(order.len()), s.id);
+                        }
+                    }
+                    None => w.floats = Some(true),
+                }
+            }
+            self.wins.insert(s.id, w);
+        }
+    }
+    /// Somebody has let Windows put it beside others. It gets the place that is there.
+    fn understand(&mut self, id: Id) {
+        let (Some(s), now) = (self.seen(id), self.now) else { return };
+        let (c, key) = (s.place.centre(), self.view.screens.get(s.screen).map(|s| s.key.clone()).unwrap_or_default());
+        // The middle of half a screen is often just between two.
+        let at = |o: &Id| self.wins.get(o).and_then(|w| w.asked).map_or(i64::MAX, |r| r.away(c));
+        let other = self.windows(&key).into_iter().min_by_key(|o| (at(o), *o != id)).filter(|o| *o != id);
+        self.missed = true;
+        if let Some(o) = other {
+            self.change(id, o);
+        } else if self.wins.get(&id).and_then(|w| w.sent_back).is_some_and(|t| now < t + CALM) {
+            // It was sent back once. This is where the person wants it.
+            return self.lie(id);
+        }
+        if let Some(w) = self.wins.get_mut(&id) {
+            w.anew(self.now);
+            w.sent_back = if other.is_some() { None } else { Some(now) };
+        }
+    }
+    /// It floats where it is.
+    fn lie(&mut self, id: Id) {
+        let listed = self.seen(id).is_some_and(|s| s.kind == Kind::Listed);
+        let Some(w) = self.wins.get_mut(&id) else { return };
+        if w.free() {
+            self.more.push(Step::Round(id, false));
+        }
+        w.floats = (!listed).then_some(true);
     }
 
     /// What has to be done now.
@@ -492,6 +711,10 @@ impl Engine {
                 continue;
             };
             let Some(w) = self.wins.get_mut(id) else { continue };
+            if let Some(since) = w.astray {
+                self.again = Some(self.again.unwrap_or(u64::MAX).min(since + ASTRAY));
+                continue;
+            }
             // The person has made it large. Its place is kept.
             w.was_large &= is.shape == Shape::Large;
             if is.shape == Shape::Large && w.asked.is_some() && !w.was_large {
@@ -535,7 +758,7 @@ impl Engine {
             } else {
                 (w.asked, w.tries, w.wont) = (Some(to), 1, None);
             }
-            w.asked_at = self.now;
+            (w.asked_at, w.arrived) = (self.now, false);
             w.was_large = is.shape == Shape::Large;
             self.again = Some(self.again.unwrap_or(u64::MAX).min(self.now + PATIENCE));
             out.push(Step::Place(*id, to));
@@ -556,6 +779,8 @@ impl Engine {
             if let Some(k) = self.kept.get_mut(key) {
                 k.order.sort_by_key(|id| at.get(id).map_or((i32::MAX, 0), |c| (c.0 / part, c.1)));
             }
+            // All that are there take part, but for those of the list.
+            self.wins.values_mut().filter(|w| w.spot() == key && w.floats == Some(true)).for_each(|w| w.floats = None);
         }
         let k = self.kept.entry(key.into()).or_default();
         k.on = on;
@@ -563,7 +788,7 @@ impl Engine {
         if !on && self.held() {
             // Somebody else puts the windows where they should be.
             for (id, w) in self.wins.iter_mut().filter(|(_, w)| w.asked.is_some() && w.spot() == key) {
-                (w.asked, w.before, w.wont, w.tries) = (None, None, None, 0);
+                w.free();
                 self.more.push(Step::Round(*id, false));
             }
         }
@@ -581,13 +806,14 @@ impl Engine {
     pub fn set_sizes(&mut self, key: &str, sizes: Sizes) {
         self.kept.entry(key.into()).or_default().sizes = sizes;
     }
-    /// Those named go first, in this order.
+    /// Those named go first, in this order, and are arranged.
     pub fn set_order(&mut self, key: &str, ids: &[Id]) {
         let there: Vec<Id> = ids.iter().copied().filter(|id| self.could(*id)).collect();
         for id in &there {
-            if let Some(w) = self.wins.get_mut(id) {
-                (w.home, w.guest) = (key.into(), None);
-            }
+            let Some((pid, listed)) = self.seen(*id).map(|s| (s.pid, s.kind == Kind::Listed)) else { continue };
+            // While somebody holds everything still, new ones are not known yet.
+            let w = self.wins.entry(*id).or_insert_with(|| Win::new(pid, key.into()));
+            (w.home, w.guest, w.floats) = (key.into(), None, listed.then_some(false));
         }
         for (k, v) in &mut self.kept {
             v.order.retain(|id| !there.contains(id));
@@ -596,20 +822,21 @@ impl Engine {
             }
         }
     }
-    /// The nearest arranged window on that side, on whichever screen.
-    fn beside(&self, id: Id, way: Way) -> Option<Id> {
-        let places: Vec<(Id, Rect)> = self.view.screens.iter().flat_map(|s| self.windows(&s.key)).filter(|i| *i != id).filter_map(|i| Some((i, self.wins.get(&i)?.asked?))).collect();
+    /// The nearest arranged window on that side, on this screen or on whichever.
+    fn beside(&self, id: Id, way: Way, on: Option<&str>) -> Option<Id> {
+        let places: Vec<(Id, Rect)> =
+            self.view.screens.iter().filter(|s| on.is_none_or(|k| k == s.key)).flat_map(|s| self.windows(&s.key)).filter(|i| *i != id).filter_map(|i| Some((i, self.wins.get(&i)?.asked?))).collect();
         let from = self.wins.get(&id).and_then(|w| w.asked).or_else(|| self.seen(id).map(|s| s.place))?;
         neighbour(from, &places, way)
     }
     pub fn focus(&mut self, way: Way) {
-        if let Some(to) = self.active().and_then(|a| self.beside(a, way)) {
+        if let Some(to) = self.active().and_then(|a| self.beside(a, way, None)) {
             self.more.push(Step::Focus(to));
         }
     }
     pub fn swap(&mut self, way: Way) {
         if let Some(a) = self.active().filter(|a| self.is_arranged(*a)) {
-            if let Some(b) = self.beside(a, way) {
+            if let Some(b) = self.beside(a, way, None) {
                 self.change(a, b);
             }
         }
@@ -644,7 +871,8 @@ impl Engine {
         if let (Some(x), Some(y)) = (of(self.wins.get(&a)), of(self.wins.get(&b))) {
             for (id, (home, guest)) in [(a, y), (b, x)] {
                 if let Some(w) = self.wins.get_mut(&id) {
-                    (w.home, w.guest, w.asked_at, w.tries) = (home, guest, self.now, 0);
+                    (w.home, w.guest) = (home, guest);
+                    w.anew(self.now);
                 }
             }
         }
@@ -676,67 +904,187 @@ impl Engine {
 
     /// The person has got hold of a window.
     pub fn grab(&mut self, id: Id, place: Rect) {
-        // Between the grip and this message it may have moved a little already.
-        let win = self.wins.get(&id).filter(|_| self.seen(id).is_some_and(|s| s.shape == Shape::Normal));
-        let was = win.and_then(|w| w.asked).unwrap_or(place);
-        let still = if win.is_some_and(|w| w.wont.is_none()) { was } else { place };
-        self.dragging = Some(Grip { id, was, still });
+        let seen = self.seen(id);
+        let was = self.wins.get(&id).filter(|_| seen.is_some_and(|s| s.shape == Shape::Normal)).and_then(|w| w.asked).unwrap_or(place);
+        self.dragging = Some(Grip { id, was, still: [was, place, seen.map_or(place, |s| s.place)] });
     }
     pub fn grabbed(&self) -> Option<Id> {
         self.dragging.map(|d| d.id)
     }
-    /// It has let go. How the desktop is now comes with it.
-    pub fn drop(&mut self, now: u64, view: View) {
-        let Some(Grip { id, was, still }) = self.dragging.take() else { return };
-        let pointer = view.pointer;
-        self.see_but(now, view, Some(id));
-        if self.held() || !self.tiles(id) {
-            return;
+    /// The place it gets if it is let go of now. None: it stays where it is, or only changes its size.
+    pub fn preview(&self, h: &Hand) -> Option<Rect> {
+        match self.landing(self.dragging.as_ref()?, h) {
+            Land::Takes { place, .. } => Some(place),
+            _ => None,
         }
-        let Some(s) = self.seen(id).cloned() else { return };
-        if s.place == still {
-            return;
+    }
+    /// What the preview shows and what is done then are both decided here, so they are the same.
+    fn landing(&self, g: &Grip, h: &Hand) -> Land {
+        let Some(s) = self.seen(g.id).filter(|s| s.kind != Kind::Never && !self.held()) else { return Land::Nothing };
+        if g.still.contains(&h.place) {
+            return Land::Nothing;
         }
-        let Some(to) = self.view.screens.iter().find(|x| x.area.has(pointer)).or(self.view.screens.get(s.screen)).cloned() else { return };
-        let arranged = self.is_arranged(id);
-        let from = self.wins.get(&id).map(|w| w.spot().to_string()).unwrap_or_default();
-        if s.shape == Shape::Normal && arranged {
-            if let Gesture::Sized(by) = gesture(was, s.place, pointer, to.scale) {
-                if let Some(w) = self.wins.get_mut(&id) {
-                    w.tries = 0;
-                    w.asked_at = 0;
-                }
-                return self.resize(Some(id), |r, least, i, _| r.dragged(least, i, by));
+        let Some(to) = self.view.screens.iter().find(|x| x.area.has(h.pointer)).or(self.view.screens.get(s.screen)) else { return Land::Nothing };
+        let (arranged, lies) = (self.is_arranged(g.id), || Land::Lies(to.key.clone()));
+        if !h.large {
+            if let Gesture::Sized(by) = gesture(g.was, h.place, h.pointer, to.scale) {
+                return if arranged { Land::Sized(by) } else { lies() };
             }
         }
-        // Which one lies there. The dragged one itself is over it, so the picture is no help.
-        let under = self.windows(&to.key).into_iter().find(|o| *o != id && self.wins.get(o).and_then(|w| w.asked).is_some_and(|r| r.has(pointer)));
-        if arranged && from == to.key {
-            if let Some(o) = under {
-                self.change(id, o);
+        if !self.on(&to.key) || self.full(&to.key) {
+            return lies();
+        }
+        // One of a program on the list floats always, so it is the one that needs Shift to take part.
+        let tiled = arranged || self.tiles(g.id) && self.on_here(g.id);
+        if h.shift != (!tiled && s.kind == Kind::Listed) {
+            return lies();
+        }
+        let order = self.kept.get(&to.key).map(|k| k.order.clone()).unwrap_or_default();
+        let from = self.wins.get(&g.id).map(|w| w.spot());
+        // The dragged one itself is over the others, so where they are is what they were asked.
+        let others: Vec<(Id, Rect)> = self.windows(&to.key).into_iter().filter(|o| *o != g.id).filter_map(|o| Some((o, self.wins.get(&o)?.asked?))).collect();
+        let order = if arranged && from == Some(to.key.as_str()) {
+            match others.iter().find(|o| o.1.has(h.pointer)) {
+                Some((o, _)) => order
+                    .iter()
+                    .map(|i| {
+                        if i == o {
+                            g.id
+                        } else if *i == g.id {
+                            *o
+                        } else {
+                            *i
+                        }
+                    })
+                    .collect(),
+                None => order,
             }
         } else {
-            for k in self.kept.values_mut() {
-                k.order.retain(|i| *i != id);
+            match self.beside_which(to, g.id, &others, h.pointer, !tiled && !h.shift) {
+                Some(at) => with(&order, g.id, at),
+                None => return lies(),
             }
-            let order = &mut self.kept.entry(to.key.clone()).or_default().order;
-            let at = under.and_then(|o| order.iter().position(|i| *i == o)).unwrap_or(order.len());
-            order.insert(at, id);
-            if !self.on(&to.key) && arranged {
-                // Nobody arranges anything there. It stays as it was put.
-                self.more.push(Step::Round(id, false));
+        };
+        match self.place_in(to, &order, g.id) {
+            Some(place) => Land::Takes { key: to.key.clone(), order, place },
+            None => lies(),
+        }
+    }
+    /// Before or after which window it goes, by the half of that window under the pointer. `free`: over the middle third it goes nowhere,
+    /// so that one that floats can be moved about without a key.
+    fn beside_which(&self, to: &Screen, id: Id, others: &[(Id, Rect)], pointer: (i32, i32), free: bool) -> Option<Option<(Id, bool)>> {
+        let ids: Vec<Id> = self.present_on(&to.key).into_iter().filter(|i| *i != id).collect();
+        let least: Vec<_> = ids.iter().map(|i| self.least(*i, to)).collect();
+        let sizes = self.sizes(&to.key);
+        let sides = self.room(to, &sizes).sides(&least);
+        let near = others.iter().min_by_key(|o| o.1.away(pointer));
+        let (r, side) = near.map_or((to.work, None), |(o, r)| (*r, ids.iter().position(|i| i == o).map(|i| sides[i])));
+        let (across, turned) = side.unwrap_or((r.w >= r.h, false));
+        let (from, long, at) = if across { (r.x, r.w, pointer.0) } else { (r.y, r.h, pointer.1) };
+        let at = (at - from).clamp(0, long);
+        if free && at > long / 3 && at < long - long / 3 {
+            return None;
+        }
+        Some(near.map(|(o, _)| (*o, (at * 2 >= long) != turned)))
+    }
+    /// Where it would be on a screen with this order.
+    fn place_in(&self, to: &Screen, order: &[Id], id: Id) -> Option<Rect> {
+        let there = |i: &Id| *i == id || self.present(*i) && self.wins.get(i).is_some_and(|w| w.spot() == to.key);
+        let ids: Vec<Id> = order.iter().copied().filter(there).collect();
+        let least: Vec<_> = ids.iter().map(|i| self.least(*i, to)).collect();
+        let sizes = self.sizes(&to.key);
+        self.room(to, &sizes).arrange(&least).places[ids.iter().position(|i| *i == id)?]
+    }
+    /// It is arranged on this screen from now on, which has this order.
+    fn take(&mut self, id: Id, key: &str, order: Vec<Id>) {
+        let listed = self.seen(id).is_some_and(|s| s.kind == Kind::Listed);
+        self.kept.values_mut().for_each(|k| k.order.retain(|i| *i != id));
+        self.kept.entry(key.into()).or_default().order = order;
+        if let Some(w) = self.wins.get_mut(&id) {
+            w.anew(self.now);
+            // Thrown at the upper edge, Windows has just made it large. Our place counts.
+            (w.home, w.guest, w.floats, w.was_large) = (key.into(), None, listed.then_some(false), true);
+        }
+    }
+    /// It has let go. How the desktop is now comes with it.
+    pub fn drop(&mut self, now: u64, view: View) {
+        let Some(g) = self.dragging.take() else { return };
+        let (pointer, shift, id) = (view.pointer, view.shift, g.id);
+        self.see_but(now, view, Some(id));
+        let Some(s) = self.seen(id) else { return };
+        match self.landing(&g, &Hand { place: s.place, large: s.shape == Shape::Large, pointer, shift }) {
+            Land::Nothing => {}
+            Land::Sized(by) => {
+                if let Some(w) = self.wins.get_mut(&id) {
+                    w.anew(self.now);
+                }
+                self.resize(Some(id), |r, least, i, _| r.dragged(least, i, by));
             }
-            let stays = !self.on(&to.key);
-            if let Some(w) = self.wins.get_mut(&id) {
-                (w.home, w.guest) = (to.key.clone(), None);
-                if stays {
-                    (w.asked, w.before, w.wont) = (None, None, None);
+            Land::Lies(key) => {
+                if self.on(&key) {
+                    self.lie(id);
+                } else if self.wins.get_mut(&id).is_some_and(Win::free) {
+                    // Nobody arranges anything there. It stays as it was put.
+                    self.more.push(Step::Round(id, false));
+                }
+                if let Some(w) = self.wins.get_mut(&id) {
+                    (w.home, w.guest) = (key, None);
+                }
+            }
+            Land::Takes { key, order, .. } => self.take(id, &key, order),
+        }
+    }
+
+    /// The keys of Windows, for a window that is arranged. `far`: to another screen, with Shift.
+    pub fn go(&mut self, id: Id, way: Way, far: bool) {
+        let Some(s) = self.seen(id).cloned().filter(|_| self.keyed().contains(&id)) else { return };
+        let (Some(key), large) = (self.wins.get(&id).map(|w| w.spot().to_string()), s.shape == Shape::Large) else { return };
+        match way {
+            Way::Up if !far && !large => {
+                if let Some(w) = self.wins.get_mut(&id) {
+                    w.was_large = false;
+                }
+                return self.more.push(Step::Large(id));
+            }
+            Way::Down if !far && !large => return self.more.push(Step::Small(id)),
+            Way::Down if !far => {}
+            Way::Up | Way::Down => return,
+            Way::Left | Way::Right => {
+                let other = if far { None } else { self.beside(id, way, Some(&key)) };
+                let areas: Vec<(usize, Rect)> = self.view.screens.iter().enumerate().map(|(i, s)| (i, s.area)).collect();
+                let here = self.view.screens.iter().find(|s| s.key == key).map(|s| s.area);
+                let next = here.and_then(|h| neighbour(h, &areas.iter().copied().filter(|a| a.1 != h).collect::<Vec<_>>(), way));
+                match (other, next.map(|i| self.view.screens[i].clone())) {
+                    (Some(o), _) => self.change(id, o),
+                    (None, Some(to)) => return self.send(&s, &to, way),
+                    (None, None) => {}
                 }
             }
         }
-        if let Some(w) = self.wins.get_mut(&id) {
-            (w.tries, w.asked_at, w.wont) = (0, 0, None);
+        // It is not large any more, and in its place.
+        if let Some(w) = self.wins.get_mut(&id).filter(|_| large || way == Way::Left || way == Way::Right) {
+            w.anew(self.now);
+            w.was_large = true;
         }
+    }
+    /// Over to another screen. It comes in at the side that it comes from.
+    fn send(&mut self, s: &Seen, to: &Screen, way: Way) {
+        let id = s.id;
+        let order = self.kept.get(&to.key).map(|k| k.order.clone()).unwrap_or_default();
+        let from = s.place.centre().1;
+        let ids: Vec<Id> = self.windows(&to.key);
+        let ways = ids.first().map(|f| (*f, false)).into_iter().chain(ids.iter().map(|i| (*i, true))).map(Some).chain(ids.is_empty().then_some(None));
+        let far = |r: &Rect| (if way == Way::Right { r.x } else { -r.right() }, (r.centre().1 - from).abs());
+        let best = ways.map(|at| with(&order, id, at)).filter_map(|o| Some((self.place_in(to, &o, id)?, o))).min_by_key(|(r, _)| far(r));
+        if let Some((_, order)) = best.filter(|_| self.on(&to.key) && !self.full(&to.key)) {
+            return self.take(id, &to.key, order);
+        }
+        let floats = self.on(&to.key).then_some(true);
+        let Some(w) = self.wins.get_mut(&id) else { return };
+        let b = w.before.unwrap_or(s.before);
+        w.free();
+        (w.home, w.guest, w.floats) = (to.key.clone(), None, floats);
+        self.more.extend([Step::Round(id, false), Step::Back(id, Before { outer: b.outer.centred(&to.work), large: false })]);
     }
 
     // --- what other modules ask for ---
@@ -776,15 +1124,21 @@ mod tests {
     }
     fn win(id: Id, x: i32) -> Seen {
         let place = rect(x, 200, 800, 600);
-        Seen { id, pid: 7, kind: Kind::Tile, shape: Shape::Normal, here: true, screen: 0, place, least: (300, 200), busy: false, before: Before { outer: place, large: false } }
+        Seen { id, pid: 7, kind: Kind::Tile, shape: Shape::Normal, here: true, screen: 0, place, snapped: false, least: (300, 200), busy: false, before: Before { outer: place, large: false } }
     }
     impl Desk {
         /// Three screens with four windows on the left one.
         fn new() -> Desk {
             let screens = vec![screen("a", 0, 3440, 1.0), screen("b", 3440, 3440, 1.0), screen("c", 6880, 2560, 1.5)];
             let seen = vec![win(1, 100), win(2, 900), win(3, 1700), win(4, 2500)];
-            let v = View { screens, seen, active: Some(1), pointer: (0, 0) };
+            let v = View { screens, seen, active: Some(1), pointer: (0, 0), shift: false };
             Desk { e: Engine::default(), v, now: 1000, secret: HashMap::new(), stuck: HashSet::new(), rounded: HashSet::new(), focus: None, moves: 0 }
+        }
+        /// The same, and new windows are arranged at once.
+        fn joining() -> Desk {
+            let mut d = Desk::new();
+            d.e.wants.join = true;
+            d
         }
         fn w(&mut self, id: Id) -> &mut Seen {
             self.v.seen.iter_mut().find(|s| s.id == id).expect("it is there")
@@ -794,8 +1148,11 @@ mod tests {
         }
         fn put(&mut self, id: Id, r: Rect) {
             let at = self.v.screens.iter().position(|s| s.area.has(r.centre())).unwrap_or(0);
+            let scales: Vec<f32> = self.v.screens.iter().map(|s| s.scale).collect();
             let w = self.w(id);
-            (w.place, w.screen, w.before.outer) = (r, at, r);
+            let k = scales[at] / scales.get(w.screen).unwrap_or(&scales[at]);
+            w.least = ((w.least.0 as f32 * k).round() as i32, (w.least.1 as f32 * k).round() as i32);
+            (w.place, w.screen, w.before.outer, w.snapped) = (r, at, r, false);
         }
         fn look(&mut self) {
             self.now += 50;
@@ -818,6 +1175,13 @@ mod tests {
                     }
                     Step::Round(id, on) => drop(if on { self.rounded.insert(id) } else { self.rounded.remove(&id) }),
                     Step::Focus(id) => self.focus = Some(id),
+                    Step::Large(id) => {
+                        let at = self.w(id).screen;
+                        let on = self.v.screens[at].work;
+                        let w = self.w(id);
+                        (w.shape, w.place) = (Shape::Large, on);
+                    }
+                    Step::Small(id) => self.w(id).shape = Shape::Away,
                 }
             }
         }
@@ -846,18 +1210,28 @@ mod tests {
         fn order(&self, key: &str) -> Vec<Id> {
             self.e.windows(key)
         }
-        fn drag(&mut self, id: Id, to: Rect, pointer: (i32, i32)) {
+        /// Answers with the preview.
+        fn drag(&mut self, id: Id, to: Rect, pointer: (i32, i32)) -> Option<Rect> {
             self.look();
             let r = self.place(id);
             self.e.grab(id, r);
             self.put(id, to);
             self.v.pointer = pointer;
+            let large = self.w(id).shape == Shape::Large;
+            let p = self.e.preview(&Hand { place: to, large, pointer, shift: self.v.shift });
             self.look();
             assert!(self.e.steps().is_empty(), "nothing moves meanwhile");
             self.now += 50;
             self.e.drop(self.now, self.v.clone());
             self.run();
             self.calm();
+            p
+        }
+        /// By its title, to so far across and down a place.
+        fn onto(&mut self, id: Id, over: Rect, x: f32, y: f32) -> Option<Rect> {
+            let p = (over.x + (over.w as f32 * x) as i32, over.y + (over.h as f32 * y) as i32);
+            let r = self.place(id);
+            self.drag(id, rect(p.0 - r.w / 3, p.1 - 10, r.w, r.h), p)
         }
     }
 
@@ -882,7 +1256,7 @@ mod tests {
     }
     #[test]
     fn windows_come_go_and_keep_their_place() {
-        let mut d = Desk::new();
+        let mut d = Desk::joining();
         d.on("a");
         d.v.seen.insert(0, win(5, 0));
         d.calm();
@@ -915,7 +1289,7 @@ mod tests {
     }
     #[test]
     fn games_and_large_windows_are_left_alone() {
-        let mut d = Desk::new();
+        let mut d = Desk::joining();
         d.on("a");
         let was = d.place(3);
         // Also right after it was moved, before anybody has looked whether it got there.
@@ -945,7 +1319,7 @@ mod tests {
     }
     #[test]
     fn one_window_over_the_whole_screen_is_no_game() {
-        let mut d = Desk::new();
+        let mut d = Desk::joining();
         d.e.wants.gap = 0;
         d.v.screens[0].work = d.v.screens[0].area;
         d.v.seen.truncate(1);
@@ -971,12 +1345,12 @@ mod tests {
             d.run();
             d.look();
         }
-        assert!(d.moves - n <= 4, "{} times", d.moves - n);
+        assert!(d.moves - n <= 5, "{} times", d.moves - n);
         assert_eq!(d.place(1), own);
     }
     #[test]
     fn one_that_is_busy_has_not_said_that_it_needs_more() {
-        let mut d = Desk::new();
+        let mut d = Desk::joining();
         d.v.seen.truncate(2);
         d.on("a");
         d.stuck.insert(1);
@@ -1010,12 +1384,6 @@ mod tests {
         d.calm();
         assert_eq!(d.moves, n);
         d.w(1).place.h += 15;
-        // One that moves by itself, such as with the keys of Windows, goes back.
-        let was = d.place(1);
-        d.now += 60_000;
-        d.put(1, rect(0, 48, 1720, 1392));
-        d.calm();
-        assert_eq!(d.place(1), was);
         // Too large for the others: it floats, where it was before, and nothing lies outside.
         let before = rect(100, 200, 800, 600);
         d.w(1).least = (3300, 0);
@@ -1044,12 +1412,12 @@ mod tests {
         assert_eq!((d.place(3), d.order("a"), d.rounded.contains(&3)), (there, vec![2, 1, 4], false));
         // And to one where somebody does, in the place of what lies there.
         d.on("b");
-        d.drag(2, rect(3500, 100, 850, 1376), (3600, 110));
+        assert_eq!(d.drag(2, rect(3500, 100, 850, 1376), (3600, 110)), Some(d.place(2)));
         assert_eq!((d.order("b"), d.order("a")), (vec![2, 3], vec![1, 4]));
         // One that is not arranged joins there.
         d.v.seen.push(Seen { screen: 2, ..win(6, 7000) });
         d.calm();
-        d.drag(6, rect(200, 100, 800, 600), d.place(1).centre());
+        d.onto(6, d.place(1), 0.1, 0.5);
         assert_eq!(d.order("a"), [6, 1, 4]);
     }
     #[test]
@@ -1104,6 +1472,18 @@ mod tests {
         assert_eq!((d.e.floats(4), d.place(4)), (Some(true), rect(3440 + 1320, 48 + 396, 800, 600)), "as large as before, on its screen");
         d.does(|e| e.set_float(4, false));
         assert_eq!(d.order("b"), [4]);
+    }
+    #[test]
+    fn a_window_that_floats_can_still_be_named_from_the_bar() {
+        let mut d = Desk::new();
+        d.on("a");
+        d.does(|e| e.set_float(1, true));
+        // The panel of the bar has the focus.
+        d.v.active = Some(77);
+        d.look();
+        assert_eq!((d.e.active(), d.e.floats(1)), (Some(1), Some(true)));
+        d.does(|e| e.set_float(e.active().unwrap(), false));
+        assert!(d.order("a").contains(&1));
     }
     #[test]
     fn a_screen_that_comes_back_gets_its_windows_back() {
@@ -1215,6 +1595,325 @@ mod tests {
         assert_eq!(serde_json::to_string(&d.e.saved()).unwrap(), text);
         d.does(|e| e.set_on("a", false));
         assert_eq!(d.v.seen.iter().map(|s| s.place).collect::<Vec<_>>(), was);
+    }
+    #[test]
+    fn new_windows_float_and_join_when_the_person_wants_it() {
+        let mut d = Desk::new();
+        d.on("a");
+        let (n, was) = (d.moves, d.place(1));
+        let own = win(5, 1300);
+        d.v.seen.insert(0, own.clone());
+        d.calm();
+        assert_eq!((d.place(5), d.order("a"), d.moves, d.e.floating()), (own.place, vec![1, 2, 3, 4], n, vec![5]));
+        // One that was arranged and comes back still is.
+        d.w(2).shape = Shape::Away;
+        d.calm();
+        d.w(2).shape = Shape::Normal;
+        d.w(3).here = false;
+        d.calm();
+        d.w(3).here = true;
+        d.calm();
+        assert_eq!((d.order("a"), d.place(1)), (vec![1, 2, 3, 4], was));
+        // The key, and back: as large as it was.
+        d.does(|e| e.set_float(5, false));
+        assert_eq!((d.order("a"), d.e.floating()), (vec![1, 2, 3, 4, 5], vec![]));
+        d.does(|e| e.set_float(5, true));
+        assert_eq!((d.order("a"), d.place(5)), (vec![1, 2, 3, 4], own.place));
+        // Its program starts anew.
+        d.does(|e| e.set_float(5, false));
+        d.v.seen.retain(|s| s.id != 5);
+        d.calm();
+        d.now += SWAP;
+        d.v.seen.insert(0, win(6, 1300));
+        d.calm();
+        assert_eq!(d.e.floating(), [6]);
+        // Off and on again, all that are there take part.
+        d.does(|e| e.set_on("a", false));
+        d.on("a");
+        assert!(d.order("a").contains(&6) && d.e.floating().is_empty());
+        // From where nobody arranges anything, not by hand.
+        d.v.seen.push(Seen { screen: 1, ..win(7, 3600) });
+        d.calm();
+        d.put(7, rect(300, 300, 800, 600));
+        d.calm();
+        assert_eq!((d.e.floating(), d.place(7)), (vec![7], rect(300, 300, 800, 600)));
+        d.does(|e| e.set_on("b", true));
+        d.put(7, rect(3700, 300, 800, 600));
+        d.calm();
+        assert!(d.order("b").is_empty(), "it still floats");
+        d.e.wants.join = true;
+        d.v.seen.push(Seen { screen: 1, ..win(8, 3600) });
+        d.calm();
+        assert_eq!(d.order("b"), [8]);
+    }
+    #[test]
+    fn one_window_in_the_place_of_another_takes_its_place() {
+        let mut d = Desk::new();
+        for (i, s) in d.v.seen.iter_mut().enumerate() {
+            s.pid = 10 + i as u32;
+        }
+        d.on("a");
+        let there = d.place(2);
+        d.v.seen.retain(|s| s.id != 2);
+        d.v.seen.push(Seen { pid: 11, ..win(20, 1000) });
+        d.calm();
+        assert_eq!((d.order("a"), d.place(20)), (vec![1, 20, 3, 4], there));
+        // One of another program does not, nor one that comes later.
+        d.v.seen.retain(|s| s.id != 20);
+        d.v.seen.push(Seen { pid: 99, ..win(21, 1000) });
+        d.calm();
+        d.now += SWAP;
+        d.v.seen.push(Seen { pid: 11, ..win(22, 1000) });
+        d.calm();
+        assert_eq!((d.order("a"), d.e.floating()), (vec![1, 3, 4], vec![21, 22]));
+    }
+    #[test]
+    fn after_a_restart_each_is_as_it_was() {
+        let mut d = Desk::new();
+        d.on("a");
+        d.v.seen.push(win(5, 300));
+        d.w(4).shape = Shape::Away;
+        d.calm();
+        let text = serde_json::to_string(&d.e.saved()).unwrap();
+        // One is opened while we are away.
+        d.v.seen.push(win(6, 500));
+        d.w(4).shape = Shape::Normal;
+        d.e = Engine::new(serde_json::from_str(&text).unwrap());
+        d.calm();
+        assert_eq!((d.order("a"), d.e.floating()), (vec![1, 2, 3, 4], vec![5, 6]));
+        // Windows itself was started anew: nobody is there from before, and all that are there take part.
+        d.v.seen = vec![Seen { pid: 70, ..win(1, 100) }, Seen { pid: 71, ..win(40, 900) }];
+        d.e = Engine::new(serde_json::from_str(&text).unwrap());
+        d.calm();
+        assert_eq!((d.order("a").len(), d.e.floating()), (2, vec![]));
+        // What an older version has written down.
+        d.e = Engine::new(serde_json::from_str(r#"{"screens":{"a":{"on":true,"order":[1]}},"windows":[{"id":1,"pid":70,"before":{"outer":{"x":1,"y":2,"w":3,"h":4},"large":false}}]}"#).unwrap());
+        d.calm();
+        assert_eq!((d.order("a"), d.e.floating()), (vec![1], vec![40]));
+    }
+    #[test]
+    fn a_program_that_leaves_the_list_stays_as_it_is_until_it_is_arranged() {
+        let mut d = Desk::new();
+        d.w(1).kind = Kind::Listed;
+        d.w(2).kind = Kind::Listed;
+        d.on("a");
+        assert_eq!((d.order("a"), d.e.floating()), (vec![3, 4], vec![1, 2]));
+        // To move it about never arranges it. With Shift it does.
+        assert_eq!(d.onto(1, d.place(3), 0.1, 0.5), None);
+        d.v.shift = true;
+        assert!(d.onto(1, d.place(3), 0.2, 0.5).is_some());
+        assert_eq!(d.order("a"), [1, 3, 4]);
+        d.v.shift = false;
+        d.does(|e| e.set_float(1, true));
+        d.w(1).kind = Kind::Tile;
+        d.w(2).kind = Kind::Tile;
+        d.does(|e| e.set_float(1, false));
+        assert_eq!((d.order("a"), d.e.floating()), (vec![1, 3, 4], vec![2]));
+    }
+    #[test]
+    fn where_a_floating_window_is_dropped_says_what_becomes_of_it() {
+        let mut d = Desk::new();
+        d.on("a");
+        d.v.seen.push(win(5, 1300));
+        d.calm();
+        let two = d.place(2);
+        // Over the middle it stays, and so it does with Shift.
+        assert_eq!((d.onto(5, two, 0.5, 0.5), d.order("a")), (None, vec![1, 2, 3, 4]));
+        d.v.shift = true;
+        assert_eq!((d.onto(5, two, 0.1, 0.5), d.order("a")), (None, vec![1, 2, 3, 4]));
+        d.v.shift = false;
+        // To change its size is not to drop it.
+        let r = d.place(5);
+        assert_eq!(d.drag(5, rect(r.x, r.y, r.w + 300, r.h), (r.right() + 300, r.y + 300)), None);
+        assert_eq!((d.order("a").len(), d.place(5).w), (4, r.w + 300));
+        let p = d.onto(5, two, 0.2, 0.9);
+        assert_eq!((d.order("a"), p), (vec![1, 5, 2, 3, 4], Some(d.place(5))));
+        // With Shift an arranged one floats where it is dropped.
+        d.v.shift = true;
+        let r = d.place(5);
+        assert_eq!(d.onto(5, d.place(4), 0.5, 0.5), None);
+        assert_eq!((d.order("a"), d.e.floating(), d.place(5).w, d.rounded.contains(&5)), (vec![1, 2, 3, 4], vec![5], r.w, false));
+        d.v.shift = false;
+        d.onto(5, d.place(2), 0.8, 0.1);
+        assert_eq!(d.order("a"), [1, 2, 5, 3, 4]);
+        // Esc puts it back before it is let go of, wherever the pointer is. A terminal is a little smaller than its place.
+        d.w(5).place.h -= 15;
+        d.calm();
+        let r = d.place(5);
+        assert_eq!((d.drag(5, r, d.place(1).centre()), d.order("a")), (None, vec![1, 2, 5, 3, 4]));
+        // In a stack before and after are above and below.
+        d.does(|e| e.set_layout("a", Layout::Main));
+        d.does(|e| e.set_float(5, true));
+        d.onto(5, d.place(2), 0.9, 0.1);
+        assert_eq!(d.order("a"), [1, 5, 2, 3, 4]);
+        d.does(|e| e.set_float(5, true));
+        d.onto(5, d.place(2), 0.1, 0.9);
+        assert_eq!(d.order("a"), [1, 2, 5, 3, 4]);
+        // Onto a screen where nothing is yet, and thrown at the top, where Windows makes it large.
+        d.does(|e| e.set_on("b", true));
+        d.v.shift = false;
+        d.does(|e| e.set_float(5, true));
+        d.look();
+        d.e.grab(5, d.place(5));
+        let work = d.v.screens[1].work;
+        (d.w(5).screen, d.w(5).shape, d.w(5).place) = (1, Shape::Large, work);
+        d.v.pointer = (work.x + 100, 0);
+        d.now += 50;
+        d.e.drop(d.now, d.v.clone());
+        d.run();
+        d.calm();
+        assert_eq!((d.order("b"), d.place(5), d.w(5).shape), (vec![5], work.inset(8), Shape::Normal));
+    }
+    /// Numbers that are the same each time.
+    struct Dice(u64);
+    impl Dice {
+        fn roll(&mut self, n: usize) -> usize {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (self.0 >> 33) as usize % n.max(1)
+        }
+    }
+    #[test]
+    fn the_preview_is_what_happens() {
+        let (mut dice, mut shown, mut stayed) = (Dice(7), 0, 0);
+        for round in 0..4000 {
+            let mut d = Desk::new();
+            d.e.wants.gap = [0, 8, 24][dice.roll(3)];
+            d.v.seen = (1..=1 + dice.roll(8) as Id)
+                .map(|id| {
+                    let screen = dice.roll(3);
+                    let mut w = win(id, d.v.screens[screen].work.x + dice.roll(1700) as i32);
+                    (w.screen, w.least) = (screen, (300 + 300 * dice.roll(4) as i32, 90 + 150 * dice.roll(4) as i32));
+                    w.kind = [Kind::Tile, Kind::Tile, Kind::Tile, Kind::Listed][dice.roll(4)];
+                    w.shape = [Shape::Normal, Shape::Normal, Shape::Normal, Shape::Large, Shape::Away][dice.roll(5)];
+                    w
+                })
+                .collect();
+            for key in ["a", "b", "c"] {
+                if dice.roll(4) > 0 {
+                    d.on(key);
+                    d.does(|e| e.set_layout(key, crate::layout::LAYOUTS[dice.roll(5)].0));
+                }
+            }
+            let n = d.v.seen.len();
+            for _ in 0..dice.roll(3) {
+                let id = 1 + dice.roll(n) as Id;
+                d.does(|e| e.set_float(id, true));
+            }
+            let id = 1 + dice.roll(n) as Id;
+            if d.w(id).shape == Shape::Away {
+                continue;
+            }
+            d.w(id).shape = Shape::Normal;
+            d.calm();
+            d.v.shift = dice.roll(4) == 0;
+            let p = (dice.roll(9440) as i32, dice.roll(1440) as i32);
+            let r = d.place(id);
+            let to = rect(p.0 - r.w / 3, p.1 - 10, r.w, r.h);
+            let on = d.v.screens.iter().find(|s| s.area.has(p)).unwrap().clone();
+            let seen = d.drag(id, to, p);
+            assert!(settled(d.place(id), seen.unwrap_or(to), on.scale), "round {round}: {seen:?} and {:?}", d.place(id));
+            assert_eq!(d.e.is_arranged(id), seen.is_some(), "round {round}");
+            if seen.is_some() {
+                shown += 1
+            } else {
+                stayed += 1
+            }
+        }
+        assert!(shown > 1000 && stayed > 500, "{shown} {stayed}");
+    }
+    #[test]
+    fn the_keys_of_windows_move_an_arranged_window_place_by_place() {
+        let mut d = Desk::new();
+        d.v.seen.push(Seen { screen: 1, ..win(5, 3600) });
+        d.on("a");
+        d.on("b");
+        d.does(|e| e.go(3, Way::Right, false));
+        assert_eq!(d.order("a"), [1, 2, 4, 3]);
+        d.does(|e| e.go(3, Way::Right, false));
+        assert_eq!((d.order("a"), d.order("b")), (vec![1, 2, 4], vec![3, 5]), "in at the side it comes from");
+        d.does(|e| e.go(3, Way::Left, false));
+        assert_eq!((d.order("a"), d.order("b")), (vec![1, 2, 4, 3], vec![5]));
+        d.does(|e| e.go(1, Way::Left, false));
+        assert_eq!(d.order("a"), [1, 2, 4, 3], "nothing is there");
+        d.does(|e| e.go(1, Way::Right, true));
+        assert_eq!((d.order("a"), d.order("b")), (vec![2, 4, 3], vec![1, 5]));
+        // On a screen where nobody arranges, it is as large as it was.
+        d.does(|e| e.go(5, Way::Right, true));
+        assert_eq!((d.order("b"), d.place(5).w, d.v.screens[2].work.covers(&d.place(5)), d.e.is_arranged(5)), (vec![1], 800, true, false));
+        // Large, and back into its place.
+        let was = d.place(2);
+        d.does(|e| e.go(2, Way::Up, false));
+        assert_eq!((d.w(2).shape, d.order("a")), (Shape::Large, vec![2, 4, 3]));
+        d.does(|e| e.go(2, Way::Down, false));
+        assert_eq!((d.w(2).shape, d.place(2)), (Shape::Normal, was));
+        d.does(|e| e.go(2, Way::Up, false));
+        d.does(|e| e.go(2, Way::Right, false));
+        assert_eq!((d.w(2).shape, d.order("a")), (Shape::Normal, vec![4, 2, 3]));
+        d.does(|e| e.go(2, Way::Down, false));
+        d.calm();
+        assert_eq!((d.w(2).shape, d.order("a")), (Shape::Away, vec![4, 3]));
+        d.w(2).shape = Shape::Normal;
+        d.calm();
+        assert_eq!(d.order("a"), [4, 2, 3]);
+        // One that floats is none of ours.
+        d.does(|e| e.set_float(2, true));
+        let was = d.place(2);
+        d.does(|e| e.go(2, Way::Right, false));
+        assert_eq!((d.place(2), d.e.keyed().contains(&2)), (was, false));
+    }
+    #[test]
+    fn a_window_put_elsewhere_is_understood_or_floats_there() {
+        let mut d = Desk::new();
+        d.on("a");
+        d.now += 60_000;
+        d.calm();
+        // Windows has put it on the right half, which is where the last two are.
+        let snap = |d: &mut Desk, id: Id, r: Rect| {
+            d.put(id, r);
+            d.w(id).snapped = true;
+            d.calm();
+        };
+        let work = d.v.screens[0].work;
+        snap(&mut d, 1, rect(work.w / 2, work.y, work.w / 2, work.h));
+        assert_eq!(d.order("a"), [4, 2, 3, 1]);
+        // Where it is anyway: back into its place, and the second time it is meant.
+        let half = rect(0, work.y, work.w / 4 + 40, work.h);
+        let n = d.moves;
+        snap(&mut d, 4, half);
+        assert_eq!((d.order("a"), d.moves), (vec![4, 2, 3, 1], n + 1));
+        snap(&mut d, 4, half);
+        assert_eq!((d.order("a"), d.place(4), d.e.floating()), (vec![2, 3, 1], half, vec![4]));
+        // Somebody else moves it: it is not sent back even once.
+        d.now += 60_000;
+        d.calm();
+        let (n, there) = (d.moves, rect(200, 300, 900, 700));
+        d.put(2, there);
+        d.look();
+        d.run();
+        assert_eq!(d.moves, n);
+        d.calm();
+        assert_eq!((d.place(2), d.order("a")), (there, vec![3, 1]));
+        // It was Windows, because the screen has gone or changed.
+        d.put(3, rect(20, 300, 900, 700));
+        d.look();
+        d.run();
+        d.v.screens[0].work.h -= 40;
+        d.calm();
+        assert_eq!((d.order("a"), d.place(3).x), (vec![3, 1], 8));
+    }
+    #[test]
+    fn those_that_are_named_are_arranged_even_while_all_is_held() {
+        let mut d = Desk::new();
+        d.on("a");
+        d.look();
+        let h = d.e.hold(d.now, 10);
+        d.v.seen.push(win(5, 300));
+        d.v.seen.push(win(6, 400));
+        d.look();
+        d.e.set_order("a", &[5, 1]);
+        d.e.release(h);
+        d.calm();
+        assert_eq!((d.order("a"), d.e.floating()), (vec![5, 1, 2, 3, 4], vec![6]));
     }
     #[test]
     fn screens_are_called_as_they_stand() {

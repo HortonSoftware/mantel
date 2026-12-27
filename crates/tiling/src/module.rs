@@ -7,6 +7,7 @@ use crate::layout::{Layout, Sizes, LAYOUTS};
 use crate::store::Store;
 use crate::world::{dry, Dry, Real, World};
 use mantel_protocol::item::*;
+use mantel_protocol::look::Look;
 use mantel_protocol::message::{code, ItemRef, Stop};
 use mantel_protocol::pipe::{connect, PipeName};
 use mantel_protocol::*;
@@ -18,20 +19,29 @@ use std::time::Duration;
 const SHORT: Duration = Duration::from_secs(5);
 const ITEMS: &str = "tiling/items";
 const STATE: &str = "tiling/state";
+const PANEL: &str = "panel";
 /// The manifest, for the checks.
 pub const MANIFEST: &str = include_str!("../module.json");
 
-/// The window that the keys mean, as the bar shows it.
+/// A window as the bar shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shown {
+    pub id: Id,
     pub program: String,
+    /// Only for one that floats beside another one of its program, and only while the person has the panel open.
+    pub title: Option<String>,
     pub floats: bool,
     /// Its program is on the list.
     pub always: bool,
 }
 
-/// What the bar gets to see.
-pub fn items(e: &Engine, window: Option<&Shown>) -> Items {
+/// So much of a title is enough to tell two apart.
+const TITLE: usize = 60;
+/// Of more windows that float, the ones in front.
+const MOST: usize = 12;
+
+/// What the bar gets to see. `window`: the one that the keys mean. `floating`: the others that float.
+pub fn items(e: &Engine, window: Option<&Shown>, floating: &[Shown]) -> Items {
     let choice = |label: &str, options: Vec<(&str, &str)>, chosen: &str, action: Action| Part::Choice {
         label: label.into(),
         options: options.iter().map(|o| ChoiceOption { id: o.0.into(), label: o.1.into() }).collect(),
@@ -59,12 +69,27 @@ pub fn items(e: &Engine, window: Option<&Shown>) -> Items {
             (true, false) => "yes",
             (true, true) => "always",
         };
-        let end = vec![choice("This window", vec![("no", "Arranged"), ("yes", "Floats"), ("always", "Always floats")], now, Action::new("float"))];
+        let end = vec![choice("This window", vec![("no", "Arranged"), ("yes", "Floats"), ("always", "Always floats")], now, Action::with("float", json!({ "window": w.id })))];
         parts.push(Part::Row(Row { id: "window".into(), title: w.program.clone(), detail: None, icon: Some(Mark::Glyph("window".into())), parts: end, action: None }));
     }
+    if !floating.is_empty() {
+        parts.push(Part::Text { text: "Floating".into(), role: TextRole::Heading });
+    }
+    for w in floating.iter().take(MOST) {
+        let detail: Vec<&str> = w.always.then_some("Always floats").into_iter().chain(w.title.as_deref()).collect();
+        let press = Press::Action(Action::with("float", json!({ "window": w.id, "value": "no" })));
+        parts.push(Part::Row(Row {
+            id: format!("window-{}", w.id),
+            title: w.program.clone(),
+            detail: (!detail.is_empty()).then(|| detail.join(", ")),
+            icon: Some(Mark::Glyph("window".into())),
+            parts: vec![Part::Button { label: "Arrange".into(), icon: None, role: ButtonRole::Normal, press }],
+            action: None,
+        }));
+    }
     let island =
-        Island { label: "Window arranging".into(), parts: vec![Part::Icon { mark: Mark::Glyph("tiles".into()), label: Some("Window arranging".into()) }], open: Some("panel".into()), action: None };
-    Items::from([("island".into(), Item::Island(island)), ("panel".into(), Item::Panel(Panel { title: "Window arranging".into(), parts }))])
+        Island { label: "Window arranging".into(), parts: vec![Part::Icon { mark: Mark::Glyph("tiles".into()), label: Some("Window arranging".into()) }], open: Some(PANEL.into()), action: None };
+    Items::from([("island".into(), Item::Island(island)), (PANEL.into(), Item::Panel(Panel { title: "Window arranging".into(), parts }))])
 }
 
 /// By what Windows calls the screens. The windows are named by their handles, in the order of the layout.
@@ -85,19 +110,30 @@ pub fn state(e: &Engine, sizes: bool) -> Value {
 }
 
 fn show(hub: &Hub, d: &mut Desk) {
-    let window = if d.engine.any_on() { d.engine.active() } else { None }.and_then(|id| {
+    let mut of = |id: Id| {
         let (floats, always) = (d.engine.floats(id)?, d.engine.listed(id));
-        Some(Shown { program: d.world.program(id), floats, always }).filter(|s| !s.program.is_empty())
-    });
-    let _ = hub.set(ITEMS, serde_json::to_value(items(&d.engine, window.as_ref())).unwrap_or_default());
+        Some(Shown { id, program: d.world.program(id), title: None, floats, always }).filter(|s| !s.program.is_empty())
+    };
+    let active = d.engine.active().filter(|id| d.engine.on_here(*id));
+    let window = active.and_then(&mut of);
+    let mut floating: Vec<Shown> = d.engine.floating().into_iter().filter(|id| Some(*id) != active).filter_map(of).collect();
+    if d.open {
+        let programs: Vec<String> = floating.iter().chain(&window).map(|s| s.program.clone()).collect();
+        for s in floating.iter_mut().filter(|s| programs.iter().filter(|p| **p == s.program).count() > 1) {
+            s.title = Some(d.world.title(s.id).chars().take(TITLE).collect()).filter(|t: &String| !t.is_empty());
+        }
+    }
+    let _ = hub.set(ITEMS, serde_json::to_value(items(&d.engine, window.as_ref(), &floating)).unwrap_or_default());
     let _ = hub.set(STATE, state(&d.engine, false));
 }
 
+/// What new windows do if they do not float.
+const JOIN: &str = "Join at once";
 /// What the settings say. What cannot be read is as if it were not set.
 pub fn settings(v: &Value) -> (Wants, Vec<String>) {
     let (d, text) = (Wants::default(), |k: &str| v[k].as_str().unwrap_or_default());
     let gap = text("gap").parse().ok().filter(|g| (0..=64).contains(g)).unwrap_or(d.gap);
-    (Wants { gap, layout: Layout::read(text("layout")).unwrap_or(d.layout) }, programs(text("float")))
+    (Wants { gap, layout: Layout::read(text("layout")).unwrap_or(d.layout), join: text("new") == JOIN }, programs(text("float")))
 }
 
 fn failed(why: &str) -> Outcome {
@@ -203,7 +239,8 @@ pub fn command(d: &mut Desk, name: &str, input: &Value) -> Option<Outcome> {
 /// The list as it should be, if it has to be another one.
 fn float(d: &mut Desk, input: &Value) -> Result<Option<String>, Outcome> {
     let floats = d.floats.clone();
-    let Some(id) = d.change(|e| e.active().filter(|_| e.any_on())) else { return Err(failed("There is no window that could be arranged.")) };
+    let named = input["window"].as_i64().map(|w| w as Id);
+    let Some(id) = d.change(|e| named.or(e.active()).filter(|id| e.floats(*id).is_some() && e.on_here(*id))) else { return Err(failed("There is no window that could be arranged.")) };
     let (now, listed) = (d.engine.floats(id).unwrap_or(false), d.engine.listed(id));
     let Some(to) = input["value"].as_str() else {
         // The key is about this window only, and leaves the list alone.
@@ -234,8 +271,13 @@ struct Side {
 impl Handler for Side {
     fn started(&self, conn: &Connection) {
         conn.subscribe(&names::settings_topic(&self.module));
+        conn.subscribe(names::LOOK);
     }
     fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+        if topic == names::LOOK {
+            let look = Look::read(data);
+            self.door.ask(move |d| d.look = look);
+        }
         if topic == names::settings_topic(&self.module) {
             let (wants, floats) = settings(data);
             self.door.ask(move |d| {
@@ -273,7 +315,14 @@ impl Handler for Side {
     fn unsubscribe(&self, conn: &Connection, topic: &str) {
         self.hub.unsubscribe(topic, conn);
     }
-    fn visible(&self, _: &Connection, _: Vec<ItemRef>) {}
+    fn visible(&self, _: &Connection, all: Vec<ItemRef>) {
+        let open = all.iter().any(|i| i.item == PANEL);
+        self.door.ask(move |d| {
+            if std::mem::replace(&mut d.open, open) != open {
+                d.tell();
+            }
+        });
+    }
     /// The windows stay where they are, and can be used as any others.
     fn stop(&self, conn: &Connection, _: Stop) {
         conn.close();
@@ -324,16 +373,18 @@ mod tests {
         let mut e = Engine::default();
         e.see(1, View { screens: Dry.screens(), ..View::default() });
         e.set_on("made-up-1", true);
-        for w in [None, Some(Shown { program: "Notes".into(), floats: true, always: false })] {
-            let all = items(&e, w.as_ref());
+        let shown = |id, title: Option<&str>, always| Shown { id, program: "Notes".into(), title: title.map(String::from), floats: true, always };
+        for (w, floating) in [(None, vec![]), (Some(shown(5, None, false)), vec![shown(6, Some("One"), false), shown(7, None, true)])] {
+            let all = items(&e, w.as_ref(), &floating);
             let found = check(&all, &manifest);
             assert!(found.is_empty(), "{found:?}");
             let line = serde_json::to_string(&all).unwrap();
             assert_eq!((line.matches("Arrange windows").count(), line.matches(r#""label":"Layout""#).count()), (3, 1));
+            assert_eq!(line.matches(r#""label":"Arrange""#).count(), floating.len(), "one button for each");
         }
         for l in LAYOUTS {
             assert_eq!((Layout::read(l.1), l.0.id()), (Some(l.0), l.1));
-            for list in [&manifest.command("layout").unwrap().input.properties["value"], &manifest.settings[1].value] {
+            for list in [&manifest.command("layout").unwrap().input.properties["value"], &manifest.settings.iter().find(|s| s.key == "layout").unwrap().value] {
                 assert!(list.options.as_ref().unwrap().contains(&json!(l.1)));
             }
         }
@@ -345,14 +396,16 @@ mod tests {
         assert!(all.iter().all(|k| k.free().is_ok()));
         let n = all.len();
         all.dedup();
-        assert_eq!((n, all.len()), (9, 9));
+        assert_eq!((n, all.len()), (10, 10));
     }
     #[test]
     fn the_settings_of_the_manifest_are_the_ones_that_are_read() {
         let (m, _) = Manifest::read(MANIFEST).unwrap();
         let all: Map<String, Value> = m.settings.iter().map(|s| (s.key.clone(), s.default.clone())).collect();
-        assert_eq!((all.len(), settings(&Value::Object(all))), (3, (Wants::default(), vec![])));
-        assert_eq!(settings(&json!({ "gap": "16", "layout": "grid", "float": "Calc" })), (Wants { gap: 16, layout: Layout::Grid }, vec!["calc".into()]));
+        assert_eq!((all.len(), settings(&Value::Object(all))), (4, (Wants::default(), vec![])));
+        assert_eq!(settings(&json!({ "gap": "16", "layout": "grid", "float": "Calc" })), (Wants { gap: 16, layout: Layout::Grid, join: false }, vec!["calc".into()]));
+        let join = m.settings.iter().find(|s| s.key == "new").unwrap().value.options.clone().unwrap()[1].clone();
+        assert!(settings(&json!({ "new": join })).0.join);
         assert_eq!(settings(&json!({ "gap": "-4", "layout": "" })).0, Wants::default());
     }
     #[test]

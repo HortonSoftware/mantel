@@ -1,8 +1,12 @@
 //! The one thread that watches the desktop and changes it. It sleeps until Windows tells it something, somebody knocks on its [`Door`], or
 //! a window that was asked to go somewhere has had its time. While nothing is arranged it does not listen to Windows at all.
+use crate::bubble::{Bubble, Shown};
 use crate::engine::{Engine, Id, Saved, View};
+use crate::geom::{Rect, Way};
+use crate::keys::{self, Keys};
 use crate::store::Store;
 use crate::world::World;
+use mantel_protocol::look::Look;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -44,8 +48,12 @@ enum What {
     Drop(Id),
     /// Some window came, went, or is another one in front.
     Changed,
-    /// One of ours is not where it was.
+    /// One of ours is not where it was, or the one in hand.
     Moved,
+    /// Win and an arrow, over this window. With Shift: to another screen.
+    Press(Id, Way, bool),
+    /// Held or not, while one is in hand.
+    Shift(bool),
     /// Screens, or what the bar takes of them. So long it takes until that has settled, in milliseconds.
     Screens(u64),
     Sleep,
@@ -72,6 +80,8 @@ fn tell(w: What) {
 
 const LOOK: usize = 1;
 const AGAIN: usize = 2;
+/// Whether a window that is in hand and does not move is still in hand.
+const HAND: usize = 3;
 /// Several things happen at once when a window opens.
 const SOON: u64 = 60;
 
@@ -107,6 +117,14 @@ pub struct Desk {
     quiet: u64,
     /// The settings have come.
     ready: bool,
+    /// The place that is shown for the window in hand.
+    pub shown: Option<Rect>,
+    bubble: Option<Bubble>,
+    keys: Option<Keys>,
+    /// How the bar looks.
+    pub look: Option<Look>,
+    /// The person has the panel of the bar open.
+    pub open: bool,
 }
 
 pub fn now() -> u64 {
@@ -129,7 +147,25 @@ impl Desk {
             let mut engine = Engine::new(saved);
             engine.see_screens(now(), world.screens());
             let door = Door { to: Arc::new(Mutex::new(to)), window: window.0 as isize };
-            let d = Desk { engine, floats: vec![], world, store, told: Box::new(|_| {}), asks, window, hooks: vec![], moves: HashMap::new(), look_set: false, quiet: 0, ready: false };
+            let d = Desk {
+                engine,
+                floats: vec![],
+                world,
+                store,
+                told: Box::new(|_| {}),
+                asks,
+                window,
+                hooks: vec![],
+                moves: HashMap::new(),
+                look_set: false,
+                quiet: 0,
+                ready: false,
+                shown: None,
+                bubble: None,
+                keys: None,
+                look: None,
+                open: false,
+            };
             Ok((d, door))
         }
     }
@@ -137,7 +173,8 @@ impl Desk {
         self.told = Box::new(f);
         self.tell();
     }
-    fn tell(&mut self) {
+    /// Shows the bar how it is.
+    pub fn tell(&mut self) {
         let f = std::mem::replace(&mut self.told, Box::new(|_| {}));
         f(self);
         self.told = f;
@@ -152,7 +189,11 @@ impl Desk {
                 if m.message == WM_TIMER && m.hwnd == self.window {
                     let _ = KillTimer(Some(self.window), m.wParam.0);
                     self.look_set &= m.wParam.0 != LOOK;
-                    self.look();
+                    if m.wParam.0 == HAND {
+                        self.still_in_hand();
+                    } else {
+                        self.look();
+                    }
                 } else {
                     DispatchMessageW(&m);
                 }
@@ -166,7 +207,7 @@ impl Desk {
                     self.hear(w);
                 }
             }
-            (self.hooks, self.moves) = (vec![], HashMap::new());
+            self.deaf();
             WINDOW.set(0);
             let _ = DestroyWindow(self.window);
         }
@@ -177,12 +218,20 @@ impl Desk {
             What::Grab(id) => {
                 if let Some(r) = self.world.place(id) {
                     self.engine.grab(id, r);
+                    if self.world.real() && self.engine.floats(id).is_some() {
+                        // From now on its movements are heard, also if it floats.
+                        self.listen();
+                        keys::drag(true);
+                        self.bubble.get_or_insert_with(Bubble::start).look(self.look);
+                    }
                 }
             }
             What::Drop(id) if self.engine.grabbed() == Some(id) => self.dropped(),
             What::Drop(_) | What::Changed => self.soon(SOON),
             What::Moved if self.engine.grabbed().is_none() => self.soon(2 * SOON),
-            What::Moved => {}
+            What::Moved => self.in_hand(None),
+            What::Shift(on) => self.in_hand(Some(on)),
+            What::Press(id, way, far) => self.press(id, way, far),
             What::Screens(ms) => {
                 self.engine.shaken = true;
                 self.quiet = if self.quiet == u64::MAX { now() } else { self.quiet }.max(now() + ms);
@@ -190,6 +239,39 @@ impl Desk {
             }
             What::Sleep => self.quiet = u64::MAX,
         }
+    }
+    /// Win and an arrow over a window that is arranged.
+    pub fn press(&mut self, id: Id, way: Way, far: bool) {
+        self.change(|e| e.go(id, way, far));
+    }
+    /// The window in hand has moved, or Shift has. The key itself knows sooner than Windows whether it is held.
+    fn in_hand(&mut self, shift: Option<bool>) {
+        let Some(id) = self.engine.grabbed() else { return };
+        let hand = self.world.hand(id).map(|h| crate::engine::Hand { shift: shift.unwrap_or(h.shift), ..h });
+        self.show(id, hand.and_then(|h| self.engine.preview(&h)));
+        if self.shown.is_some() {
+            self.timer(HAND, 1_000);
+        }
+    }
+    fn show(&mut self, id: Id, place: Option<Rect>) {
+        if place == self.shown {
+            return;
+        }
+        self.shown = place;
+        let on = place.and_then(|p| Some((p, self.engine.screens().iter().find(|s| s.area.has(p.centre()))?)));
+        if let Some(b) = &self.bubble {
+            b.show(on.map(|(place, s)| Shown { place, work: s.work, scale: s.scale, below: id }));
+        }
+    }
+    /// One that hangs does not say that it was let go of. The place must not stay on the screen until it does.
+    fn still_in_hand(&mut self) {
+        let Some(id) = self.engine.grabbed() else { return };
+        if self.world.hangs(id) {
+            self.show(id, None);
+        } else if !self.world.in_hand(id) {
+            return self.dropped();
+        }
+        self.timer(HAND, 1_000);
     }
     fn timer(&mut self, which: usize, ms: u64) {
         self.look_set |= which == LOOK;
@@ -211,6 +293,8 @@ impl Desk {
         self.world.view(&self.floats, &known)
     }
     fn dropped(&mut self) {
+        keys::drag(false);
+        self.show(0, None);
         let v = self.view();
         self.engine.drop(now(), v);
         self.finish();
@@ -264,13 +348,27 @@ impl Desk {
         self.store.save(&self.engine.saved());
         self.tell();
     }
+    fn deaf(&mut self) {
+        (self.hooks, self.moves, self.bubble, self.keys) = (vec![], HashMap::new(), None, None);
+        keys::arranged(&[]);
+    }
     fn listen(&mut self) {
         if !self.world.real() {
             return;
         }
         if !self.watching() {
-            (self.hooks, self.moves) = (vec![], HashMap::new());
-            return;
+            return self.deaf();
+        }
+        if self.world.keys() {
+            let keyed = self.engine.keyed();
+            keys::arranged(&keyed);
+            // Shift also counts for the first one that is dropped on an empty screen.
+            if self.engine.arranged().is_empty() && self.engine.grabbed().is_none() {
+                self.keys = None;
+            } else if self.keys.is_none() || std::mem::take(&mut self.engine.missed) {
+                // Windows drops a hook that was too slow and says nothing.
+                self.keys = Keys::start(self.window.0 as isize);
+            }
         }
         if self.hooks.is_empty() {
             let of = |from, to| Hook::new(from, to, 0);
@@ -285,7 +383,7 @@ impl Desk {
             self.soon(SOON);
         }
         KNOWN.set(self.engine.known().collect());
-        let threads: HashSet<u32> = self.engine.arranged().into_iter().map(|id| self.world.thread(id)).filter(|t| *t != 0).collect();
+        let threads: HashSet<u32> = self.engine.arranged().into_iter().chain(self.engine.grabbed()).map(|id| self.world.thread(id)).filter(|t| *t != 0).collect();
         self.moves.retain(|t, _| threads.contains(t));
         for t in threads {
             self.moves.entry(t).or_insert_with(|| Hook::new(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, t));
@@ -315,6 +413,8 @@ unsafe extern "system" fn heard(_: HWINEVENTHOOK, event: u32, h: HWND, object: i
 
 unsafe extern "system" fn proc(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
+        keys::PRESSED => tell(What::Press(lp.0, keys::WAYS[wp.0 % 4], wp.0 >= 4)),
+        keys::SHIFT => tell(What::Shift(wp.0 != 0)),
         WM_DISPLAYCHANGE => tell(What::Screens(1500)),
         WM_SETTINGCHANGE if [SPI_SETWORKAREA.0, SPI_SETLOGICALDPIOVERRIDE.0].contains(&(wp.0 as u32)) => tell(What::Screens(300)),
         WM_POWERBROADCAST if wp.0 as u32 == PBT_APMSUSPEND => tell(What::Sleep),

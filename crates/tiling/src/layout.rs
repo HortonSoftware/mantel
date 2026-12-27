@@ -201,6 +201,16 @@ impl Room<'_> {
         }
         Arranged { places }
     }
+    /// For each window: whether the ones before and after it in the order lie beside it, and not above and below; and whether the later
+    /// ones lie before it.
+    pub fn sides(&self, least: &[(i32, i32)]) -> Vec<(bool, bool)> {
+        let kept = self.kept(least);
+        let mut out = vec![(self.area().w >= self.area().h, false); least.len()];
+        if !kept.is_empty() {
+            sides(&self.tree(kept.len()), &kept, &mut out);
+        }
+        out
+    }
     fn kept(&self, least: &[(i32, i32)]) -> Vec<usize> {
         let mut kept: Vec<usize> = (0..least.len()).collect();
         let of = |k: &[usize]| k.iter().map(|i| least[*i]).collect::<Vec<_>>();
@@ -256,6 +266,17 @@ fn has(n: &Node, i: usize) -> bool {
     match n {
         Node::Leaf(k) => *k == i,
         Node::Split { kids, .. } => kids.iter().any(|k| has(k, i)),
+    }
+}
+
+fn sides(n: &Node, kept: &[usize], out: &mut [(bool, bool)]) {
+    let Node::Split { across, kids, .. } = n else { return };
+    for (k, kid) in kids.iter().enumerate() {
+        match kid {
+            // Only the spiral puts the rest before a window.
+            Node::Leaf(i) => out[kept[*i]] = (*across, kids.len() == 2 && k == 1 && !has(&kids[0], 0) && has(&kids[0], i + 1)),
+            _ => sides(kid, kept, out),
+        }
     }
 }
 
@@ -405,6 +426,20 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn before_and_after_are_where_one_expects_them() {
+        let none = Sizes::new();
+        let of = |l, work, n: usize| room(l, &none, work).sides(&vec![(0, 0); n]);
+        assert_eq!(of(Layout::Columns, WIDE, 3), [(true, false); 3]);
+        assert_eq!(of(Layout::Columns, rect(0, 0, 1440, 2560), 2), [(false, false); 2]);
+        assert_eq!(of(Layout::Main, WIDE, 3), [(true, false), (false, false), (false, false)]);
+        assert_eq!(of(Layout::Middle, WIDE, 3)[0], (true, false));
+        assert_eq!(of(Layout::Grid, WIDE, 4), [(false, false); 4]);
+        // Left, top, and then the one on the right, with the rest before it.
+        assert_eq!(of(Layout::Spiral, WIDE, 5)[..3], [(true, false), (false, false), (true, true)]);
+        assert_eq!((of(Layout::Grid, WIDE, 1), of(Layout::Grid, WIDE, 0)), (vec![(true, false)], vec![]));
+        assert_eq!(room(Layout::Columns, &none, WIDE).sides(&[(0, 0), (9000, 0)]).len(), 2, "also those without room");
     }
     #[test]
     fn sizes_from_elsewhere_cannot_break_it() {

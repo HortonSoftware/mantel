@@ -26,6 +26,7 @@ fn the_checker_of_mantel_is_content() {
         ("set".into(), json!({ "screen": "DISPLAY2", "on": true, "windows": [] })),
         // Nothing is there that could float, which is an answer like any other.
         ("float".into(), json!({ "value": "yes" })),
+        ("float".into(), json!({ "value": "no", "window": 7 })),
     ];
     let r = check(&to, &Options { calls, ..Options::default() });
     for _ in 0..50 {
