@@ -433,8 +433,15 @@ pub fn body(ui: &mut Ui) {
                 if st.is_whole(e) {
                     ui.out.goal = Some(hit);
                 }
+                let detail = match (&act, notice) {
+                    (Act::Unfold(_), _) if !st.is_whole(e) => tr("more").into(),
+                    (Act::Unfold(_) | Act::None, _) => String::new(),
+                    (_, Some((at, n))) => st.opens(at, n),
+                    (_, None) => tr("Open").into(),
+                };
                 let still = matches!(act, Act::None);
                 let s = ui.spot(hit, &format!("{app}: {title}. {body}"), 12.0, act);
+                s.detail = detail;
                 if still {
                     (s.role, s.glow) = (Role::Text, None);
                 }

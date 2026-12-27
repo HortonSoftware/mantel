@@ -72,7 +72,10 @@ pub fn draw(ui: &mut Ui, no: u64) {
     let title = if n.title.is_empty() { &n.app } else { &n.title };
     let all = [n.app.as_str(), title, &n.body].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(". ");
     let a = ui.p.area();
-    ui.spot(a, &all, super::radius(&What::Card(no), a.h), Act::Card(no, Tap::Open));
+    ui.spot(a, &all, super::radius(&What::Card(no), a.h), Act::Card(no, Tap::Open)).detail = match (&card.to, &card.notice) {
+        (To::Notice(at), Some(n)) => st.opens(at, n),
+        _ => String::new(),
+    };
 
     let icon = rect(15.0, 0.0, 34.0, H).center(34.0, 34.0);
     match (&card.notice, smooth_core::color::Color::parse(&n.body)) {

@@ -239,8 +239,8 @@ pub enum Act {
     /// A click on a notice of a module, or on one of its buttons.
     Notice(ItemRef, Option<Ask>),
     NoticeDismiss(ItemRef),
-    /// Out of the bar to where a notice leads. With a time, that version of it is settled then.
-    Lead(ItemRef, Lead, Option<u64>),
+    /// Out of the bar to where a notice leads. With a version, that one of it is settled then.
+    Lead(ItemRef, Lead, Option<Version>),
     /// All of the text of one line in the list, or as little as before.
     Unfold(Entry),
     CopyCode,
@@ -363,6 +363,23 @@ impl Card {
 pub enum Lead {
     App(String),
     Link(String),
+}
+/// A notice as it was clicked. Its time alone does not say enough: an app may put new words into a notification without being noticed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Version {
+    time: u64,
+    title: String,
+    text: String,
+}
+impl Version {
+    pub fn of(n: &Notice) -> Version {
+        Version { time: n.time, title: n.title.clone(), text: n.text.clone().unwrap_or_default() }
+    }
+    /// A module may shorten a long text when it has more to say elsewhere.
+    fn same(&self, o: &Version) -> bool {
+        let starts = |a: &str, b: &str| a.strip_suffix('\u{2026}').is_some_and(|a| b.starts_with(a));
+        (self.time, &self.title) == (o.time, &o.title) && (self.text == o.text || starts(&self.text, &o.text) || starts(&o.text, &self.text))
+    }
 }
 /// The parts of a card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -998,7 +1015,7 @@ impl State {
     pub fn click(&self, at: &ItemRef, n: &Notice) -> Act {
         let ask = crate::views::module::notice_ask(at, n);
         match self.lead(n).filter(|_| ask.is_none()) {
-            Some(l) => Act::Lead(at.clone(), l, n.leads.as_ref().is_some_and(|l| l.settles).then_some(n.time)),
+            Some(l) => Act::Lead(at.clone(), l, n.leads.as_ref().is_some_and(|l| l.settles).then(|| Version::of(n))),
             None => Act::Notice(at.clone(), ask),
         }
     }
@@ -1007,6 +1024,15 @@ impl State {
         match self.click(at, n) {
             Act::Notice(_, None) => self.twin(at).and_then(|id| self.notes.iter().find(|n| n.id == id)).is_some_and(|n| self.note_leads(n)),
             _ => true,
+        }
+    }
+    /// Where that is, for somebody who cannot see the sign.
+    pub fn opens(&self, at: &ItemRef, n: &Notice) -> String {
+        match self.click(at, n) {
+            Act::Lead(_, Lead::App(id), _) => format!("{}: {}", tr("Open"), self.app_name(&id)),
+            Act::Lead(_, Lead::Link(l), _) => format!("{}: {}", tr("Open"), smooth_core::ext::item::host(&l).unwrap_or_default()),
+            _ if self.leads(at, n) => tr("Open").into(),
+            _ => String::new(),
         }
     }
     pub fn card_leads(&self, c: &Card) -> bool {
@@ -1019,8 +1045,8 @@ impl State {
     }
     /// Whether what was opened settles this notice. Not if it is about something else by now, and not while an answer is begun:
     /// that would have nowhere to go.
-    pub fn settles(&self, at: &ItemRef, time: u64) -> bool {
-        self.notice(at).is_some_and(|n| n.time == time && self.answering(at, n).is_none())
+    pub fn settles(&self, at: &ItemRef, v: &Version) -> bool {
+        self.notice(at).is_some_and(|n| v.same(&Version::of(n)) && self.answering(at, n).is_none())
     }
     pub fn is_whole(&self, e: &Entry) -> bool {
         match (&self.whole, e) {
@@ -1237,9 +1263,9 @@ mod tests {
         st.apps = vec![app("maker.chat_1a2b!App", "Chat for you"), app("two", "Chat Two"), app("Maker.Chat_1a2bc!App", "Chats")];
         st.gather();
         let click = |st: &State, id: &str| st.click(&at("phone", id), st.notice(&at("phone", id)).unwrap());
-        assert!(matches!(click(&st, "package"), Act::Lead(_, Lead::App(a), Some(5000)) if a == "maker.chat_1a2b!App"));
+        assert!(matches!(click(&st, "package"), Act::Lead(_, Lead::App(a), Some(_)) if a == "maker.chat_1a2b!App"));
         assert!(matches!(click(&st, "name"), Act::Lead(_, Lead::App(a), None) if a == "two"));
-        assert!(matches!(click(&st, "web"), Act::Lead(_, Lead::Link(l), Some(5000)) if l == "https://chat.example/"));
+        assert!(matches!(click(&st, "web"), Act::Lead(_, Lead::Link(l), Some(_)) if l == "https://chat.example/"));
         // Nowhere: it is not dismissed for that, on the card either.
         for id in ["bad", "none"] {
             let n = at("phone", id);
@@ -1254,13 +1280,18 @@ mod tests {
         assert!(st.card_leads(st.card(no).unwrap()) && matches!(st.pressed(st.card(no).unwrap(), Tap::Open), Some(Act::Lead(..))));
 
         // It is settled only as the version that was clicked, and never while an answer is begun.
-        assert!(st.settles(&web, 5000) && !st.settles(&web, 4000));
+        let v = Version::of(st.notice(&web).unwrap());
+        assert!(st.settles(&web, &v) && !st.settles(&web, &Version { time: 4000, ..v.clone() }));
+        // The app has put other words into it without a new time. Nobody has seen those yet.
+        assert!(!st.settles(&web, &Version { text: "Before".into(), ..v.clone() }) && !st.settles(&web, &Version { title: "Robin".into(), ..v.clone() }));
+        assert!(st.settles(&web, &Version { text: "\u{2026}".into(), ..v.clone() }), "it was only shortened");
+        assert_eq!((st.opens(&web, st.notice(&web).unwrap()), st.opens(&at("phone", "none"), st.notice(&at("phone", "none")).unwrap())), ("Open: chat.example".into(), String::new()));
         let f = typed(&web, st.notice(&web).unwrap().buttons[0].field.as_ref().unwrap());
         st.drafts.insert(f, TextBox::new("On my way"));
-        assert!(!st.settles(&web, 5000));
+        assert!(!st.settles(&web, &v));
         st.drafts.remove(&f);
         st.dismiss_notice(&web).unwrap();
-        assert!(!st.settles(&web, 5000), "it is gone already");
+        assert!(!st.settles(&web, &v), "it is gone already");
     }
     #[test]
     fn a_click_on_one_of_windows_needs_a_program_that_is_there() {

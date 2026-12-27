@@ -82,7 +82,7 @@ class Listener : NotificationListenerService() {
             trial = trial,
             acts = if (goesOn) emptyList() else Buttons.of(s).map { it.act },
             lines = lines,
-            site = site(s.tag),
+            site = site(s.packageName, s.tag),
             stays = flags and Notification.FLAG_AUTO_CANCEL == 0,
         )
     }.getOrNull()

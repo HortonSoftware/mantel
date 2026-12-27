@@ -93,48 +93,82 @@ pub fn notice_buttons(ui: &mut Ui, sh: &Shared, at: &ItemRef, n: &Notice, r: Rec
         };
         ui.p.fill(r, r.h / 2.0, bg);
         let mut inner = r.inset(12.0, 0.0);
-        if let Some(m) = &b.icon {
+        let label = whose(sh, &b.label, r.w - around(b));
+        let chain = Mark::Glyph("link".into());
+        if let Some(m) = b.icon.as_ref().or(label.is_empty().then_some(&chain)) {
             mark(ui, m, inner.cut_left(14.0).center(14.0, 14.0), 13.0, fg);
             inner.cut_left(6.0);
         }
         // A little more than was measured, or the last letter could become three dots.
-        let label = whose(sh, &b.label, inner.w);
         ui.text(&label, rect(inner.x, inner.y, inner.w + 2.0, inner.h), 12.5, 600, fg);
         let name = format!("{}: {}", b.label, n.title);
-        ui.spot(r, &name, r.h / 2.0, Act::Notice(at.clone(), Some(Ask::new(&at.module, &b.label, &b.action))));
+        let s = ui.spot(r, &name, r.h / 2.0, Act::Notice(at.clone(), Some(Ask::new(&at.module, &b.label, &b.action))));
+        s.tip = (label != b.label).then(|| b.label.clone());
     }
 }
-fn website(label: &str) -> bool {
-    smooth_core::ext::item::host(&format!("https://{}", label.trim_start_matches(['\u{2026}', '.']))).is_some()
+/// What a button needs besides its words.
+fn around(b: &NoticeButton) -> f32 {
+    24.0 + if b.icon.is_some() { 20.0 } else { 0.0 }
 }
-/// The name of a website is cut at its start: the end says whose it is, and a stranger may have chosen the rest.
+/// A button with only a sign on it.
+const BARE: f32 = 38.0;
+fn website(label: &str) -> bool {
+    smooth_core::ext::item::host(&format!("https://{label}")).is_some()
+}
+/// The name of a website loses only whole parts at its start, never one of those that say whose it is: a stranger may have chosen the
+/// rest, and the end of one name can be another one. Empty: there is no room for as much as has to be there.
 fn whose(sh: &Shared, label: &str, w: f32) -> String {
-    let wide = |s: &str| sh.measure(s, 12.5, 600, None).0.ceil() > w;
+    let wide = |s: &str| sh.measure(s, 12.5, 600, None).0.ceil() > w + 0.5;
     if !website(label) || !wide(label) {
         return label.into();
     }
-    let name = label.trim_start_matches('\u{2026}');
-    let ends = name.char_indices().skip(1).map(|(i, _)| format!("\u{2026}{}", &name[i..]));
-    ends.into_iter().find(|s| !wide(s)).unwrap_or_default()
+    shorter(label).into_iter().find(|s| !wide(s)).unwrap_or_default()
+}
+/// The longest first. Under endings such as `co.uk` it takes three parts to say whose it is.
+fn shorter(name: &str) -> Vec<String> {
+    let parts: Vec<&str> = name.split('.').collect();
+    let least = if let [.., a, b] = parts[..] {
+        if b.len() == 2 && a.len() <= 3 {
+            3
+        } else {
+            2
+        }
+    } else {
+        2
+    };
+    (1..=parts.len().saturating_sub(least)).map(|i| format!("\u{2026}.{}", parts[i..].join("."))).collect()
 }
 /// Where the buttons of a notice are, from the left edge of `r` on.
 pub fn button_places(sh: &Shared, n: &Notice, r: Rect, most: f32) -> Vec<Rect> {
-    let mut all: Vec<f32> = n.buttons.iter().map(|b| sh.measure(&b.label, 12.5, 600, None).0.ceil() + 24.0 + if b.icon.is_some() { 20.0 } else { 0.0 }).collect();
+    let need = |b: &NoticeButton, label: &str| sh.measure(label, 12.5, 600, None).0.ceil() + around(b);
+    let mut all: Vec<f32> = n.buttons.iter().map(|b| need(b, &b.label)).collect();
     let (count, mut left) = (all.len(), most - (all.len() as f32 - 1.0) * 6.0);
-    // Whose website it is has to be read, so that takes its room first, up to half. Then from the left: the first matters most.
+    // Whose website it is has to be read, so that takes its room first: up to half, or as much as it needs at least. Then from the left:
+    // the first matters most.
     let site = n.buttons.iter().position(|b| website(&b.label)).filter(|_| count > 1);
     let order = site.into_iter().chain((0..count).filter(|i| Some(*i) != site));
     for (done, i) in order.enumerate() {
         let after = (count - done - 1) as f32;
         let fair = left / (after + 1.0);
         let most = match site {
-            Some(s) if s == i => left / 2.0,
+            Some(s) if s == i => {
+                let b = &n.buttons[i];
+                let least = shorter(&b.label).last().map_or(all[i], |l| need(b, l));
+                (left / 2.0).max(least).min(left - after * 58.0)
+            }
             // The others need room for at least their icon and a letter.
             Some(_) => (left - after * 58.0).max(fair),
             // Without one all have the same right to it.
             None => (most - (count as f32 - 1.0) * 6.0) / count as f32,
         };
-        all[i] = all[i].min(most);
+        if all[i] > most {
+            let b = &n.buttons[i];
+            all[i] = match whose(sh, &b.label, most - around(b)) {
+                l if l.is_empty() => BARE.min(most),
+                l if website(&b.label) => need(b, &l),
+                _ => most,
+            };
+        }
         left -= all[i];
     }
     let mut x = r.x;
@@ -893,13 +927,32 @@ mod tests {
         let gfx = Gfx::new().unwrap();
         let sh = &gfx.shared;
         assert_eq!(whose(sh, "harbour.example", 500.0), "harbour.example");
-        for name in ["bank.example.com.harbour.example", "\u{2026}k.example.com.harbour.example"] {
-            let s = whose(sh, name, 80.0);
-            assert!(s.starts_with('\u{2026}') && s.ends_with("r.example") && s.chars().count() < 16, "{s}");
+        assert_eq!(whose(sh, "bank.example.com.harbour.example", 130.0), "\u{2026}.harbour.example");
+        // At no width does one name look like another, and it is never cut within a part.
+        for (real, other) in
+            [("tidebank.example", "mytidebank.example"), ("tidebank.example", "secure-tidebank.example"), ("tide.co.uk", "sea.co.uk"), ("tidebank.example", "tidebank.example.harbour.example")]
+        {
+            for w in 0..260 {
+                let (a, b) = (whose(sh, real, w as f32), whose(sh, other, w as f32));
+                assert!(a != b || a.is_empty(), "{w}: {a}");
+                let whole = |s: &str, of: &str| s.is_empty() || s == of || s.strip_prefix('\u{2026}').is_some_and(|s| of.ends_with(s) && s.starts_with('.') && s.matches('.').count() > 1);
+                assert!(whole(&a, real) && whole(&b, other), "{w}: {a} {b}");
+            }
         }
+        assert_eq!(shorter("www.tide.co.uk"), ["\u{2026}.tide.co.uk"]);
         assert_eq!(whose(sh, "Mark as read, all of them", 40.0), "Mark as read, all of them", "the drawing cuts words at the end");
         // It is read first, and all of them stay within their room, however many websites a module names.
         let long = "bank.example.com.harbour.example";
+        // On a card with two others, one that is long in itself takes more than half, or there is only the sign.
+        for (label, bare) in [("tidebank.example", false), ("an-even-longer-name-of-a-harbour-bank.example", true)] {
+            let button = |l: &str| json!({ "label": l, "icon": { "glyph": "link" }, "action": { "command": "x" } });
+            let n: Notice =
+                serde_json::from_value(json!({ "source": "Chat", "title": "Ola", "time": 1, "buttons": [button("Reply"), button("Mark as read"), button(label)], "dismiss": { "command": "x" } }))
+                    .unwrap();
+            let p = button_places(sh, &n, rect(0.0, 0.0, 296.0, 26.0), 296.0);
+            assert_eq!((p[2].w == BARE, whose(sh, label, p[2].w - 44.0).is_empty()), (bare, bare), "{label} {p:?}");
+            assert!(p[2].right() <= 296.5);
+        }
         for labels in [vec!["Reply", "Mark as read", "harbour.example"], vec!["Reply to them all", "Mark as read", long], vec![long, long, "Reply"], vec![long, long, long], vec![long]] {
             let all: Vec<_> = labels.iter().map(|l| json!({ "label": l, "action": { "command": "x" } })).collect();
             let n: Notice = serde_json::from_value(json!({ "source": "Chat", "title": "Ola", "time": 1, "buttons": all, "dismiss": { "command": "x" } })).unwrap();
@@ -907,7 +960,7 @@ mod tests {
             assert!(p.iter().all(|r| r.w >= 0.0) && p.last().unwrap().right() <= 296.5, "{labels:?} {p:?}");
             if labels[2 % labels.len()] == "harbour.example" {
                 assert_eq!(whose(sh, "harbour.example", p[2].w - 24.0), "harbour.example");
-                assert!(p[0].w >= sh.measure("Reply", 12.5, 600, None).0 + 24.0, "the reply is whole, too");
+                assert!(p[0].w + 0.5 >= sh.measure("Reply", 12.5, 600, None).0 + 24.0, "the reply is whole, too");
             }
         }
     }

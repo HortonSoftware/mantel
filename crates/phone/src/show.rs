@@ -45,7 +45,8 @@ fn buttons(h: &Held) -> Vec<NoticeButton> {
         let action = Action::with("answer", json!({ "id": h.notice.id, "act": a.id }));
         NoticeButton { icon: field.as_ref().and_then(|_| glyph("reply")), label, role: ButtonRole::Normal, action, field }
     };
-    // An address in the text has a button of its own that says whose it is.
+    // An address in the text has a button of its own that says whose it is. It never takes the place of one of the app: whoever wrote the
+    // text would decide that.
     let link = link_in(&h.notice.text).and_then(|l| Some((l, whose(l)?))).map(|(l, label)| NoticeButton {
         icon: glyph("link"),
         label,
@@ -53,8 +54,7 @@ fn buttons(h: &Held) -> Vec<NoticeButton> {
         action: Action::with("follow", json!({ "link": l })),
         field: None,
     });
-    let most = MAX_NOTICE_BUTTONS - link.iter().count();
-    h.notice.acts.iter().filter(|a| !a.label.trim().is_empty()).take(most).map(one).chain(link).collect()
+    h.notice.acts.iter().filter(|a| !a.label.trim().is_empty()).map(one).chain(link).take(MAX_NOTICE_BUTTONS).collect()
 }
 /// Where a click leads. What we say ourselves is not on the phone, and an answer that was not sent would be lost with it.
 fn leads(h: &Held) -> Option<Leads> {

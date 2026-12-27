@@ -54,7 +54,7 @@ Other modules and scripts cannot answer, open a link, ring, or fetch what was co
 
 Where the little arrow stands, a click opens something. The first of these that is there:
 
-1. The website it came from, if a browser of the phone says which that is.
+1. The website it came from, if one of the known browsers of the phone says which that is.
 2. The program of the same service, if it is installed here. One that is open comes forward.
 3. The website of the service.
 
@@ -63,7 +63,9 @@ Where the little arrow stands, a click opens something. The first of these that 
   and not while a reply is begun.
 - Without an arrow nothing opens and nothing is dismissed. The history shows all of its text.
 - A link in the text has a button of its own with the name of the website. The text comes from strangers, so a click beside it never goes
-  there. No button: links that are cut off, are not `http` or `https`, lead into a home network or to a bare number, or hide where they lead.
+  there. No button: links that are cut off, are not `http` or `https`, lead into a home network or to a bare number, or hide where they lead,
+  and links of a notification that has three buttons of its own already. A name that is too long for its button is cut only between its
+  parts, and never within the last two, or there is only a sign; pointing at it shows all of it.
 - Which app belongs to what is in `crates/phone/src/places.rs`. Services that are not there open nothing.
 - An app before 0.3.0 does not say which website it was, nor what a tap would leave. Everything else works with it.
 

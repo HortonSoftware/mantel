@@ -67,11 +67,12 @@ fn a_click_leads_to_the_same_service_and_a_link_has_its_own_button() {
         // As an app of version 0.2.0 says it: without `site` and `stays`.
         s.desk.hear(serde_json::from_value(json!({ "kind": "hello", "version": 1, "name": "Phone", "can": ["answer", "ring", "clip"] })).unwrap(), at);
         let all = [
-            one("old", "com.discord", json!({ "acts": [{ "id": "r", "label": "Reply", "text": true }, act("a"), act("b")] })),
+            one("old", "com.discord", json!({ "acts": [{ "id": "r", "label": "Reply", "text": true }, act("a")] })),
+            one("full", "com.discord", json!({ "acts": [act("a"), act("b"), { "id": "r", "label": "Reply", "text": true }] })),
             one("stays", "com.discord", json!({ "stays": true })),
             one("fixed", "com.discord", json!({ "dismissable": false })),
-            one("site", "example.browser", json!({ "site": "https://tide.example/" })),
-            one("bad", "example.browser", json!({ "site": "https://a@tide.example/" })),
+            one("site", "com.android.chrome", json!({ "site": "https://tide.example/" })),
+            one("bad", "com.android.chrome", json!({ "site": "https://a@tide.example/" })),
             one("nowhere", "example.app", json!({ "text": "word ".repeat(180) })),
         ];
         s.desk.hear(serde_json::from_value(json!({ "kind": "all", "notices": all })).unwrap(), at);
@@ -87,6 +88,7 @@ fn a_click_leads_to_the_same_service_and_a_link_has_its_own_button() {
     // The address in the text is never where the click leads.
     assert!(["bad", "nowhere", "own-copied"].iter().all(|id| of(id).leads.is_none() && of(id).action.is_none()));
     let labels = |id: &str| of(id).buttons.iter().map(|b| b.label.clone()).collect::<Vec<_>>();
+    assert_eq!(labels("full"), ["a", "b", "Reply"], "a link takes no place away");
     assert_eq!(labels("old"), ["Reply", "a", "harbour.example"]);
     let link = &of("old").buttons[2];
     assert_eq!((link.action.command.as_str(), &link.action.input), ("follow", &json!({ "link": "https://harbour.example/plan" })));

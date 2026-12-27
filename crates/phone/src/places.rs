@@ -4,6 +4,9 @@
 //! To add one: the names of its packages on Android, what the program is called in the Start menu of Windows, and its website. A program
 //! may also be named by the package or the id that Windows knows it by, which is surer than its name. Only what was looked up belongs
 //! here; without a program and a website a line is of no use.
+//!
+//! `Chrome._crx_…` is a website that was installed as an app from the main profile of Chrome. From another profile it has another id, and
+//! then the website opens in the browser.
 
 use mantel_protocol::item::{host, Place};
 
@@ -25,7 +28,7 @@ const SERVICES: &[Service] = &[
     of(&["com.yahoo.mobile.client.android.mail"], &[], "https://mail.yahoo.com/"),
     of(&["net.thunderbird.android", "com.fsck.k9"], &["Thunderbird", "Mozilla Thunderbird"], ""),
     // Messages and chats.
-    of(&["com.google.android.apps.messaging"], &[], "https://messages.google.com/web/"),
+    of(&["com.google.android.apps.messaging"], &["Chrome._crx_hpfldicfbfkngkocigghgafkph"], "https://messages.google.com/web/"),
     of(&["com.whatsapp", "com.whatsapp.w4b"], &["5319275A.WhatsAppDesktop_cv1g1gvanyjgm", "WhatsApp"], "https://web.whatsapp.com/"),
     of(&["org.telegram.messenger"], &["Telegram.TelegramDesktop", "TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm", "Telegram", "Telegram Desktop"], "https://web.telegram.org/"),
     of(&["org.thoughtcrime.securesms"], &["org.whispersystems.signal-desktop", "Signal"], ""),
@@ -52,13 +55,13 @@ const SERVICES: &[Service] = &[
     of(&["com.snapchat.android"], &[], "https://www.snapchat.com/web"),
     of(&["com.pinterest"], &[], "https://www.pinterest.com/"),
     // Video and music.
-    of(&["com.google.android.youtube"], &[], "https://www.youtube.com/"),
+    of(&["com.google.android.youtube"], &["Chrome._crx_agimnkijcamfeangaknmldooml"], "https://www.youtube.com/"),
     of(&["tv.twitch.android.app"], &[], "https://www.twitch.tv/"),
     of(&["com.netflix.mediaclient"], &["4DF9E0F8.Netflix_mcm4njqhnhss8", "Netflix"], "https://www.netflix.com/"),
     of(&["com.amazon.avod.thirdpartyclient"], &[], "https://www.primevideo.com/"),
     of(&["com.disney.disneyplus"], &[], "https://www.disneyplus.com/"),
     of(&["com.spotify.music"], &["SpotifyAB.SpotifyMusic_zpdnekdrzrea0", "Spotify"], "https://open.spotify.com/"),
-    of(&["com.google.android.apps.youtube.music"], &[], "https://music.youtube.com/"),
+    of(&["com.google.android.apps.youtube.music"], &["Chrome._crx_cinhimbnkkghhklpknlkffjgod"], "https://music.youtube.com/"),
     of(&["com.soundcloud.android"], &[], "https://soundcloud.com/"),
     // The day, notes and files.
     of(&["com.google.android.calendar"], &[], "https://calendar.google.com/"),
@@ -71,7 +74,7 @@ const SERVICES: &[Service] = &[
     of(&["notion.id"], &["com.notion.app.desktop.notion_87smfmv0eebam", "Notion"], "https://app.notion.com/"),
     of(&["com.github.android"], &[], "https://github.com/notifications"),
     of(&["com.anthropic.claude"], &["Claude_pzs8sxrjxfjjc", "Claude"], "https://claude.ai/"),
-    of(&["com.openai.chatgpt"], &[], "https://chatgpt.com/"),
+    of(&["com.openai.chatgpt"], &["OpenAI.Codex_2p2nqsd0c76g0"], "https://chatgpt.com/"),
     // Maps.
     of(&["com.google.android.apps.maps"], &[], "https://www.google.com/maps"),
     of(&["com.waze"], &[], "https://www.waze.com/live-map/"),
@@ -83,11 +86,25 @@ const SERVICES: &[Service] = &[
     of(&["com.valvesoftware.android.steam.community"], &["Steam"], "https://store.steampowered.com/"),
 ];
 
+/// Those whose word about a website counts. Any other app could write one there, too. The app has the same list.
+const BROWSERS: &[&str] = &[
+    "com.android.chrome",
+    "com.chrome.beta",
+    "com.chrome.dev",
+    "com.chrome.canary",
+    "org.chromium.chrome",
+    "com.microsoft.emmx",
+    "com.brave.browser",
+    "com.sec.android.app.sbrowser",
+    "com.vivaldi.browser",
+    "com.opera.browser",
+];
+
 /// Where a click may lead, the best first; the bar takes the first that is there. `site`: the page that a browser of the phone says
 /// it is from. It is the one exact place that is certain.
 pub fn of_app(package: &str, site: Option<&str>) -> Vec<Place> {
     let link = |l: &str| Place { link: Some(l.into()), app: None };
-    let mut all: Vec<Place> = site.filter(|s| s.starts_with("https://") && host(s).is_some()).map(link).into_iter().collect();
+    let mut all: Vec<Place> = site.filter(|s| BROWSERS.contains(&package) && s.starts_with("https://") && host(s).is_some()).map(link).into_iter().collect();
     if let Some(s) = SERVICES.iter().find(|s| s.packages.contains(&package)) {
         all.extend(s.apps.iter().map(|a| Place { app: Some((*a).into()), link: None }));
         all.extend(Some(s.site).filter(|s| !s.is_empty()).map(link));
@@ -95,7 +112,7 @@ pub fn of_app(package: &str, site: Option<&str>) -> Vec<Place> {
     all
 }
 
-/// Longer texts may have been cut by the phone, in the middle of an address.
+/// Longer texts may have been cut by the phone, in the middle of an address. It counts as Java does, where an emoji is two.
 const WHOLE: usize = 990;
 
 /// The first address in a text, if it is one that can be shown for what it is. The text comes from strangers, so it is never where a
@@ -110,7 +127,7 @@ pub fn link_in(text: &str) -> Option<&str> {
     let end = rest.find(|c: char| c.is_whitespace() || !c.is_ascii() || matches!(c, '<' | '>' | '"' | '|' | '\\' | '^' | '`' | '{' | '}')).unwrap_or(rest.len());
     let next = rest[end..].chars().next();
     // It goes on in letters that cannot be told from others or that browsers read in ways of their own, or was shortened by the app.
-    if next.is_some_and(|c| c.is_alphanumeric() || matches!(c, '\u{2026}' | '\\' | '^' | '`' | '{' | '}' | '|')) || next.is_none() && text.chars().count() >= WHOLE {
+    if next.is_some_and(|c| c.is_alphanumeric() || matches!(c, '\u{2026}' | '\\' | '^' | '`' | '{' | '}' | '|')) || next.is_none() && text.encode_utf16().count() >= WHOLE {
         return None;
     }
     let mut link = &rest[..end];
@@ -128,11 +145,10 @@ pub fn link_in(text: &str) -> Option<&str> {
     host(link).map(|_| link)
 }
 
-/// Whose address it is, short enough for a button. The end of it says who that is, so the start is what goes.
+/// Whose address it is, all of it. How much of that fits on a button only the bar knows.
 pub fn whose(link: &str) -> Option<String> {
     let name = host(link)?.to_ascii_lowercase();
-    let name = name.strip_prefix("www.").unwrap_or(&name);
-    Some(if name.len() <= 24 { name.into() } else { format!("\u{2026}{}", &name[name.len() - 23..]) })
+    Some(name.strip_prefix("www.").unwrap_or(&name).into())
 }
 
 #[cfg(test)]
@@ -160,7 +176,8 @@ mod tests {
         assert_eq!(says("com.twitter.android", None), "https://x.com/notifications");
         assert_eq!(says("org.thoughtcrime.securesms", None), "org.whispersystems.signal-desktop Signal");
         assert_eq!(says("com.android.chrome", Some("https://harbour.example/")), "https://harbour.example/");
-        assert_eq!(says("com.discord", Some("https://harbour.example/")).split(' ').next(), Some("https://harbour.example/"));
+        assert_eq!(says("com.discord", Some("https://harbour.example/")), says("com.discord", None), "only a browser knows where it is from");
+        assert_eq!(says("com.google.android.apps.messaging", None), "Chrome._crx_hpfldicfbfkngkocigghgafkph https://messages.google.com/web/");
         for site in ["http://harbour.example/", "file:///C:/a", "https://192.0.2.7/", "https://a@b.example/", ""] {
             assert_eq!(says("com.android.chrome", Some(site)), "", "{site}");
         }
@@ -197,12 +214,13 @@ mod tests {
         let long = format!("{}https://harbour.example/cut", "x ".repeat(490));
         assert_eq!(link_in(&long), None, "the phone may have cut it");
         assert!(link_in(&format!("{long} off")).is_some());
+        let sea = format!("{}https://harbour.example/invite/abcdefghi", "\u{1f6a2}".repeat(480));
+        assert_eq!((link_in(&sea), sea.chars().count() < WHOLE), (None, true), "signs that count twice on the phone");
     }
 
     #[test]
-    fn the_button_shows_the_end_of_a_long_name() {
+    fn the_button_gets_the_whole_name() {
         assert_eq!(whose("https://www.harbour.example/x").as_deref(), Some("harbour.example"));
-        let long = whose("https://www.bank.example.com.sign-in.and-more.harbour.example/").unwrap();
-        assert!(long.ends_with(".harbour.example") && long.starts_with('\u{2026}') && long.chars().count() == 24, "{long}");
+        assert_eq!(whose("https://www.bank.example.com.sign-in.and-more.harbour.example/").as_deref(), Some("bank.example.com.sign-in.and-more.harbour.example"));
     }
 }

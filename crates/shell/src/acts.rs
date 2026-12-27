@@ -618,10 +618,10 @@ impl App {
         self.dirty |= topic::VIEW | topic::NOTES;
     }
     /// Where a notice leads was opened, or was not. Only then it is dealt with, as after a tap on the phone.
-    pub fn led(&mut self, at: &ItemRef, settles: Option<u64>, done: bool) {
+    pub fn led(&mut self, at: &ItemRef, settles: Option<Version>, done: bool) {
         if !done {
             self.say(tr("That did not work"), "");
-        } else if settles.is_some_and(|t| self.st.settles(at, t)) {
+        } else if settles.is_some_and(|v| self.st.settles(at, &v)) {
             self.dismiss_notice(at);
         }
     }

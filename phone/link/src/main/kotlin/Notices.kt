@@ -78,12 +78,18 @@ fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 fun String.unhex(): ByteArray? =
     if (length % 2 != 0 || !all { it in '0'..'9' || it in 'a'..'f' }) null else ByteArray(length / 2) { substring(2 * it, 2 * it + 2).toInt(16).toByte() }
 
+/** Whose word about a website counts. Any other app could write one into its tag, too. The PC has the same list (`places.rs`). */
+private val BROWSERS = setOf(
+    "com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary", "org.chromium.chrome", "com.microsoft.emmx",
+    "com.brave.browser", "com.sec.android.app.sbrowser", "com.vivaldi.browser", "com.opera.browser",
+)
+
 /**
  * The website in the tag of a notification. Chrome and the browsers made from it write `p#https://harbour.example/#…` there
  * (`notification_id_generator.cc`). The rest of a tag is of the site and never leaves the phone.
  */
-fun site(tag: String?): String? =
-    tag?.let { Regex("^(?:pb?|n)#(https://[A-Za-z0-9.-]+)/?#").find(it) }?.groupValues?.get(1)?.takeIf { it.length <= 261 }?.plus("/")
+fun site(pkg: String, tag: String?): String? =
+    tag?.takeIf { pkg in BROWSERS }?.let { Regex("^(?:pb?|n)#(https://[A-Za-z0-9.-]+)/?#").find(it) }?.groupValues?.get(1)?.takeIf { it.length <= 261 }?.plus("/")
 
 /** Stays the same for the same thing and says nothing about it. */
 fun short(text: String) = sha256(text.toByteArray()).hex().take(24)
