@@ -99,6 +99,8 @@ struct Shown {
     cells: Option<(CellsFor, Rc<Cells>)>,
 }
 type CellsFor = (u32, u32);
+/// What can be done, and what it is called.
+type Verbs = Vec<(Verb, &'static str)>;
 
 pub struct Page {
     shared: Arc<Shared>,
@@ -112,7 +114,7 @@ pub struct Page {
     anchor: Option<u64>,
     /// The file that is large, and its place, in case it goes.
     large: Option<(u64, usize)>,
-    menu: Option<(f32, f32, Vec<(Verb, &'static str)>)>,
+    menu: Option<(f32, f32, Verbs)>,
     asked: Option<Vec<Arc<Entry>>>,
     /// For a second click on the same file.
     click: Option<(u64, Instant)>,
@@ -197,7 +199,7 @@ impl Page {
         st.focus().and_then(|f| rows.iter().find(|e| grid.with(e.key) == f)).cloned().into_iter().collect()
     }
     /// What can be done with these, as a menu would say it.
-    fn verbs(&self, of: &[Arc<Entry>]) -> Vec<(Verb, &'static str)> {
+    fn verbs(&self, of: &[Arc<Entry>]) -> Verbs {
         let one = if let [e] = of { Some(e) } else { None };
         let mut out = vec![];
         if one.is_some() && self.large.is_none() {
@@ -347,7 +349,7 @@ impl Page {
             tile(ui, loader, e, face, radius, on);
             let time = clock(e.minute);
             let style = t.style(Type::Caption, if on { Ink::Text } else { Ink::Dim });
-            ui.paint(|p| p.text(&time, rect(face.x + 2.0, face.bottom() + 3.0, face.w - 4.0, below - 3.0), style));
+            ui.paint(|p| p.text(&time, rect(face.x + 6.0, face.bottom() + 2.0, face.w - 12.0, below - 4.0), style));
             ui.cell(id, r, radius, &said(e), &more(e), on, Do::File(e.key));
         });
         // The nearest to the middle first.
@@ -370,7 +372,7 @@ impl Page {
         let back = bar.cut_left(size);
         ui.icon_button("back", back.center(size, size), "back", "Back", false, Do::Back);
         bar.cut_left(tight);
-        for (v, name) in self.verbs(&[e.clone()]).into_iter().rev() {
+        for (v, name) in self.verbs(std::slice::from_ref(&e)).into_iter().rev() {
             if v == Verb::Draw {
                 bar.cut_right(tight);
                 let b = Button::new(name).glyph(glyph(v));
@@ -408,7 +410,10 @@ impl Page {
         let bad = self.loader.unreadable(e.key, true);
         // Until it is there, the small one.
         match sharp.or_else(|| self.loader.picture(e.key, false)) {
-            Some(b) => ui.paint(|p| p.image(&b, r, radius, 1.0)),
+            Some(b) => ui.paint(|p| {
+                p.image(&b, r, radius, 1.0);
+                p.stroke(r, radius, 1.0, t.palette.line);
+            }),
             None => {
                 ui.surface(r, Corner::Inner, Fill::Well);
                 if bad && !video {
@@ -543,6 +548,8 @@ fn tile(ui: &mut Ui<Do>, loader: &Loader, e: &Entry, r: Rect, radius: f32, chose
             None if video || loader.unreadable(e.key, false) => icon(p, if video { "video" } else { "picture" }, r, 26.0, t.ink(Ink::Faint)),
             None => {}
         }
+        // Or a white page would have no end on a white window.
+        p.stroke(r, radius, 1.0, t.palette.line);
         if let Some(s) = e.file.seconds.filter(|_| video) {
             let words = length(s);
             let (size, weight) = t.font(Type::Caption);
@@ -583,6 +590,8 @@ impl App for Page {
         }
     }
     fn act(&mut self, act: Act<Do>, st: &mut State, window: Handle) {
+        // Whoever is busy here no longer waits for the one that was asked for elsewhere.
+        *lock(&self.shared.want) = None;
         let keys = matches!(st.way(), Way::Key(..));
         match (act.action, act.value) {
             (Do::Search, Some(Value::Letter(at, mark))) => self.line.go(at, mark),

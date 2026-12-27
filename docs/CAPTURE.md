@@ -19,9 +19,10 @@ This takes one picture without Core and changes no settings. Saved pictures go t
 - `session.rs` decides everything and knows no window. All places are pixels of the whole desktop, so an area can lie on two screens with different scales.
 - `scene.rs` is a screen on the compositor. The dark, the outline and the handles hang on four numbers, so nothing is painted while an area is pulled.
 - `front.rs` adds the bars, which are views of the kit on its glass. Everything up to here works without a window, and `examples/pics.rs` makes pictures of it with the real compositor: `cargo run -p mantel-capture --example pics -- <folder>`, or `-- --measure`.
+- `easel.rs` lays a saved picture on an empty screen, as if that had been frozen with it. That is the command `draw`. All places count pixels of the picture, also when it is shown smaller, and what is saved is a new picture.
 - `overlay.rs` has the windows, `freeze.rs` the pictures of the screens. On HDR screens ordinary colours stay as they are, and what is brighter becomes white.
 - All that was drawn is kept until the picture is copied, saved or pinned. If that fails, the capture is there again with the reason. Asked to end, the module writes first what it has begun, for as long as Core allows.
 - What is hidden is drawn from a coarse grid of averages, in both styles, and only that reaches the file. The cells grow with the area, so that one letter as high as the area leaves no shape. An area far larger than its letters, or one pulled over only a part of them, says nothing about their size. For something short, such as a code of a few digits, a filled part or a crop is safer: someone who knows the letters could try out what gives the same averages.
-- Pictures are PNG files in the data folder of the module. `index.json` beside them is made again from the files if it is lost.
+- Pictures are PNG files in the data folder of the module. `index.json` beside them is made again from the files if it is lost. `thumbs` has a small JPEG file of each. Others, such as the [library](LIBRARY.md), read them as [the protocol](PROTOCOL.md#files) says.
 
 The shortcut is only declared in the manifest. Nothing registers it yet.

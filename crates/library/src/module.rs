@@ -152,7 +152,8 @@ impl Side {
             }
             lock(&self.shared.model).without(m);
         }
-        for m in now.difference(&was).cloned() {
+        for m in now.difference(&was) {
+            let m = m.clone();
             let call = Call::new(names::CORE, names::MODULE_MANIFEST, serde_json::to_value(ModuleInput { module: m.clone() }).unwrap_or_default());
             self.ask(call, move |side, o| {
                 let Outcome::Ok { value } = o else { return };

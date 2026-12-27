@@ -458,6 +458,7 @@ impl<A: Clone> Ui<'_, '_, A> {
         });
     }
     /// One of the cells of a grid. What is drawn there is up to the program.
+    #[allow(clippy::too_many_arguments)]
     pub fn cell(&mut self, id: Id, r: Rect, radius: f32, name: &str, more: &str, chosen: bool, action: A) {
         let s = self.spot(id, r, Role::Row, name);
         (s.action, s.radius, s.on, s.drags) = (Some(action), radius, Some(chosen), true);
