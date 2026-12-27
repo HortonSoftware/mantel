@@ -141,7 +141,7 @@ mod tests {
         for style in [Style::Blur, Style::Squares] {
             let done = |s: &Shots| {
                 let m = |kind| Rc::new(Mark { kind, color: COLORS[3], level: 0, scale: 1.0 });
-                let marks = [m(Kind::Line((0.0, 20.0), (159.0, 20.0))), m(hide::kind(s, secret, style, 1.0))];
+                let marks = [m(Kind::Line((0.0, 20.0), (159.0, 20.0))), m(hide::kind(s, secret, style))];
                 let p = s.finish(&gfx, all, &marks).unwrap();
                 // What counts is the file, so it is written and read again.
                 let file = crate::png::encode(&p).unwrap();

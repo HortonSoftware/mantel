@@ -151,7 +151,7 @@ impl Mark {
             Kind::Ellipse(a, b) => Kind::Ellipse(go(a), go(b)),
             Kind::Text { at, text, size } => Kind::Text { at: go(at), text: text.clone(), size: *size },
             Kind::Step(c) => Kind::Step(go(c)),
-            Kind::Hide { area, style, .. } => hide::kind(shots, area.offset(dx, dy), *style, self.scale),
+            Kind::Hide { area, style, .. } => hide::kind(shots, area.offset(dx, dy), *style),
         };
         Mark { kind, ..*self }
     }

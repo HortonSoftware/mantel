@@ -409,7 +409,7 @@ impl Session {
                     Tool::Box => Kind::Box(p, p),
                     Tool::Ellipse => Kind::Ellipse(p, p),
                     Tool::Step => Kind::Step(p),
-                    _ => hide::kind(&self.shots, area(x, y, 1, 1), self.style, self.scale_at(x, y)),
+                    _ => hide::kind(&self.shots, area(x, y, 1, 1), self.style),
                 };
                 self.live = Some(Live { mark: self.new_mark(kind, x, y), of: None });
                 self.drag = Some(Drag::Draw { from: p });
@@ -459,7 +459,7 @@ impl Session {
                     Kind::Step(c) => *c = p,
                     Kind::Hide { .. } => {
                         if let Some(a) = pixels_between(from, p).common(clip) {
-                            l.mark.kind = hide::kind(&self.shots, a, self.style, l.mark.scale);
+                            l.mark.kind = hide::kind(&self.shots, a, self.style);
                         }
                     }
                     _ => {}
@@ -745,7 +745,7 @@ impl Session {
                 let s = self.style;
                 self.restyle("style", |m, shots| {
                     if let Kind::Hide { area, .. } = m.kind {
-                        m.kind = hide::kind(shots, area, s, m.scale);
+                        m.kind = hide::kind(shots, area, s);
                     }
                 });
             }
