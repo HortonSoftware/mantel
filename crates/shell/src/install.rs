@@ -34,7 +34,11 @@ fn wrong(m: impl std::fmt::Display) -> Error {
 
 /// The views do not offer any of it during a trial. This is for the way that somebody forgets.
 fn lasting() -> Result<(), String> {
-    if guard::tried() { Err("Not while Mantel is only being tried".into()) } else { Ok(()) }
+    if guard::tried() {
+        Err("Not while Mantel is only being tried".into())
+    } else {
+        Ok(())
+    }
 }
 
 pub fn autostart() -> bool {

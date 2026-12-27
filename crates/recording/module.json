@@ -1,0 +1,52 @@
+{
+  "id": "recording",
+  "name": "Recording",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-recording.exe",
+  "data_version": 1,
+  "commands": [
+    {
+      "name": "start",
+      "about": "Starts a recording. The screen of the pointer is recorded at once; an area or a window is chosen by the person first. Without a source it is the one from the settings.",
+      "input": { "type": "object", "additionalProperties": false, "properties": { "source": { "enum": ["area", "window", "screen"] } } }
+    },
+    { "name": "stop", "about": "Ends the recording and saves it.", "input": { "type": "object" } },
+    { "name": "pause", "about": "Pauses the recording.", "input": { "type": "object" } },
+    { "name": "resume", "about": "Goes on with a paused recording.", "input": { "type": "object" } },
+    { "name": "toggle", "about": "Starts a recording, or ends the one that is running.", "input": { "type": "object" } },
+    { "name": "source", "about": "What is recorded.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "enum": ["area", "window", "screen"] } } } },
+    { "name": "sound", "about": "Whether the sound of the computer is recorded.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "boolean" } } } },
+    { "name": "microphone", "about": "Whether the microphone is recorded.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "boolean" } } } },
+    { "name": "replay", "about": "Turns instant replay on or off: the last seconds of the main screen are kept in memory.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "boolean" } } } },
+    { "name": "replay.save", "about": "Saves what instant replay has, and goes on with it.", "input": { "type": "object" } },
+    { "name": "trim", "about": "Opens the window for trimming a recording.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    {
+      "name": "files.list",
+      "about": "Recordings, newest first. With before only those older than that one.",
+      "input": { "type": "object", "required": ["limit"], "properties": { "before": { "type": "integer" }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } } }
+    },
+    { "name": "copy", "about": "Copies a recording as a file.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "show", "about": "Shows a recording in its folder.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "delete", "about": "Deletes a recording.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } }, "destructive": true }
+  ],
+  "events": [{ "name": "items", "about": "The record button, what is being recorded, and the last recordings." }, { "name": "files", "about": "The newest recordings." }],
+  "settings": [
+    { "key": "source", "title": "What to record", "value": { "enum": ["area", "window", "screen"] }, "default": "screen" },
+    { "key": "sound", "title": "Sound of the computer", "value": { "type": "boolean" }, "default": true },
+    { "key": "microphone", "title": "Microphone", "value": { "type": "boolean" }, "default": false },
+    { "key": "replay", "title": "Instant replay", "about": "Keeps the last seconds of the main screen in memory.", "value": { "type": "boolean" }, "default": false },
+    { "key": "replay_seconds", "title": "Seconds to keep", "value": { "enum": ["30", "60", "120", "300"] }, "default": "60" },
+    { "key": "replay_memory", "title": "Memory for it, in MB", "value": { "enum": ["128", "256", "512", "1024"] }, "default": "256" }
+  ],
+  "shortcuts": [
+    { "id": "record", "title": "Start or stop recording", "command": "toggle" },
+    { "id": "replay", "title": "Save replay", "command": "replay.save" }
+  ],
+  "needs": [
+    { "what": "screen", "why": "To record it." },
+    { "what": "sound", "why": "To record what the computer plays." },
+    { "what": "microphone", "why": "To record it, if it is switched on." },
+    { "what": "clipboard", "why": "To copy recordings." }
+  ]
+}

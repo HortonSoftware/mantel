@@ -1,4 +1,4 @@
-//! Paints the library into PNG files, without a window and with made-up pictures: `cargo run -p mantel-library --example pics -- <folder>`.
+//! Paints the library into PNG files, without a window and with made-up pictures: `cargo run -p mantel-library --example library-pics -- <folder>`.
 //! With `--measure` it scrolls through ten thousand of them and says what that takes.
 use mantel_kit::compose::{Gfx, Painter};
 use mantel_kit::shapes::color::{rgb, Color};

@@ -3,7 +3,7 @@
 use crate::easel::{self, View};
 use crate::front::Front;
 use crate::geom::*;
-use crate::session::{Measure, Out, Pointer, Session, TOOLS};
+use crate::session::{Hear, Measure, Mode, Out, Pointer, Session, TOOLS};
 use crate::shots::{Picture, Shots};
 use crate::{clip, store};
 use mantel_kit::compose::Gfx;
@@ -34,6 +34,12 @@ pub enum End {
     Save(Picture),
     SaveAs(Picture, PathBuf),
     Pin(Picture, Area, f32),
+    /// This is to be recorded, once the overlay is gone. It ends like a discarded one, and nobody has to call [`settled`].
+    Record {
+        area: Area,
+        mode: Mode,
+        hear: Hear,
+    },
 }
 type Tell = Rc<dyn Fn(End)>;
 
@@ -124,6 +130,12 @@ fn pointer() -> (i32, i32) {
 /// [`settled`] has to be called, and if that says that it failed, `tell` can hear of another end.
 pub fn show(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell: Tell) -> Result<()> {
     open_with(gfx, Front::new(gfx, session(gfx, shots, windows, pointer()), looks.tokens(), looks.glass)?, None, tell)
+}
+/// The same to choose what is recorded, beginning with `mode`.
+pub fn choose(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, (mode, hear): (Mode, Hear), tell: Tell) -> Result<()> {
+    let mut s = session(gfx, shots, windows, pointer());
+    (s.mode, s.record) = (mode, Some(hear));
+    open_with(gfx, Front::new(gfx, s, looks.tokens(), looks.glass)?, None, tell)
 }
 /// Put a picture to draw on in front of everything on the screen of the pointer. The rest is as with [`show`].
 pub fn draw_on(gfx: &Rc<Gfx>, p: Picture, screens: &[Screen], looks: &Looks, tell: Tell) -> Result<()> {
@@ -385,10 +397,11 @@ fn end(w: HWND, out: Out) {
                 Some(v) => End::Pin(p, area(v.outside(a.x, a.y).0, v.outside(a.x, a.y).1, a.w, a.h).within(v.screen.area), v.screen.scale),
                 None => End::Pin(p, a, scale),
             }),
+            Out::Record => Ok(End::Record { area: a, mode: s.mode, hear: s.record.unwrap_or_default() }),
             _ => Ok(End::Discarded),
         };
         if let Ok(end) = &end {
-            o.now = if matches!(end, End::Discarded) { Now::Over } else { Now::Waiting { hidden: false } };
+            o.now = if matches!(end, End::Discarded | End::Record { .. }) { Now::Over } else { Now::Waiting { hidden: false } };
         }
         Some((o.tell.clone(), end))
     });

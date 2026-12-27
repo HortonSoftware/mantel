@@ -258,7 +258,8 @@ impl App {
     }
     fn end(&mut self, end: End) {
         match end {
-            End::Discarded => self.capturing = false,
+            // Only a chooser for recordings ends like that.
+            End::Discarded | End::Record { .. } => self.capturing = false,
             End::Copy(p) => {
                 // Not here, or the screens would stay in the way for as long as it takes.
                 self.writing += 1;

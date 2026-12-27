@@ -279,7 +279,9 @@ impl State {
         // A field says that it takes the keyboard no matter how it got it.
         if let Some(s) = spot(self.focus).filter(|s| !self.away && (self.keyboard || s.role == Role::Field)) {
             let out_by = if matches!(s.role, Role::Row | Role::MenuLine | Role::Option | Role::Field) { 0.0 } else { 4.0 };
-            out.ring = rec.seen(s, self).map(|r| (r.inset(-out_by, -out_by), s.radius.min(r.h / 2.0).min(t.corner(Corner::Full)) + out_by));
+            // Of a grip the way is not what has the focus.
+            let on = if s.role == Role::Slider && s.reach.w < s.area.w { Some(s.reach) } else { rec.seen(s, self) };
+            out.ring = on.map(|r| (r.inset(-out_by, -out_by), s.radius.min(r.h / 2.0).min(t.corner(Corner::Full)) + out_by));
         }
         out
     }

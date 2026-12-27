@@ -5,7 +5,7 @@ use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows::Win32::Graphics::Gdi::{BITMAPV5HEADER, BI_BITFIELDS, LCS_GM_IMAGES};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
-use windows::Win32::System::Ole::{CF_DIBV5, CF_UNICODETEXT};
+use windows::Win32::System::Ole::{CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 
 /// "sRGB" as a colour space of Windows.
 const SRGB: u32 = u32::from_be_bytes(*b"sRGB");
@@ -46,6 +46,17 @@ pub fn text(owner: HWND, s: &str) -> Result<()> {
     let bytes: Vec<u8> = s.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
     fill(owner, &[(CF_UNICODETEXT.0 as u32, &bytes)])
 }
+/// Files, as if they had been copied in Explorer.
+pub fn files(owner: HWND, paths: &[&std::path::Path]) -> Result<()> {
+    fill(owner, &[(CF_HDROP.0 as u32, &drop_list(paths))])
+}
+fn drop_list(paths: &[&std::path::Path]) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    // The header: where the names begin, a point, whether that is outside of the window, and that the names are UTF-16.
+    let mut out: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+    paths.iter().flat_map(|p| p.as_os_str().encode_wide().chain([0])).chain([0]).for_each(|c| out.extend(c.to_le_bytes()));
+    out
+}
 fn fill(owner: HWND, all: &[(u32, &[u8])]) -> Result<()> {
     unsafe {
         // Another program may have it open for a moment.
@@ -81,6 +92,13 @@ fn fill(owner: HWND, all: &[(u32, &[u8])]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_list_of_files_ends_with_an_empty_name() {
+        let b = drop_list(&[std::path::Path::new("C:\\a"), std::path::Path::new("D:\\b")]);
+        let text: Vec<u16> = b[20..].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!((b[0], b[16]), (20, 1));
+        assert_eq!(String::from_utf16(&text).unwrap(), "C:\\a\0D:\\b\0\0");
+    }
     #[test]
     fn a_bitmap_for_the_clipboard_stands_on_its_head() {
         let b = bitmap(&Picture { w: 1, h: 2, bgra: vec![1, 2, 3, 255, 4, 5, 6, 255] });

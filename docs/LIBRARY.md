@@ -17,4 +17,4 @@ In the bar there is a panel with the latest five, and the search in Start finds 
 - `loader.rs` reads pictures on two threads of its own, only for what is painted: the view, and half as much again above and below. What has been scrolled past is not begun. All pictures together take at most 96 MB. If more than that is near the view, on a very large screen, they are read smaller.
 - `window.rs` is one page of the kit, whose grid paints only what is near. When the window closes, its thread, its pictures and the older entries go.
 - `out.rs` has the clipboard for several files, pulling out, and opening videos. Only files with the ending of a video are ever opened.
-- `cargo run -p mantel-library --example pics -- <folder>` makes pictures of the window without one, and `-- --measure` scrolls through ten thousand files and says what that takes.
+- `cargo run -p mantel-library --example library-pics -- <folder>` makes pictures of the window without one, and `-- --measure` scrolls through ten thousand files and says what that takes.
