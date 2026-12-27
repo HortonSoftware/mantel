@@ -1,0 +1,48 @@
+{
+  "id": "discord",
+  "name": "Discord",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-discord.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "set_up", "about": "Opens the window for the client ID and secret, and for signing out.", "input": { "type": "object", "additionalProperties": false } },
+    {
+      "name": "set_client",
+      "about": "Takes the client ID and secret of your Discord application.",
+      "input": { "type": "object", "required": ["id", "secret"], "additionalProperties": false, "properties": { "id": { "type": "string", "maxLength": 32 }, "secret": { "type": "string", "maxLength": 512 } } },
+      "sensitive": true
+    },
+    { "name": "sign_in", "about": "Asks for permission in Discord, and answers when that has ended.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "cancel_sign_in", "about": "Stops waiting for the permission.", "input": { "type": "object", "additionalProperties": false } },
+    {
+      "name": "sign_out",
+      "about": "Withdraws the permission and deletes what is kept. With client the client ID and secret, too.",
+      "input": { "type": "object", "additionalProperties": false, "properties": { "client": { "type": "boolean", "default": false } } },
+      "destructive": true
+    },
+    { "name": "mute", "about": "Mutes you, or takes that back. Without a value the other way round.", "input": { "type": "object", "additionalProperties": false, "properties": { "value": { "type": "boolean" } } } },
+    { "name": "deafen", "about": "Deafens you, or takes that back. Without a value the other way round.", "input": { "type": "object", "additionalProperties": false, "properties": { "value": { "type": "boolean" } } } },
+    { "name": "hang_up", "about": "Leaves the call.", "input": { "type": "object", "additionalProperties": false } },
+    {
+      "name": "volume",
+      "about": "How loud you hear somebody, in percent, or by how much that changes.",
+      "input": {
+        "type": "object",
+        "required": ["id"],
+        "additionalProperties": false,
+        "properties": { "id": { "type": "string", "maxLength": 32 }, "value": { "type": "integer", "minimum": 0, "maximum": 200 }, "by": { "type": "integer", "minimum": -200, "maximum": 200 } }
+      },
+      "sensitive": true
+    },
+    { "name": "microphone", "about": "Chooses the microphone for Discord.", "input": { "type": "object", "required": ["value"], "additionalProperties": false, "properties": { "value": { "type": "string", "maxLength": 512 } } }, "sensitive": true },
+    { "name": "speakers", "about": "Chooses the speakers for Discord.", "input": { "type": "object", "required": ["value"], "additionalProperties": false, "properties": { "value": { "type": "string", "maxLength": 512 } } }, "sensitive": true }
+  ],
+  "events": [{ "name": "items", "about": "What it shows in the bar." }],
+  "shortcuts": [
+    { "id": "mute", "title": "Mute in Discord", "command": "mute" },
+    { "id": "deafen", "title": "Deafen in Discord", "command": "deafen" },
+    { "id": "hang-up", "title": "Leave the Discord call", "command": "hang_up" }
+  ],
+  "needs": [{ "what": "network", "why": "To sign in to Discord. Calls are read from Discord on this computer." }]
+}
