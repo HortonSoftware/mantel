@@ -6,8 +6,8 @@
 //! whether the S that is down is ours.
 
 use std::cell::Cell;
-use std::sync::mpsc::channel;
-use std::thread::JoinHandle;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
@@ -18,10 +18,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const SAME_PRESS: u32 = 2_500;
 /// Somebody may hide Win from Windows. So long after its last sign it was let go of where nobody saw it.
 const STILL_HELD: u32 = 5_000;
-/// How long to wait for [`PRIVATE`] to come back, in milliseconds. Normally it is there at once.
+/// How long to wait for [`PRIVATE`] to come back, in milliseconds. Normally it is there at once. It is let go of no sooner.
 const LATE: u32 = 100;
 /// How often to look whether Windows still calls the hook, in milliseconds.
-const LOOK: u32 = 60_000;
+const LOOK: u32 = 15_000;
+/// To the thread of the hook: the keys were pressed, and whether [`PRIVATE`] was sent.
+const PRESSED: u32 = WM_APP;
+/// To the thread of the hook: nobody wants the keys any more.
+const END: u32 = WM_APP + 1;
 
 /// A number that belongs to no key. Sending it does two things: Windows sees that Win was not pressed alone, so Start stays
 /// shut, and as it is registered for this thread, it comes back as `WM_HOTKEY`, which is what lets a process come to the front.
@@ -53,6 +57,8 @@ pub struct Machine {
     win: [Win; 2],
     /// The S that is down was kept, and was last heard of at this time.
     kept: Option<u32>,
+    /// Nobody wants the keys any more. Only the S that is down is still kept, or Windows would take its next repeat for a press.
+    over: bool,
 }
 
 impl Default for Machine {
@@ -62,7 +68,19 @@ impl Default for Machine {
 }
 
 impl Machine {
-    const NEW: Machine = Machine { win: [Win::Up; 2], kept: None };
+    const NEW: Machine = Machine { win: [Win::Up; 2], kept: None, over: false };
+
+    /// For a new hook, while the one before it may still keep an S.
+    pub fn after(kept: Option<u32>) -> Machine {
+        Machine { kept, ..Self::NEW }
+    }
+    pub fn end(&mut self) {
+        self.over = true;
+    }
+    /// The S that is down is ours, as far as we know.
+    pub fn keeps(&self, at: u32) -> bool {
+        self.kept.is_some_and(|last| at.wrapping_sub(last) < SAME_PRESS)
+    }
 
     /// `held` says what Windows takes to be held before this event. `at` is in milliseconds and may start over.
     pub fn step(&mut self, key: u16, down: bool, at: u32, held: impl Fn(VIRTUAL_KEY) -> bool) -> Verdict {
@@ -80,14 +98,14 @@ impl Machine {
             VK_S if !down => self.kept.take().map_or(Verdict::Pass, |_| Verdict::Keep),
             VK_S => {
                 // Also after Win was let go: the letter must not be typed then.
-                if self.kept.is_some_and(|last| at.wrapping_sub(last) < SAME_PRESS) {
+                if self.keeps(at) {
                     self.kept = Some(at);
                     return Verdict::Keep;
                 }
                 // Its release was lost, to the lock screen or to a program with more rights.
                 self.kept = None;
                 // The second is an S that was held before, and Windows has it.
-                if !self.win_held(at, &held) || held(VK_S) || !held(VK_SHIFT) || held(VK_CONTROL) || held(VK_MENU) {
+                if !self.win_held(at, &held) || self.over || held(VK_S) || !held(VK_SHIFT) || held(VK_CONTROL) || held(VK_MENU) {
                     return Verdict::Pass;
                 }
                 self.kept = Some(at);
@@ -115,12 +133,20 @@ impl Machine {
     }
 }
 
+/// The thread whose hook counts. One that is still there for its last S stands aside for a new one.
+static NEWEST: AtomicU32 = AtomicU32::new(0);
+/// What the machine that counts has in `kept`, for the next one: 0 for none, or the time with a bit above it.
+static KEPT: AtomicU64 = AtomicU64::new(0);
+const SOME: u64 = 1 << 32;
+
 thread_local! {
     static STATE: Cell<Machine> = const { Cell::new(Machine::NEW) };
     /// The keys were pressed, and nobody was told yet.
     static WAITING: Cell<bool> = const { Cell::new(false) };
-    /// Windows has called the hook since somebody last looked.
-    static CALLED: Cell<bool> = const { Cell::new(false) };
+    /// [`PRIVATE`] was sent and not let go of yet.
+    static DOWN: Cell<bool> = const { Cell::new(false) };
+    /// When Windows last called the hook.
+    static HEARD: Cell<u32> = const { Cell::new(0) };
 }
 
 unsafe extern "system" fn hear(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -128,13 +154,15 @@ unsafe extern "system" fn hear(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     // `call` sends keys, which leads back into here.
     unsafe {
         if code == HC_ACTION as i32 {
-            CALLED.set(true);
+            let now = GetTickCount();
+            HEARD.set(now);
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
-            if k.dwExtraInfo != OURS {
+            if k.dwExtraInfo != OURS && NEWEST.load(SeqCst) == GetCurrentThreadId() {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let mut m = STATE.get();
-                let v = m.step(k.vkCode as u16, down, GetTickCount(), |k| GetAsyncKeyState(k.0.into()) < 0);
+                let v = m.step(k.vkCode as u16, down, now, |k| GetAsyncKeyState(k.0.into()) < 0);
                 STATE.set(m);
+                KEPT.store(m.kept.map_or(0, |at| SOME | u64::from(at)), SeqCst);
                 if v == Verdict::Fire {
                     call();
                 }
@@ -147,93 +175,148 @@ unsafe extern "system" fn hear(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
-/// At once, and not when the hook has returned: under load the release of Win could be faster.
+/// At once, and not when the hook has returned: under load the release of Win could be faster. [`PRIVATE`] stays down here,
+/// because its release goes to the program in front, which could then count as the last one to hear a key.
 fn call() {
-    let press = |up| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: PRIVATE, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, dwExtraInfo: OURS, ..Default::default() } },
-    };
     WAITING.set(true);
-    // SAFETY: the inputs live through the call. The message goes to this thread.
-    unsafe {
-        let sent = SendInput(&[press(false), press(true)], size_of::<INPUT>() as i32) == 2;
-        let _ = PostThreadMessageW(GetCurrentThreadId(), WM_APP, WPARAM(sent.into()), LPARAM(0));
-    }
+    let sent = send_private(true);
+    // SAFETY: no pointers. The message goes to this thread.
+    let _ = unsafe { PostThreadMessageW(GetCurrentThreadId(), PRESSED, WPARAM(sent.into()), LPARAM(0)) };
 }
 
-/// Is there as long as this lives.
-pub(crate) struct Hook(u32, Option<JoinHandle<()>>);
+fn send_private(down: bool) -> bool {
+    let flags = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: PRIVATE, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } },
+    };
+    // SAFETY: the input lives through the call.
+    let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } == 1;
+    if sent {
+        DOWN.set(down);
+    }
+    sent
+}
+
+/// There was input after the hook was last called. It may have been the mouse; Windows does not say.
+fn missed(heard: u32, input: u32) -> bool {
+    // The two times of one key are not quite the same.
+    input.wrapping_sub(heard) as i32 > 100
+}
+
+/// Presses are heard as long as this lives. An S that is down when it goes is kept until it is let go of, by the thread alone.
+pub(crate) struct Hook(u32, Receiver<()>);
 
 impl Hook {
     /// `pressed` is called on the thread of the hook, between two keys, so it only passes the news on. None if Windows refuses.
     pub fn start(pressed: impl Fn() + Send + 'static) -> Option<Hook> {
-        let (tell, told) = channel();
+        let ((tell, told), (over, ended)) = (channel(), channel());
         let thread = std::thread::Builder::new().name("mantel win+shift+s".into()).spawn(move || {
             // SAFETY: the hook is a function of this program, and is called on this thread only.
             unsafe {
                 // Every key of the person waits for this thread.
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
                 let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hear), None, 0);
+                if hook.is_ok() {
+                    // No key comes in between, because it would need this thread.
+                    NEWEST.store(GetCurrentThreadId(), SeqCst);
+                    let kept = KEPT.load(SeqCst);
+                    STATE.set(Machine::after((kept & SOME != 0).then_some(kept as u32)));
+                    HEARD.set(GetTickCount());
+                }
                 // That has made the queue as well, or this does.
                 let _ = PeekMessageW(&mut MSG::default(), None, WM_APP, WM_APP, PM_NOREMOVE);
                 let _ = tell.send(hook.is_ok().then(|| GetCurrentThreadId()));
                 if let Ok(hook) = hook {
-                    run(hook, &pressed);
+                    run(hook, &pressed, over);
                 }
             }
         });
-        let id = told.recv().ok().flatten()?;
-        Some(Hook(id, thread.ok()))
+        thread.ok()?;
+        Some(Hook(told.recv().ok().flatten()?, ended))
     }
 }
 
 impl Drop for Hook {
     fn drop(&mut self) {
         // SAFETY: no pointers.
-        let _ = unsafe { PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0)) };
-        if let Some(t) = self.1.take() {
-            let _ = t.join();
-        }
+        let _ = unsafe { PostThreadMessageW(self.0, END, WPARAM(0), LPARAM(0)) };
+        // Until the private key is free for the next one. It does not wait for the person to let go of the S.
+        let _ = self.1.recv();
     }
 }
 
 /// # Safety
 /// On the thread that has set the hook.
-unsafe fn run(mut hook: HHOOK, pressed: &dyn Fn()) {
+unsafe fn run(mut hook: HHOOK, pressed: &dyn Fn(), over: Sender<()>) {
     let answer = || {
         if WAITING.take() {
             pressed();
         }
     };
+    let mut over = Some(over);
     let mut m = MSG::default();
     // SAFETY: the message lives through every call; keys and timers without a window belong to this thread.
     unsafe {
+        let keeps = || NEWEST.load(SeqCst) == GetCurrentThreadId() && STATE.get().keeps(GetTickCount());
         let private = RegisterHotKey(None, 1, MOD_WIN | MOD_SHIFT, PRIVATE.0.into()).is_ok();
         SetTimer(None, 0, LOOK, None);
-        let mut late = 0;
+        // Runs from a press until all that came of it is done.
+        let mut tick = 0;
         while GetMessageW(&mut m, None, 0, 0).0 > 0 {
             match m.message {
-                WM_HOTKEY => {
-                    if late != 0 {
-                        let _ = KillTimer(None, late);
-                        late = 0;
+                WM_HOTKEY => answer(),
+                PRESSED => {
+                    // Without the way through Windows the picture is still taken, only the keyboard may stay where it is.
+                    if m.wParam.0 == 0 || !private {
+                        answer();
                     }
-                    answer();
+                    // A second press starts it anew.
+                    tick = SetTimer(None, tick, LATE, None);
                 }
-                // Without the way through Windows the picture is still taken, only the keyboard may stay where it is.
-                WM_APP if m.wParam.0 == 0 || !private => answer(),
-                WM_APP if WAITING.get() && late == 0 => late = SetTimer(None, 0, LATE, None),
-                WM_TIMER if m.wParam.0 == late => {
-                    let _ = KillTimer(None, late);
-                    late = 0;
-                    answer();
+                END => {
+                    WAITING.set(false);
+                    let mut state = STATE.get();
+                    state.end();
+                    STATE.set(state);
+                    // Now, because the program may end right after this.
+                    if DOWN.get() {
+                        send_private(false);
+                    }
+                    let _ = UnregisterHotKey(None, 1);
+                    over = None;
+                    if !keeps() {
+                        break;
+                    }
+                    tick = SetTimer(None, tick, LATE, None);
+                    if tick == 0 {
+                        break;
+                    }
                 }
-                // Windows drops a hook that was too slow and says nothing. If none was called for a while, nobody has typed or it
-                // is gone, and a new one costs nothing. No key comes in between, because it would need this thread.
-                WM_TIMER if !CALLED.replace(false) => {
-                    if let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hear), None, 0) {
-                        let _ = UnhookWindowsHookEx(hook);
-                        hook = new;
+                WM_TIMER if m.wParam.0 == tick => {
+                    answer();
+                    // The private key goes up with the S, as with any other shortcut.
+                    if keeps() {
+                        continue;
+                    }
+                    if over.is_none() {
+                        break;
+                    }
+                    if !DOWN.get() || send_private(false) {
+                        let _ = KillTimer(None, tick);
+                        tick = 0;
+                    }
+                }
+                // Windows drops a hook that was too slow and says nothing. A new one costs nothing.
+                // No key comes in between, because it would need this thread.
+                WM_TIMER if over.is_some() => {
+                    let mut last = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+                    if GetLastInputInfo(&mut last).as_bool() && missed(HEARD.get(), last.dwTime) {
+                        if let Ok(new) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hear), None, 0) {
+                            let _ = UnhookWindowsHookEx(hook);
+                            hook = new;
+                            HEARD.set(GetTickCount());
+                        }
                     }
                 }
                 _ => {}
@@ -379,5 +462,37 @@ mod tests {
         d.unseen(LWIN, false);
         assert_eq!(d.all(&[(LSHIFT, true), (S, true), (S, false)]), [Pass, Fire, Keep]);
         assert_eq!(d.all(&[(LWIN, false), (S, true)]), [Pass, Pass]);
+    }
+
+    #[test]
+    fn snip_keys_given_back_while_the_s_is_down() {
+        let mut d = Desk::default();
+        d.all(&[(LWIN, true), (LSHIFT, true), (S, true)]);
+        d.m.end();
+        assert_eq!(d.all(&[(S, true), (LWIN, false), (S, true), (S, false)]), [Keep, Pass, Keep, Keep], "neither the Snipping Tool nor a letter");
+        assert!(!d.m.keeps(d.at));
+        d.key(LWIN, true);
+        assert_eq!(d.all(&[(S, true), (S, false)]), [Pass; 2], "from now on Windows has them");
+        // Its release was lost: it is not kept for ever.
+        let mut d = Desk::default();
+        d.all(&[(LWIN, true), (LSHIFT, true), (S, true)]);
+        d.m.end();
+        assert!(d.m.keeps(d.at + SAME_PRESS - 1) && !d.m.keeps(d.at + SAME_PRESS));
+    }
+
+    #[test]
+    fn snip_keys_with_a_new_hook_while_the_s_is_down() {
+        // The module crashed on the picture and is there again: the same press must not take another.
+        let mut d = Desk::default();
+        d.all(&[(LWIN, true), (LSHIFT, true), (S, true)]);
+        d.m = Machine::after(d.m.kept);
+        assert_eq!(d.all(&[(S, true), (S, false), (S, true)]), [Keep, Keep, Fire]);
+    }
+
+    #[test]
+    fn snip_hook_is_renewed_only_after_input_it_did_not_hear() {
+        assert!(!missed(5_000, 5_000) && !missed(5_000, 5_016) && !missed(5_000, 1_000), "nothing since");
+        assert!(missed(5_000, 6_000));
+        assert!(missed(u32::MAX - 100, 900) && !missed(900, u32::MAX - 100), "the clock starts over");
     }
 }

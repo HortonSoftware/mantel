@@ -160,7 +160,8 @@ pub fn is_picture(path: &str) -> bool {
 pub fn is_shot(program: &str, keys: Option<u64>) -> bool {
     let p = program.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
     let p = p.strip_suffix(".exe").unwrap_or(&p);
-    const TAKERS: [&str; 16] = [
+    const TAKERS: [&str; 17] = [
+        "mantel-capture",
         "snippingtool",
         "screenclippinghost",
         "screensketch",
@@ -382,6 +383,7 @@ mod tests {
         for (program, keys, is) in [
             (r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch\SnippingTool\SnippingTool.exe", None, true),
             ("ShareX.exe", None, true),
+            (r"C:\Apps\capture\mantel-capture.exe", None, true),
             (r"C:\Windows\explorer.exe", Some(3), true),
             ("", Some(60), true),
             ("", Some(61), false),

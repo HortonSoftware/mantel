@@ -73,18 +73,27 @@ and Explorer has registered these for the Snipping Tool, so `RegisterHotKey` can
   registered with Win and Shift. Windows sees that Win was not pressed alone. And it answers with `WM_HOTKEY`, which gives Core the same right to the front as with all other shortcuts,
   to be passed on with `AllowSetForegroundWindow`. A hook alone does not give it. If the answer does not come within 100 ms, or Windows takes no keys from us, the command is called without that right:
   capture then works with the mouse and Esc, and gets the keyboard with the first click.
+  0xE8 goes up again when the S does, and no sooner than 100 ms after it went down. Its release goes to the program in front, which could otherwise be the last to have heard a key before the right is passed on.
+- **When the module stops or crashes while the S is down,** the hook stays for this S alone, until it is let go of or was not heard of for 2.5 seconds. Then the keys are the Snipping Tool's again.
+  If the module is back sooner, the S that is down does not count again. Only when Core itself ends does Windows get the next repeat.
 - **Beside the hook of the bar,** whichever is first: tested together with made-up keys in `platform/keys.rs`.
-- **A slow hook** is dropped by Windows without a word. Once a minute the thread looks whether it was called, and if not, sets a new one in its place.
-- **Another program with such a hook** that came later gets the S first, for example an older app for pictures. Windows tells nobody, so the state is `on` all the same.
+- **A slow hook** is dropped by Windows without a word. Every 15 seconds the thread looks whether there was input that the hook did not hear, and if so, sets a new one in its place.
+  Until then the Snipping Tool can open. Windows does not say whether the input was a key, so using the mouse without typing renews a healthy hook too.
+- **Another program with such a hook,** for example an older app for pictures: whoever set its hook last gets the S first. That is the other program when it starts, and Core again as soon as it has renewed its own.
+  Windows tells nobody, so the state is `on` all the same.
 
 | Where | What happens |
 | --- | --- |
 | Games in full screen, and the bar's way with games | The hook does not depend on the bar or on what is full screen. A game that reads the keyboard directly may see the S too |
-| A game that keeps Windows from taking keys from programs | The command is called without the right to the front. If the hook of the bar is first, the bar hides Win from everybody and calls `shortcut.press` |
+| A game that keeps Windows from taking keys from programs | The command is called without the right to the front. If the hook of the bar is first, the bar hides Win from everybody and calls `shortcut.press`. If the bar does not hide Win, Windows sees only Win and Shift, and Start may open over the capture when Win is let go |
 | A window with more rights (as administrator) in front | Windows calls no hook of ours. The Snipping Tool opens. Other keys, such as Ctrl+Shift+S, are registered and work there |
 | Lock screen, and questions of Windows for permission | Nothing |
 
-Not tried yet with real keys: all of this section, and whether other shortcuts arrive in games that run in full screen.
+Not tried yet with real keys: all of this section, and whether other shortcuts arrive in games that run in full screen. To try by hand:
+
+- Win+Shift+S over an ordinary window, then a key of capture at once, without a click. Let go of the three keys in each order, and also hold them for a while.
+- The same with a game that takes no keys from programs, minimised, and the bar closed: does Start open?
+- Switch capture off while the S is held: neither the Snipping Tool nor a letter comes.
 
 ## Checking a module
 

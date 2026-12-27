@@ -146,7 +146,7 @@ Pasting is a short wait rather than an action. The thing goes on the clipboard, 
 pressed once that window has had it for a moment and *every key is up*. An Enter still held down would repeat in the other window, and in a chat that
 sends the message. If the window does not come, or runs as administrator, it stays with copying, and the pill says so.
 
-A picture counts as a screenshot if it comes from a program that takes them, or right after the keys for one. It then flies from
+A picture counts as a screenshot if it comes from a program that takes them, capture among them, or right after the keys for one. It then flies from
 the pointer to its place in the pill. While the editor of the Snipping Tool is in front, each stroke copies the picture again;
 only the last version is worth keeping, so it replaces the one before.
 

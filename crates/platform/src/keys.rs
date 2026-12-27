@@ -753,12 +753,14 @@ mod tests {
         snipping_tool: bool,
         letters: usize,
         fired: usize,
+        /// Core has sent its private key, and lets go of it at this time if the S is up by then.
+        private: Option<u32>,
         keys: Vec<Key>,
     }
     impl Both {
         fn new(ours_first: bool, on: On) -> Both {
             let (ours, core) = (Machine::default(), Default::default());
-            Both { ours_first, ours, core, on, now: 0, held: Default::default(), alone: false, start: false, snipping_tool: false, letters: 0, fired: 0, keys: vec![] }
+            Both { ours_first, ours, core, on, now: 0, held: Default::default(), alone: false, start: false, snipping_tool: false, letters: 0, fired: 0, private: None, keys: vec![] }
         }
         fn holds(&self, k: VIRTUAL_KEY) -> bool {
             let sides = match k {
@@ -770,8 +772,15 @@ mod tests {
             sides.iter().any(|k| self.held.contains(&k.0))
         }
         fn finger(&mut self, vk: u16, down: bool) {
-            self.now += 40;
+            self.wait(40);
             self.key(vk, down, false, true, true);
+        }
+        fn wait(&mut self, ms: u32) {
+            self.now += ms;
+            if self.private.is_some_and(|at| self.now >= at) && !self.core.keeps(self.now) {
+                self.private = None;
+                self.key(mantel_hub::hook::PRIVATE.0, false, true, true, false);
+            }
         }
         /// What a program sends goes past its own hook.
         fn key(&mut self, vk: u16, down: bool, injected: bool, to_ours: bool, to_core: bool) {
@@ -804,9 +813,8 @@ mod tests {
             if v == Verdict::Fire {
                 self.fired += 1;
                 if !self.on.deaf {
-                    for down in [true, false] {
-                        self.key(PRIVATE.0, down, true, true, false);
-                    }
+                    self.key(PRIVATE.0, true, true, true, false);
+                    self.private = Some(self.now + 100);
                 }
             }
             v != Verdict::Pass
@@ -845,7 +853,9 @@ mod tests {
                             let mut b = Both::new(ours_first, on);
                             down.iter().for_each(|k| b.finger(*k, true));
                             (0..3).for_each(|_| b.finger(S, true));
+                            assert!(b.holds(mantel_hub::hook::PRIVATE), "no release goes to the program in front before the right is passed on");
                             up.iter().for_each(|k| b.finger(*k, false));
+                            b.wait(100);
                             let what = format!("{down:?} {up:?}, ours first: {ours_first}");
                             assert_eq!((b.fired, b.letters, b.keys.len()), (1, 0, 0), "{what}");
                             assert!(!b.start && !b.snipping_tool && b.held.is_empty(), "{what}");
