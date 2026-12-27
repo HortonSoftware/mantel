@@ -7,7 +7,7 @@
 //! of them are encoded again. Nothing of what was cut away is in the new file.
 use crate::gpu::Gpu;
 use crate::mp4::*;
-use crate::read::{Form, Reader};
+use crate::read::{Form, From, Reader};
 use crate::store::Room;
 use crate::video::*;
 use std::fs::File;
@@ -40,8 +40,8 @@ impl Cut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The picture that is seen at the start, and the first one that is not in it any more.
-    first: usize,
-    end: usize,
+    pub first: usize,
+    pub end: usize,
     /// From here on the pictures are copied.
     pub copy: usize,
 }
@@ -75,15 +75,25 @@ fn failed(e: windows::core::Error) -> io::Error {
     io::Error::other(e.message())
 }
 
-/// Encodes some of the pictures again.
-fn encode(gpu: &Gpu, path: &Path, video: &[Sample], range: std::ops::Range<usize>, size: (u32, u32), card: bool) -> windows::core::Result<(Vec<Packet>, Vec<u8>)> {
-    // The same as when it was recorded, because the description of the pictures depends on all of it.
-    let mut line = Line::new(|t| match card {
-        true => Encoder::card(gpu, Shape { w: size.0, h: size.1, fps: 60 }, t),
-        false => Encoder::processor(gpu, Shape { w: size.0, h: size.1, fps: 30 }, t),
+/// On the card with this many pictures in a second, or on the processor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum By {
+    Card(u32),
+    Processor,
+}
+/// All that a file of ours can have been made with. The description of the pictures depends on it.
+const WAYS: [By; 5] = [By::Card(60), By::Card(144), By::Card(120), By::Card(30), By::Processor];
+
+/// Encodes some of the pictures again. With `like` it gives up as soon as it is seen that the pictures are described in another way.
+fn encode(gpu: &Gpu, from: From, video: &[Sample], range: std::ops::Range<usize>, size: (u32, u32), by: By, like: Option<&[u8]>) -> windows::core::Result<(Vec<Packet>, Vec<u8>)> {
+    let other = || windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "the pictures are described in another way");
+    let shape = |fps| Shape { w: size.0, h: size.1, fps };
+    let mut line = Line::new(|t| match by {
+        By::Card(fps) => Encoder::card(gpu, shape(fps), t),
+        By::Processor => Encoder::processor(gpu, shape(30), t),
     })?;
     let when = |i: usize| (video[i].time * 1000 / 9) as i64;
-    let mut r = Reader::video(path, Form::Nv12)?;
+    let mut r = Reader::of(from, Form::Nv12)?;
     let mut i = (0..=range.start).rev().find(|i| video[*i].key).unwrap_or(0);
     r.seek(when(i))?;
     let mut key = None;
@@ -98,6 +108,9 @@ fn encode(gpu: &Gpu, path: &Path, video: &[Sample], range: std::ops::Range<usize
                 key = Some(f.time);
             }
             line.put(gpu, Input::Pixels(&f.px), f.time, first)?;
+            if like.zip(line.encoder.config.as_deref()).is_some_and(|(a, b)| a != b) {
+                return Err(other());
+            }
         }
         i += 1;
         if i == range.end {
@@ -108,7 +121,27 @@ fn encode(gpu: &Gpu, path: &Path, video: &[Sample], range: std::ops::Range<usize
     if packets.len() != range.len() {
         return Err(windows::core::Error::new(windows::Win32::Foundation::E_FAIL, "some pictures could not be read"));
     }
+    if like.is_some_and(|l| l != config) {
+        return Err(other());
+    }
     Ok((packets, config))
+}
+fn device() -> windows::core::Result<Gpu> {
+    Gpu::new(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| Gpu::new(D3D_DRIVER_TYPE_WARP))
+}
+/// Some of the pictures again, so that they fit in one file with the rest. None if no encoder here makes them like that.
+pub fn again(from: From, video: &[Sample], range: std::ops::Range<usize>, size: (u32, u32), config: &[u8]) -> Option<Vec<Packet>> {
+    let mut gpu = device().ok()?;
+    for by in WAYS {
+        if let Ok(p) = encode(&gpu, from, video, range.clone(), size, by, Some(config)) {
+            return Some(p.0);
+        }
+        // Whatever went wrong there may have cost the device.
+        if gpu.lost() {
+            gpu = device().ok()?;
+        }
+    }
+    None
 }
 
 /// Writes the part to a new file, which has its name only when it is whole.
@@ -130,23 +163,12 @@ fn make(path: &Path, file: File, cut: Cut) -> io::Result<Done> {
     let mut new: Vec<Packet> = vec![];
     let mut copy = plan.copy;
     if plan.again() > 0 {
-        let mut gpu = Gpu::new(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| Gpu::new(D3D_DRIVER_TYPE_WARP)).map_err(failed)?;
-        let mut part = None;
-        for card in [true, false] {
-            part = encode(&gpu, path, video, plan.first..plan.copy, m.size(), card).ok().filter(|p| p.1 == tracks[v].config);
-            if part.is_some() {
-                break;
-            }
-            // Whatever went wrong there may have cost the device.
-            if gpu.lost() {
-                gpu = Gpu::new(D3D_DRIVER_TYPE_WARP).map_err(failed)?;
-            }
-        }
-        match part {
-            Some(p) => new = p.0,
+        match again(From::Path(path), video, plan.first..plan.copy, m.size(), &tracks[v].config) {
+            Some(p) => new = p,
             None => {
-                let all = plan.first..plan.end;
-                let p = encode(&gpu, path, video, all.clone(), m.size(), true).or_else(|_| encode(&gpu, path, video, all, m.size(), false)).map_err(failed)?;
+                let gpu = device().map_err(failed)?;
+                let all = |by| encode(&gpu, From::Path(path), video, plan.first..plan.end, m.size(), by, None);
+                let p = all(By::Card(60)).or_else(|_| all(By::Processor)).map_err(failed)?;
                 (new, tracks[v].config, copy) = (p.0, p.1, plan.end);
             }
         }

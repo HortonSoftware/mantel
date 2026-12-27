@@ -16,7 +16,7 @@ use mantel_kit::window::{title_area, App};
 use mantel_kit::{offscreen, system, Key, Mods, State, Tokens};
 use mantel_protocol::json;
 use mantel_recording::gpu::{rect as at, Draw, Gpu};
-use mantel_recording::live::{add, lock, Face, Going, Settings};
+use mantel_recording::live::{add, lock, Back, Background, Face, Going, Settings};
 use mantel_recording::module::items;
 use mantel_recording::mp4::*;
 use mantel_recording::sound::Which;
@@ -177,6 +177,7 @@ fn bar(to: &Path, store: &Store, last: u64) {
     let heard = |microphone, paused, lost, silent| Some(Going { since: now() - 83_000, paused, lost, hear: Sounds { system: true, microphone }, silent });
     let going = |paused, lost, silent| heard(silent == Some(Which::Microphone), paused, lost, silent);
     let on = Settings { replay: true, ..Settings::default() };
+    let back = Background { on: true, ..Background::default() };
     let states = [
         ("ready", Face::default()),
         ("replay", Face { replay: true, settings: on, ..Face::default() }),
@@ -188,6 +189,10 @@ fn bar(to: &Path, store: &Store, last: u64) {
         ("lost", Face { going: going(None, true, None), ..Face::default() }),
         ("saved", Face { saved: Some(last), ..Face::default() }),
         ("disk-full", Face { saved: Some(last), trouble: Some("The disk is full, so the recording has ended.".into()), ..Face::default() }),
+        ("background", Face { background: back.clone(), back: Back::Runs, kept: Some(110), ..Face::default() }),
+        ("background-microphone", Face { background: Background { microphone: true, ..back.clone() }, back: Back::Runs, kept: Some(110), going: going(None, false, None), ..Face::default() }),
+        ("background-paused", Face { background: back.clone(), back: Back::Paused, kept: Some(35), ..Face::default() }),
+        ("background-full", Face { background: back, back: Back::Full, kept: Some(4), ..Face::default() }),
         ("no-card", Face { no_card: true, settings: on, ..Face::default() }),
     ];
     for (name, f) in states {

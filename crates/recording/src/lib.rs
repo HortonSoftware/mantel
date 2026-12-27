@@ -1,12 +1,15 @@
 pub mod aac;
 pub mod app;
+pub mod clips;
 pub mod flow;
+pub mod footage;
 pub mod gpu;
 pub mod grab;
 pub mod live;
 pub mod module;
 pub mod mp4;
 pub mod read;
+pub mod reel;
 pub mod ring;
 pub mod sound;
 pub mod step;

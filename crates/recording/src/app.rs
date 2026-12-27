@@ -1,5 +1,6 @@
 //! Everything of recording that has a window: choosing what is recorded, trimming, and the clipboard. One thread has all of it, and
 //! sleeps until somebody knocks on its [`Door`]. Recording itself happens elsewhere, see [`crate::live`].
+use crate::footage::Footage;
 use crate::grab::Source;
 use crate::live::{self, add, lock, Answer, Pick};
 use crate::store::{Room, Store};
@@ -36,6 +37,8 @@ pub enum Ask {
     Copy(PathBuf, Answer),
     /// Opens the window for trimming.
     Trim(u64, Answer),
+    /// Opens the window with the footage of background recording.
+    Timeline(Footage, Answer),
     /// It was closed.
     Trimmed(u64),
     Look(Option<Look>),
@@ -186,6 +189,7 @@ impl App {
                 let r = self.trim(id).map_err(|e| format!("The recording could not be opened: {}", e.message()));
                 answer(r);
             }
+            Ask::Timeline(_, answer) => answer(Err("There is no timeline yet.".into())),
             Ask::Trimmed(id) => self.trims.retain(|t| t.0 != id),
             Ask::Look(l) => {
                 self.look = l;

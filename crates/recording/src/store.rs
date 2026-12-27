@@ -146,6 +146,37 @@ pub fn shrink(px: &[u8], w: u32, h: u32, wide: u32) -> Picture {
     Picture { w: tw, h: th, bgra }
 }
 
+/// The same for a picture as encoders take it: brightness for each point, and colour for four of them together.
+pub fn shrink_nv12(px: &[u8], w: u32, h: u32, wide: u32) -> Picture {
+    let (tw, th) = if w <= wide { (w, h) } else { (wide.max(1), (h as u64 * wide.max(1) as u64 / w as u64).max(1) as u32) };
+    let mut bgra = Vec::with_capacity((tw * th * 4) as usize);
+    let colours = (w * h) as usize;
+    let span = |i: u32, of: u32, from: u32| ((i as u64 * from as u64 / of as u64) as u32, (((i + 1) as u64 * from as u64).div_ceil(of as u64) as u32).min(from));
+    let mut row = vec![0u32; tw as usize];
+    for y in 0..th {
+        let (y0, y1) = span(y, th, h);
+        row.fill(0);
+        for v in y0..y1 {
+            let line = &px[(v * w) as usize..((v + 1) * w) as usize];
+            row.iter_mut().enumerate().for_each(|(x, sum)| {
+                let (x0, x1) = span(x as u32, tw, w);
+                *sum += line[x0 as usize..x1 as usize].iter().map(|b| *b as u32).sum::<u32>();
+            });
+        }
+        for x in 0..tw {
+            let (x0, x1) = span(x, tw, w);
+            let light = (row[x as usize] as f32 / ((y1 - y0) * (x1 - x0)) as f32 - 16.0) * 1.1644;
+            let at = colours + ((y0 + y1) / 4 * w + (x0 + x1) / 4 * 2) as usize;
+            let c = px.get(at..at + 2).unwrap_or(&[128, 128]);
+            let (u, v) = (c[0] as f32 - 128.0, c[1] as f32 - 128.0);
+            // As television counts the colours of ordinary screens.
+            bgra.extend([light + 2.1124 * u, light - 0.2132 * u - 0.5329 * v, light + 1.7927 * v].map(|c| c.round().clamp(0.0, 255.0) as u8));
+            bgra.push(255);
+        }
+    }
+    Picture { w: tw, h: th, bgra }
+}
+
 impl Store {
     pub fn open(folder: &Path) -> io::Result<Store> {
         fs::create_dir_all(folder.join(SMALL))?;

@@ -1,7 +1,9 @@
 //! What is being recorded and kept right now. One thread has all of it: whatever happens anywhere comes to it as an [`Ask`], in turn, and
 //! after each it says how things look, as a [`Face`]. It sleeps in between.
-use crate::flow::{self, Do, Engine, Eyes, Msg, Names, News, Plan};
-use crate::grab::Source;
+use crate::clips::{self, Start};
+use crate::flow::{self, Do, Engine, Eyes, Footing, Msg, Names, News, Plan};
+use crate::footage::{Footage, Kind, Limits as Bounds, Mark, Watch, FLOOR, RATE};
+use crate::grab::{Sight, Source};
 use crate::ring::Limits;
 use crate::sound::{Heard, Listen, There, Which};
 use crate::store::{name, place, Read, Store};
@@ -15,7 +17,11 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE};
+use windows::Win32::System::Power::*;
+use windows::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
 
 /// Hears how something went that was asked for.
 pub type Answer = Box<dyn FnOnce(Result<(), String>) + Send>;
@@ -65,6 +71,58 @@ impl Settings {
     }
 }
 
+/// How background recording is set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Background {
+    pub on: bool,
+    /// How much of it is kept, in places of the footage and in bytes.
+    pub long: u64,
+    pub bytes: u64,
+    pub bits: u32,
+    pub fps: u32,
+    /// The sound of the computer goes by the setting for all recordings.
+    pub microphone: bool,
+    /// Without one it is with the other data of the module.
+    pub folder: Option<PathBuf>,
+}
+impl Default for Background {
+    fn default() -> Self {
+        Background { on: false, long: 2 * 3600 * RATE, bytes: 50 << 30, bits: 20_000_000, fps: 60, microphone: false, folder: None }
+    }
+}
+impl Background {
+    pub fn read(v: &Value) -> Background {
+        let d = Background::default();
+        let one = |k: &str| v[k].as_str().and_then(|s| s.parse::<f64>().ok()).filter(|n| n.is_finite());
+        Background {
+            on: v["background"].as_bool().unwrap_or(d.on),
+            long: one("background_hours").map_or(d.long, |h| (h.clamp(0.1, 48.0) * 3600.0 * RATE as f64) as u64),
+            bytes: one("background_size").map_or(d.bytes, |g| (g.clamp(1.0, 2000.0) as u64) << 30),
+            bits: one("background_rate").map_or(d.bits, |m| (m.clamp(2.0, 100.0) * 1e6) as u32),
+            fps: one("background_fps").map_or(d.fps, |f| f.clamp(10.0, 144.0) as u32),
+            microphone: v["background_microphone"].as_bool().unwrap_or(d.microphone),
+            folder: v["background_folder"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from),
+        }
+    }
+    fn bounds(&self) -> Bounds {
+        Bounds { long: self.long, bytes: self.bytes, floor: FLOOR }
+    }
+}
+/// What background recording does now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Back {
+    #[default]
+    Off,
+    Runs,
+    /// By the person, until the person wants it again.
+    Paused,
+    /// There is nothing to be seen: the screen is off or gone.
+    Waits,
+    /// The disk is nearly full.
+    Full,
+    Broken(String),
+}
+
 /// A recording as the bar shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Going {
@@ -83,6 +141,10 @@ pub struct Going {
 pub struct Face {
     pub settings: Settings,
     pub going: Option<Going>,
+    pub background: Background,
+    pub back: Back,
+    /// How many minutes of footage there are, if there is any.
+    pub kept: Option<u64>,
     /// The replay is running. It can be switched on and not be running.
     pub replay: bool,
     pub no_card: bool,
@@ -105,6 +167,26 @@ pub enum Ask {
     Stored(Result<u64, String>),
     /// A file came into the store in another way.
     New(u64),
+    Background(Background),
+    /// Both at once.
+    All(Settings, Background),
+    /// Pauses background recording or goes on with it. It stays paused when the program starts anew.
+    Hold(bool, Answer),
+    /// Puts a mark on the footage, at its time.
+    Mark(Mark, Answer),
+    /// Saves a part of the footage as a video, and says which ones came of it. It is in the list then.
+    Clip(u64, u64, Clipped),
+    /// Called when all up to now is in the footage, which otherwise comes about every ten seconds.
+    Fresh(Box<dyn FnOnce() + Send>),
+    /// Deletes all footage.
+    Forget(Answer),
+    /// The last seconds up to this place are to be saved.
+    Upto(u64),
+    Clipped(Result<Vec<u64>, String>),
+    /// The footage is different.
+    Kept,
+    /// All screens are off, or on again.
+    Dark(bool),
     /// Something went wrong elsewhere, or works again.
     Trouble(Option<String>),
     /// The files are different.
@@ -112,20 +194,33 @@ pub enum Ask {
     Quit,
 }
 
+/// Hears which videos came of a clip.
+pub type Clipped = Box<dyn FnOnce(Result<Vec<u64>, String>) + Send>;
+/// The footage, for whoever shows it. None as long as there is none.
+pub type Shelf = Arc<Mutex<Option<Footage>>>;
+
 /// What pictures and sound come from. Another one is there for tests.
 pub trait World: Send {
     fn size(&self, s: &Source) -> Option<(u32, u32)>;
-    fn eyes(&self, s: &Source) -> Box<dyn Eyes>;
+    fn eyes(&self, s: &Source, fps: u32) -> Box<dyn Eyes>;
     fn listen(&self, which: Which, heard: Heard, there: There) -> Option<Box<dyn Any + Send>>;
     fn kind(&self) -> D3D_DRIVER_TYPE;
+    /// Says whether the screens are off, now and whenever that changes, until what it gives back is dropped.
+    fn dark(&self, _: Box<dyn Fn(bool) + Send + Sync>) -> Option<Box<dyn Any + Send>> {
+        None
+    }
+    /// How much room there is on a disk.
+    fn free(&self) -> Box<dyn Fn(&Path) -> u64 + Send> {
+        Box::new(|dir| crate::tape::free(&dir.join("x")))
+    }
 }
 pub struct Real;
 impl World for Real {
     fn size(&self, s: &Source) -> Option<(u32, u32)> {
         s.size()
     }
-    fn eyes(&self, s: &Source) -> Box<dyn Eyes> {
-        Box::new(*s)
+    fn eyes(&self, s: &Source, fps: u32) -> Box<dyn Eyes> {
+        Box::new(Sight { source: *s, fps })
     }
     fn listen(&self, which: Which, heard: Heard, there: There) -> Option<Box<dyn Any + Send>> {
         Listen::new(which, heard, there).ok().map(|l| Box::new(l) as Box<dyn Any + Send>)
@@ -133,6 +228,71 @@ impl World for Real {
     fn kind(&self) -> D3D_DRIVER_TYPE {
         D3D_DRIVER_TYPE_HARDWARE
     }
+    fn dark(&self, tell: Box<dyn Fn(bool) + Send + Sync>) -> Option<Box<dyn Any + Send>> {
+        Screens::new(tell).map(|s| Box::new(s) as Box<dyn Any + Send>)
+    }
+}
+type Tell = Box<dyn Fn(bool) + Send + Sync>;
+/// Hears from Windows when the screens go off.
+struct Screens {
+    at: isize,
+    /// Windows has its address.
+    tell: *mut Tell,
+}
+unsafe impl Send for Screens {}
+impl Screens {
+    fn new(tell: Tell) -> Option<Screens> {
+        let tell = Box::into_raw(Box::new(tell));
+        let how = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { Callback: Some(screens), Context: tell as _ };
+        let mut at = std::ptr::null_mut();
+        let done = unsafe { PowerSettingRegisterNotification(&GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_CALLBACK, HANDLE(&how as *const _ as _), &mut at) };
+        if done.is_err() {
+            drop(unsafe { Box::from_raw(tell) });
+            return None;
+        }
+        Some(Screens { at: at as isize, tell })
+    }
+}
+impl Drop for Screens {
+    fn drop(&mut self) {
+        unsafe {
+            // If Windows keeps it, it may still call.
+            if PowerSettingUnregisterNotification(HPOWERNOTIFY(self.at)).is_ok() {
+                drop(Box::from_raw(self.tell));
+            }
+        }
+    }
+}
+unsafe extern "system" fn screens(tell: *const core::ffi::c_void, what: u32, with: *const core::ffi::c_void) -> u32 {
+    if what == windows::Win32::UI::WindowsAndMessaging::PBT_POWERSETTINGCHANGE && !tell.is_null() && !with.is_null() {
+        let s = unsafe { &*(with as *const POWERBROADCAST_SETTING) };
+        if s.PowerSetting == GUID_CONSOLE_DISPLAY_STATE {
+            // 0 is off, 1 is on and 2 is dimmed.
+            unsafe { (*(tell as *const Tell))(s.Data[0] == 0) };
+        }
+    }
+    0
+}
+
+/// Says up to where the footage goes when it is dropped, so that it is said in any case. 0 is nothing.
+struct End(Sender<Ask>, u64);
+impl End {
+    fn is(&mut self, at: u64) {
+        self.1 = at;
+    }
+}
+impl Drop for End {
+    fn drop(&mut self) {
+        let _ = self.0.send(Ask::Upto(self.1));
+    }
+}
+
+/// What footage is made like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Like {
+    hear: Hear,
+    fps: u32,
+    bits: u32,
 }
 
 /// An engine and what it is for.
@@ -142,6 +302,11 @@ struct Run {
     source: Source,
     hear: Hear,
     replay: Option<Limits>,
+    footage: Option<Like>,
+    /// What its pictures get: how many a second, and how many bits. None is the usual for the size.
+    fps: u32,
+    bits: Option<u32>,
+    size: (u32, u32),
     /// Until its file is made, which is a moment after it was told to stop.
     recording: bool,
     /// What is listened to. It can be less than there are tracks for.
@@ -158,6 +323,17 @@ impl Run {
         [(self.on.microphone, Which::Microphone), (self.on.system, Which::System)].into_iter().find(|(on, w)| *on && self.absent[*w as usize]).map(|w| w.1)
     }
 }
+
+impl Run {
+    /// Whether what it encodes is good enough for a recording.
+    fn fits(&self) -> bool {
+        self.fps >= 60 && self.bits.is_none_or(|b| b >= Shape::fit(self.size.0, self.size.1, 60).bits())
+    }
+}
+/// It is there while background recording is paused by the person.
+const HOLD: &str = "background.paused";
+/// After this long it is tried again to write footage. Windows tells nobody when there is room on a disk.
+const AGAIN: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(30) };
 
 /// How long the bar says that something was saved.
 const SAID: Duration = Duration::from_secs(8);
@@ -179,26 +355,77 @@ pub struct Live {
     storing: usize,
     quitting: bool,
     said: Option<Instant>,
+    /// Where background recording has its things. It needs this.
+    data: Option<PathBuf>,
+    shelf: Shelf,
+    /// The folder in which that is.
+    root: PathBuf,
+    kept: Option<Watch>,
+    /// The settings have come once. From then on switching it on is what the person does.
+    told: bool,
+    paused: bool,
+    dark: bool,
+    screens: Option<Box<dyn Any + Send>>,
+    /// It cannot be written at the moment, and when that is tried again.
+    held: Option<(Back, Instant)>,
 }
 
 impl Live {
     pub fn new(world: Box<dyn World>, store: Arc<Mutex<Store>>, show: Box<dyn Fn(&Face) + Send>) -> (Live, Sender<Ask>) {
         let (to, asks) = channel();
         let folder = lock(&store).folder().to_path_buf();
-        let l = Live { world, store, folder, show, to: to.clone(), asks, face: Face::default(), runs: vec![], current: None, threads: vec![], next: 0, storing: 0, quitting: false, said: None };
+        let l = Live {
+            world,
+            store,
+            folder,
+            show,
+            to: to.clone(),
+            asks,
+            face: Face::default(),
+            runs: vec![],
+            current: None,
+            threads: vec![],
+            next: 0,
+            storing: 0,
+            quitting: false,
+            said: None,
+            data: None,
+            shelf: Shelf::default(),
+            root: PathBuf::new(),
+            kept: None,
+            told: false,
+            paused: false,
+            dark: false,
+            screens: None,
+            held: None,
+        };
         (l, to)
+    }
+    /// With this folder for its data it can record in the background too.
+    pub fn with(mut self, data: &Path) -> Live {
+        self.paused = data.join(HOLD).exists();
+        self.data = Some(data.to_path_buf());
+        self
+    }
+    pub fn shelf(&self) -> Shelf {
+        self.shelf.clone()
     }
 
     /// Until it is told to end and all is written.
     pub fn run(mut self) {
         loop {
-            let ask = match self.said {
+            let ask = match self.said.into_iter().chain(self.held.as_ref().map(|h| h.1)).min() {
                 Some(t) => self.asks.recv_timeout(t.saturating_duration_since(Instant::now())),
                 None => self.asks.recv().map_err(RecvTimeoutError::from),
             };
             match ask {
                 Ok(a) => self.take(a),
-                Err(RecvTimeoutError::Timeout) => (self.said, self.face.saved) = (None, None),
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.said.is_some_and(|t| t <= Instant::now()) {
+                        (self.said, self.face.saved) = (None, None);
+                    }
+                    self.again();
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.tidy();
@@ -227,6 +454,76 @@ impl Live {
             }
             Ask::Stop(answer) => answer(self.stop()),
             Ask::Pause(pause, answer) => answer(self.pause(pause)),
+            Ask::Save(answer) if self.runs.iter().any(|r| r.footage.is_some()) => {
+                let mut end = End(self.to.clone(), 0);
+                self.cut(Box::new(move |at| end.is(at)));
+                self.storing += 1;
+                answer(Ok(()));
+            }
+            Ask::Upto(to) => {
+                self.storing -= 1;
+                let footage = lock(&self.shelf).clone();
+                match footage.and_then(|f| f.back(to, self.face.settings.limits.seconds)).filter(|from| *from < to) {
+                    Some(from) => self.clip(from, to, Start::Key, "Replay", Box::new(|_| {})),
+                    None => self.face.trouble = Some("There is nothing to save yet.".into()),
+                }
+            }
+            Ask::Clip(from, to, answer) => self.clip(from, to, Start::Exact, "Clip", answer),
+            Ask::Clipped(r) => {
+                self.storing -= 1;
+                match r {
+                    Ok(ids) => {
+                        self.face.trouble = None;
+                        ids.last().into_iter().for_each(|id| self.saved(*id));
+                    }
+                    Err(e) => self.face.trouble = Some(format!("The clip could not be saved: {e}")),
+                }
+            }
+            Ask::Fresh(ready) => self.cut(Box::new(move |_| ready())),
+            Ask::Mark(m, answer) => {
+                let run = self.runs.iter().find(|r| r.footage.is_some() && !r.lost);
+                answer(match run {
+                    Some(r) => {
+                        // The clock of the pictures at that moment.
+                        let at = flow::now() - (now() as i64 - m.time as i64) * 10_000;
+                        let _ = r.to.send(Msg::Do(Do::Mark(at, m)));
+                        Ok(())
+                    }
+                    None => Err("Nothing is being recorded in the background.".into()),
+                });
+            }
+            Ask::Forget(answer) => {
+                let went = move |r: std::io::Result<()>| answer(r.map_err(|e| e.to_string()));
+                let run = self.runs.iter().find(|r| r.footage.is_some());
+                let footage = lock(&self.shelf).clone();
+                match (run, footage) {
+                    (Some(r), _) => drop(r.to.send(Msg::Do(Do::Forget(Box::new(went))))),
+                    (None, Some(f)) => went(f.clear()),
+                    _ => went(Ok(())),
+                }
+            }
+            Ask::Background(b) => {
+                self.face.no_card &= b.on || self.face.settings.replay;
+                if self.told && b.on && !self.face.background.on && self.paused {
+                    let _ = self.hold(false);
+                }
+                self.told = true;
+                if b != self.face.background {
+                    self.held = None;
+                }
+                self.face.background = b;
+                self.stock();
+            }
+            Ask::All(s, b) => {
+                self.take(Ask::Set(s));
+                self.take(Ask::Background(b));
+            }
+            Ask::Hold(on, answer) => answer(match self.face.background.on {
+                true => self.hold(on),
+                false => Err("Background recording is off.".into()),
+            }),
+            Ask::Dark(d) => self.dark = d,
+            Ask::Kept => {}
             Ask::Save(answer) => {
                 let run = self.runs.iter().find(|r| r.replay.is_some());
                 answer(match run {
@@ -234,11 +531,12 @@ impl Live {
                         let _ = r.to.send(Msg::Do(Do::Save(self.names("Replay"))));
                         Ok(())
                     }
+                    None if self.face.background.on => Err("Nothing is being kept at the moment.".into()),
                     None => Err("Instant replay is off.".into()),
                 });
             }
             Ask::Set(s) => {
-                self.face.no_card &= s.replay;
+                self.face.no_card &= s.replay || self.face.background.on;
                 let was = std::mem::replace(&mut self.face.settings, s).hear;
                 // Whoever switches the microphone off means now, not after the recording. What was chosen for this one alone stays.
                 for (from, to, which) in [(was.system, s.hear.system, Which::System), (was.microphone, s.hear.microphone, Which::Microphone)] {
@@ -282,6 +580,92 @@ impl Live {
         Box::new(move || place(&folder, &name(what, now())))
     }
 
+    /// Everything up to now goes into the footage, and then whoever asked is told up to where that is.
+    fn cut(&self, told: crate::reel::Told) {
+        match self.runs.iter().find(|r| r.footage.is_some()) {
+            Some(r) => drop(r.to.send(Msg::Do(Do::Cut(told)))),
+            None => told(lock(&self.shelf).as_ref().and_then(|f| f.list().sessions.last().map(|s| s.to)).unwrap_or(0)),
+        }
+    }
+    /// Saves a part of the footage in the folder of the videos, and puts a mark where it ends.
+    fn clip(&mut self, from: u64, to: u64, start: Start, what: &'static str, answer: Clipped) {
+        let Some(footage) = lock(&self.shelf).clone() else { return answer(Err("There is no footage.".into())) };
+        self.storing += 1;
+        let (store, back, folder) = (self.store.clone(), self.to.clone(), self.folder.clone());
+        std::thread::spawn(move || {
+            let made = clips::save(&footage, from, to, start, &folder, &name(what, now())).map_err(|e| e.to_string());
+            let r = made.and_then(|all| {
+                all.into_iter()
+                    .map(|s| {
+                        let id = add(&store, &s.path)?;
+                        let _ = footage.mark(Mark::new(Kind::Clip, now(), Some(s.path.to_string_lossy().into_owned())), s.to.saturating_sub(1));
+                        Ok(id)
+                    })
+                    .collect::<Result<Vec<u64>, String>>()
+            });
+            answer(r.clone());
+            let _ = back.send(Ask::Clipped(r));
+        });
+    }
+
+    fn hold(&mut self, on: bool) -> Result<(), String> {
+        let Some(data) = &self.data else { return Err("Background recording is off.".into()) };
+        let path = data.join(HOLD);
+        self.paused = on;
+        let done = match on {
+            true => std::fs::write(&path, b""),
+            false => std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+        };
+        done.map_err(|e| format!("This could not be kept for the next start: {e}"))
+    }
+    /// Has the footage of the folder that is set ready, if there is any, and sees to its limits.
+    fn stock(&mut self) {
+        let Some(data) = &self.data else { return };
+        let root = self.face.background.folder.clone().unwrap_or_else(|| data.join("footage"));
+        let there = lock(&self.shelf).clone();
+        if let Some(f) = there {
+            if root == self.root {
+                return f.limit(self.face.background.bounds());
+            }
+            // Whoever still writes to it finishes that first.
+            self.runs.iter_mut().filter(|r| r.footage.is_some()).for_each(stop_footage);
+            (*lock(&self.shelf), self.kept) = (None, None);
+            f.retire();
+        }
+        self.root = root;
+        if Footage::is_in(&self.root) {
+            // If that fails and it is wanted, it is said then.
+            let _ = self.shelve();
+        }
+    }
+    fn shelve(&mut self) -> Result<Footage, String> {
+        if let Some(f) = lock(&self.shelf).clone() {
+            return Ok(f);
+        }
+        match (&self.face.background.folder, &self.data) {
+            (None, Some(_)) => std::fs::create_dir_all(&self.root).map_err(|e| e.to_string())?,
+            _ if !mantel_protocol::files::on_drive(&self.root) || !self.root.is_dir() => return Err("The folder for the footage is not there.".into()),
+            _ => {}
+        }
+        let f = Footage::open_with(&self.root, self.face.background.bounds(), self.world.free()).map_err(|e| e.to_string())?;
+        let to = Mutex::new(self.to.clone());
+        self.kept = Some(f.watch(move |_| drop(lock(&to).send(Ask::Kept))));
+        *lock(&self.shelf) = Some(f.clone());
+        Ok(f)
+    }
+    /// Tries again to write footage if it is time.
+    fn again(&mut self) {
+        let Some((why, at)) = &self.held else { return };
+        if *at > Instant::now() {
+            return;
+        }
+        let full = *why == Back::Full && lock(&self.shelf).as_ref().is_some_and(|f| !f.room(true));
+        self.held = full.then(|| (Back::Full, Instant::now() + AGAIN));
+    }
+    fn cannot(&mut self, why: Back) {
+        self.held = Some((why, Instant::now() + AGAIN));
+    }
+
     fn start(&mut self, source: Source, hear: Hear) -> Result<(), String> {
         if self.quitting {
             return Err("Recording is ending.".into());
@@ -290,10 +674,10 @@ impl Live {
             return Err("Something is being recorded already.".into());
         }
         // The replay looks at the same thing already, so it is only encoded once.
-        let at = match self.runs.iter().position(|r| !r.recording && r.source == source && r.hear == hear) {
+        let at = match self.runs.iter().position(|r| !r.recording && r.source == source && r.hear == hear && r.fits()) {
             Some(i) => i,
             None => {
-                self.open(source, hear, false)?;
+                self.open(source, hear, false, None)?;
                 self.runs.len() - 1
             }
         };
@@ -333,19 +717,20 @@ impl Live {
         Ok(())
     }
 
-    fn open(&mut self, source: Source, hear: Hear, card: bool) -> Result<(), String> {
+    fn open(&mut self, source: Source, hear: Hear, card: bool, like: Option<Like>) -> Result<(), String> {
         let (w, h) = self.world.size(&source).ok_or("It is not there any more.")?;
-        let plan = Plan { shape: Shape::fit(w, h, 60), hear, kind: self.world.kind(), card };
+        let (fps, bits) = (like.map_or(60, |l| l.fps), like.map(|l| l.bits));
+        let plan = Plan { shape: Shape::fit(w, h, fps), bits, hear, kind: self.world.kind(), card };
         let id = self.next;
         self.next += 1;
         let (to, msgs) = channel();
-        let (eyes, tell, back) = (self.world.eyes(&source), to.clone(), Mutex::new(self.to.clone()));
+        let (eyes, tell, back) = (self.world.eyes(&source, fps), to.clone(), Mutex::new(self.to.clone()));
         let thread = std::thread::Builder::new().name("recording".into()).spawn(move || {
             let news = Arc::new(move |n| drop(lock(&back).send(Ask::News(id, n))));
             flow::run(Engine::new(plan, eyes, tell, news, flow::now()), msgs);
         });
         self.threads.push(thread.map_err(|e| e.to_string())?);
-        self.runs.push(Run { id, to, source, hear, replay: None, recording: false, on: Hear::default(), absent: [false; 2], ears: [None, None], lost: false });
+        self.runs.push(Run { id, to, source, hear, replay: None, footage: None, fps, bits, size: (w, h), recording: false, on: Hear::default(), absent: [false; 2], ears: [None, None], lost: false });
         for (on, which) in [(hear.system, Which::System), (hear.microphone, Which::Microphone)] {
             self.listen(self.runs.len() - 1, which, on);
         }
@@ -403,7 +788,15 @@ impl Live {
                 self.face.no_card = true;
                 if let Some(i) = at {
                     self.runs[i].replay = None;
+                    stop_footage(&mut self.runs[i]);
                 }
+            }
+            News::NoFootage(e) => {
+                if let Some(i) = at {
+                    stop_footage(&mut self.runs[i]);
+                }
+                let full = matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded);
+                self.cannot(if full { Back::Full } else { Back::Broken(format!("The footage could not be written: {e}")) });
             }
             News::Nothing => self.face.trouble = Some("There is nothing to save yet.".into()),
             News::Made(m) => {
@@ -447,7 +840,30 @@ impl Live {
     /// Brings the replay to what is wanted, and lets go of what nobody needs.
     fn tidy(&mut self) {
         let s = self.face.settings;
-        let want = s.replay && !self.face.no_card && !self.quitting;
+        let b = &self.face.background;
+        let background = b.on && self.data.is_some();
+        let like = Like { hear: Hear { system: s.hear.system, microphone: b.microphone }, fps: b.fps, bits: b.bits };
+        if background != self.screens.is_some() {
+            self.screens = None;
+            self.dark = false;
+            if background {
+                let to = Mutex::new(self.to.clone());
+                // If Windows does not say it, the screens are always on.
+                let told = self.world.dark(Box::new(move |d| drop(lock(&to).send(Ask::Dark(d)))));
+                self.screens = Some(told.unwrap_or_else(|| Box::new(())));
+            }
+        }
+        let on = background && !self.paused && !self.dark && !self.face.no_card && !self.quitting;
+        if on && self.held.is_none() {
+            match self.shelve() {
+                Ok(f) if f.room(false) => {}
+                Ok(_) => self.cannot(Back::Full),
+                Err(e) => self.cannot(Back::Broken(e)),
+            }
+        }
+        let keeps = (on && self.held.is_none()).then_some(like);
+        // The footage has the last seconds too. What the person has paused is not kept in another way either.
+        let want = s.replay && !self.face.no_card && !self.quitting && !(background && self.held.is_none());
         for i in (0..self.runs.len()).rev() {
             let r = &mut self.runs[i];
             let keep = want && r.replay.is_some();
@@ -455,17 +871,41 @@ impl Live {
                 r.replay = None;
                 let _ = r.to.send(Msg::Do(Do::Replay(None)));
             }
+            if r.footage.is_some() && r.footage != keeps {
+                stop_footage(r);
+            }
             if keep && r.hear == s.hear && r.replay != Some(s.limits) {
                 r.replay = Some(s.limits);
                 let _ = r.to.send(Msg::Do(Do::Replay(r.replay)));
             }
             // With other sound it begins anew, but not in the middle of a recording.
-            if !r.recording && !(keep && r.hear == s.hear) {
+            if !r.recording && r.footage.is_none() && !(keep && r.hear == s.hear) {
                 self.close(i);
             }
         }
+        if let Some(l) = keeps {
+            match self.runs.iter().position(|r| r.footage.is_some()) {
+                Some(i) if !self.runs[i].recording => {
+                    // A recording that was with it may have switched something off.
+                    for (on, which) in [(l.hear.system, Which::System), (l.hear.microphone, Which::Microphone)] {
+                        self.listen(i, which, on);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let footage = lock(&self.shelf).clone();
+                    if let (Some(footage), Ok(())) = (footage, self.open(Source::Main, l.hear, true, Some(l))) {
+                        if let Some(r) = self.runs.last_mut() {
+                            r.footage = Some(l);
+                            let wall = Box::new(|t: i64| (now() as i64 - (flow::now() - t) / 10_000).max(0) as u64);
+                            let _ = r.to.send(Msg::Do(Do::Footage(Some(Footing { footage, wall }))));
+                        }
+                    }
+                }
+            }
+        }
         // Without a screen it is tried again with the next thing that happens.
-        if want && self.runs.iter().all(|r| r.replay.is_none()) && self.open(Source::Main, s.hear, true).is_ok() {
+        if want && self.runs.iter().all(|r| r.replay.is_none()) && self.open(Source::Main, s.hear, true, None).is_ok() {
             if let Some(r) = self.runs.last_mut() {
                 r.replay = Some(s.limits);
                 let _ = r.to.send(Msg::Do(Do::Replay(r.replay)));
@@ -477,7 +917,19 @@ impl Live {
             (g.lost, g.hear, g.silent) = (r.lost, r.on, r.silent());
         }
         self.face.replay = self.runs.iter().any(|r| r.replay.is_some());
+        self.face.back = match self.runs.iter().find(|r| r.footage.is_some()) {
+            _ if !background || self.face.no_card => Back::Off,
+            _ if self.paused => Back::Paused,
+            Some(r) if !r.lost => Back::Runs,
+            _ => self.held.as_ref().map_or(Back::Waits, |h| h.0.clone()),
+        };
+        self.face.kept = lock(&self.shelf).as_ref().map(|f| f.long()).filter(|l| *l > 0).map(|l| l / RATE / 60);
         self.threads.retain(|t| !t.is_finished());
+    }
+}
+fn stop_footage(r: &mut Run) {
+    if r.footage.take().is_some() {
+        let _ = r.to.send(Msg::Do(Do::Footage(None)));
     }
 }
 /// Reads a file that is there and puts it into the list.
@@ -494,6 +946,7 @@ mod tests {
     use super::*;
     use crate::flow::tests::{Made as Screen, Shows};
     use crate::read::tests::Folder;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 
     /// A made-up screen, and devices that only say whether they are there.
@@ -504,6 +957,9 @@ mod tests {
         card: bool,
         /// Whether each of them is listened to now.
         ears: Arc<Mutex<[bool; 2]>>,
+        free: Arc<AtomicU64>,
+        /// Says that the screens are off.
+        dark: Arc<Mutex<Option<Tell>>>,
     }
     struct Ear(Arc<Mutex<[bool; 2]>>, Which);
     impl Drop for Ear {
@@ -515,7 +971,7 @@ mod tests {
         fn size(&self, _: &Source) -> Option<(u32, u32)> {
             Some((320, 180))
         }
-        fn eyes(&self, s: &Source) -> Box<dyn Eyes> {
+        fn eyes(&self, s: &Source, _: u32) -> Box<dyn Eyes> {
             lock(&self.opened).push(*s);
             Box::new(Screen(self.shows.clone()))
         }
@@ -531,6 +987,14 @@ mod tests {
                 D3D_DRIVER_TYPE_WARP
             }
         }
+        fn dark(&self, tell: Box<dyn Fn(bool) + Send + Sync>) -> Option<Box<dyn Any + Send>> {
+            *lock(&self.dark) = Some(tell);
+            None
+        }
+        fn free(&self) -> Box<dyn Fn(&Path) -> u64 + Send> {
+            let f = self.free.clone();
+            Box::new(move |_| f.load(Ordering::Relaxed))
+        }
     }
     struct Set {
         to: Sender<Ask>,
@@ -541,20 +1005,28 @@ mod tests {
         opened: Arc<Mutex<Vec<Source>>>,
         ears: Arc<Mutex<[bool; 2]>>,
         thread: JoinHandle<()>,
-        _dir: Folder,
+        free: Arc<AtomicU64>,
+        dark: Arc<Mutex<Option<Tell>>>,
+        shelf: Shelf,
+        dir: Folder,
     }
     impl Set {
         fn new(name: &str, card: bool) -> Set {
-            let dir = Folder::new(name);
+            Set::of(Folder::new(name), card)
+        }
+        fn of(dir: Folder, card: bool) -> Set {
             let store = Arc::new(Mutex::new(Store::open(&dir.0).unwrap()));
+            let (free, dark) = (Arc::new(AtomicU64::new(u64::MAX)), Arc::new(Mutex::new(None)));
             let (say, faces) = channel();
             let shows = Arc::new(Mutex::new(Shows { at: flow::now(), ..Default::default() }));
             let opened = Arc::new(Mutex::new(vec![]));
             let ears = Arc::new(Mutex::new([false; 2]));
-            let world = Stage { shows: shows.clone(), opened: opened.clone(), microphone: false, card, ears: ears.clone() };
+            let world = Stage { shows: shows.clone(), opened: opened.clone(), microphone: false, card, ears: ears.clone(), free: free.clone(), dark: dark.clone() };
             let (l, to) = Live::new(Box::new(world), store.clone(), Box::new(move |f| drop(say.send(f.clone()))));
+            let l = l.with(&dir.0);
+            let shelf = l.shelf();
             let thread = std::thread::spawn(move || l.run());
-            Set { to, faces, last: Face::default(), store, shows, opened, ears, thread, _dir: dir }
+            Set { to, faces, last: Face::default(), store, shows, opened, ears, thread, free, dark, shelf, dir }
         }
         fn ask(&self, a: impl FnOnce(Answer) -> Ask) -> Result<(), String> {
             let (say, hear) = channel();
@@ -562,8 +1034,9 @@ mod tests {
             hear.recv_timeout(Duration::from_secs(10)).unwrap()
         }
         fn until(&mut self, what: &str, f: impl Fn(&Face) -> bool) -> Face {
+            let end = Instant::now() + Duration::from_secs(20);
             while !f(&self.last) {
-                self.last = self.faces.recv_timeout(Duration::from_secs(15)).unwrap_or_else(|_| panic!("{what} did not come: {:?}", self.last));
+                self.last = self.faces.recv_timeout(end.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("{what} did not come: {:?}", self.last));
             }
             self.last.clone()
         }
@@ -571,7 +1044,8 @@ mod tests {
         fn replay(&mut self, hear: Hear) -> bool {
             self.to.send(Ask::Set(Settings { replay: true, hear, ..Settings::default() })).unwrap();
             self.until("the replay", |f| f.replay || f.no_card);
-            std::thread::sleep(Duration::from_millis(1500));
+            // An encoder can take a while to begin when others do so too.
+            std::thread::sleep(Duration::from_millis(3000));
             self.to.send(Ask::Changed).unwrap();
             self.last = self.faces.try_iter().last().unwrap_or(self.last.clone());
             if self.last.no_card {
@@ -587,6 +1061,173 @@ mod tests {
     }
     const QUIET: Hear = Hear { system: false, microphone: false };
 
+    const BACK: Background = Background { on: true, long: 3600 * RATE, bytes: 50 << 30, bits: 20_000_000, fps: 60, microphone: false, folder: None };
+    impl Set {
+        /// With background recording on. False if there is no encoder on the card.
+        fn background(&mut self, b: Background) -> bool {
+            self.to.send(Ask::All(Settings { hear: QUIET, ..Settings::default() }, b)).unwrap();
+            self.until("background recording", |f| f.back != Back::Off || f.no_card);
+            if self.last.back == Back::Runs {
+                self.lasts(1, 1.0);
+            }
+            self.now();
+            if self.last.no_card {
+                eprintln!("no encoder on the card");
+            }
+            !self.last.no_card
+        }
+        /// Waits until there are so many runs, and the last of them has so many seconds. An encoder can take a while to begin.
+        fn lasts(&self, runs: usize, seconds: f64) {
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                self.fresh();
+                let l = self.footage().list();
+                if l.sessions.len() >= runs && l.sessions.last().is_some_and(|s| (s.to - s.from) as f64 >= seconds * RATE as f64) {
+                    return;
+                }
+                assert!(Instant::now() < end, "{l:?}");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        fn now(&mut self) -> Face {
+            self.to.send(Ask::Changed).unwrap();
+            self.last = self.faces.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            self.last = self.faces.try_iter().last().unwrap_or(self.last.clone());
+            self.last.clone()
+        }
+        fn footage(&self) -> Footage {
+            lock(&self.shelf).clone().expect("there is footage")
+        }
+        fn fresh(&self) {
+            let (say, hear) = channel();
+            self.to.send(Ask::Fresh(Box::new(move || say.send(()).unwrap()))).unwrap();
+            hear.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    }
+
+    #[test]
+    fn background_recording_saves_the_last_seconds_with_one_encoder() {
+        let mut s = Set::new("back", true);
+        if !s.background(BACK) {
+            return;
+        }
+        s.ask(|a| Ask::Mark(Mark::new(Kind::Marker, now(), None), a)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        // Instant replay is off, and it can be saved all the same.
+        s.ask(Ask::Save).unwrap();
+        let f = s.until("the clip", |f| f.saved.is_some());
+        assert_eq!((f.back, f.replay, f.trouble), (Back::Runs, false, None));
+        let e = lock(&s.store).get(f.saved.unwrap()).unwrap().clone();
+        assert!(e.file.starts_with("Replay") && (0.5..3.0).contains(&e.seconds), "{e:?}");
+        let l = s.footage().list();
+        assert_eq!(l.marks.iter().map(|m| m.kind).collect::<Vec<_>>(), [Kind::Marker, Kind::Clip]);
+        assert!(l.marks[1].file.as_ref().is_some_and(|f| f.ends_with(&e.file)));
+        assert!(now().abs_diff(l.wall(l.marks[0].at).unwrap()) < 5000);
+        // It is good enough for a recording of this small screen, which needs no other encoder.
+        s.ask(|a| Ask::Start(Source::Main, QUIET, a)).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        s.ask(Ask::Stop).unwrap();
+        s.until("the recording", |f| f.going.is_none() && f.saved.is_some_and(|id| id != e.id));
+        assert_eq!(lock(&s.opened).len(), 1);
+        // With fewer bits it is not.
+        s.to.send(Ask::Background(Background { bits: 2_000_000, ..BACK })).unwrap();
+        s.ask(|a| Ask::Start(Source::Main, QUIET, a)).unwrap();
+        s.now();
+        assert_eq!(lock(&s.opened).len(), 3);
+        // The part between two places, as the window asks for it.
+        s.fresh();
+        let l = s.footage().list();
+        let (say, hear) = channel();
+        let to = l.sessions[0].from + RATE / 2;
+        s.to.send(Ask::Clip(l.sessions[0].from, to, Box::new(move |r| drop(say.send(r))))).unwrap();
+        let ids = hear.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+        assert!((lock(&s.store).get(ids[0]).unwrap().seconds - 0.5).abs() < 0.03);
+        s.ask(Ask::Forget).unwrap();
+        assert!(s.footage().list().sessions.is_empty());
+        s.end();
+    }
+    #[test]
+    fn a_pause_of_background_recording_survives_a_restart() {
+        let mut s = Set::new("back-pause", true);
+        if !s.background(BACK) {
+            return;
+        }
+        // With instant replay on, that does not go on instead.
+        s.to.send(Ask::Set(Settings { hear: QUIET, replay: true, ..Settings::default() })).unwrap();
+        s.ask(|a| Ask::Hold(true, a)).unwrap();
+        let f = s.until("the pause", |f| f.back == Back::Paused);
+        assert!(!f.replay && s.ask(Ask::Save).is_err());
+        assert!(s.ask(|a| Ask::Mark(Mark::new(Kind::Marker, now(), None), a)).is_err());
+        s.to.send(Ask::Quit).unwrap();
+        let Set { thread, dir, shelf, .. } = s;
+        thread.join().unwrap();
+        *lock(&shelf) = None;
+
+        let mut s = Set::of(dir, true);
+        s.to.send(Ask::All(Settings { hear: QUIET, ..Settings::default() }, BACK)).unwrap();
+        let f = s.until("the settings", |f| f.background.on);
+        assert_eq!((f.back, f.kept), (Back::Paused, Some(0)), "what was recorded is still there");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(lock(&s.opened).is_empty(), "nothing is looked at");
+        s.ask(|a| Ask::Hold(false, a)).unwrap();
+        s.until("the rest", |f| f.back == Back::Runs);
+        // Paused, switched off and on again by the person: that is a wish to record.
+        s.ask(|a| Ask::Hold(true, a)).unwrap();
+        for on in [false, true] {
+            s.to.send(Ask::Background(Background { on, ..BACK })).unwrap();
+        }
+        s.until("a new start", |f| f.background.on && f.back == Back::Runs);
+        s.end();
+    }
+    #[test]
+    fn background_recording_waits_for_room_and_for_the_screen() {
+        let mut s = Set::new("back-room", true);
+        if !s.background(BACK) {
+            return;
+        }
+        lock(&s.dark).as_ref().unwrap()(true);
+        s.until("the dark", |f| f.back == Back::Waits);
+        std::thread::sleep(Duration::from_millis(400));
+        lock(&s.dark).as_ref().unwrap()(false);
+        s.until("the light", |f| f.back == Back::Runs);
+        s.lasts(2, 0.1);
+        let l = s.footage().list();
+        assert_eq!(l.sessions.len(), 2, "that is a gap");
+        assert!((300..3000).contains(&l.sessions[1].gap.unwrap()), "{l:?}");
+        // Another program fills the disk. It is seen with the next video that is finished.
+        s.free.store(5 << 30, Ordering::Relaxed);
+        s.fresh();
+        s.until("the end of it", |f| f.back == Back::Full);
+        assert!(s.ask(Ask::Save).is_err());
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(s.now().back, Back::Full);
+        s.free.store(20 << 30, Ordering::Relaxed);
+        s.until("the rest", |f| f.back == Back::Runs);
+        s.end();
+    }
+    #[test]
+    fn a_folder_that_is_not_there_is_said_and_tried_again() {
+        let mut s = Set::new("back-folder", true);
+        let there = s.dir.0.join("away");
+        if !s.background(Background { folder: Some(there.clone()), ..BACK }) {
+            return;
+        }
+        assert!(matches!(&s.last.back, Back::Broken(w) if w.contains("not there")), "{:?}", s.last.back);
+        std::fs::create_dir(&there).unwrap();
+        std::fs::write(there.join("holiday.mp4"), b"mine").unwrap();
+        s.until("the folder", |f| f.back == Back::Runs);
+        std::thread::sleep(Duration::from_millis(500));
+        s.fresh();
+        s.ask(Ask::Forget).unwrap();
+        assert_eq!(std::fs::read(there.join("holiday.mp4")).unwrap(), b"mine");
+        // Another folder: what is in the old one stays there.
+        s.fresh();
+        s.to.send(Ask::Background(BACK)).unwrap();
+        s.until("the other folder", |f| f.background.folder.is_none() && f.back == Back::Runs);
+        assert!(s.dir.0.join("footage").join(crate::footage::NAME).is_dir());
+        s.end();
+    }
     #[test]
     fn a_recording_from_start_to_list() {
         let mut s = Set::new("live", false);
@@ -705,7 +1346,7 @@ mod tests {
         let on = Settings { replay: true, hear: QUIET, ..Settings::default() };
         s.to.send(Ask::Set(on)).unwrap();
         let f = s.until("the replay", |f| f.replay || f.no_card);
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(4000));
         s.to.send(Ask::Changed).unwrap();
         let f = if f.no_card { f } else { s.faces.try_iter().last().unwrap_or(f) };
         if f.no_card {

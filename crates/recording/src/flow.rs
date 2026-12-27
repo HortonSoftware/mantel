@@ -1,7 +1,9 @@
 //! What runs while something is recorded or kept for a replay: pictures of one source and the sound go through one encoder each, and
 //! from there into a file, into the memory of the replay, or both. All of it happens on one thread that sleeps until something comes.
 use crate::aac::Aac;
+use crate::footage::{Footage, Mark};
 use crate::gpu::{Draw, Gpu};
+use crate::reel::{self, Reel};
 use crate::ring::{Limits, Ring};
 use crate::step::{self, place, Lane};
 use crate::tape::{Hear, Job, Keeper, Made, Sound, To, LEAST};
@@ -42,6 +44,8 @@ pub trait Look {
 #[derive(Clone, Copy, Debug)]
 pub struct Plan {
     pub shape: Shape,
+    /// How many bits a second it is to have, if not the usual number for its size.
+    pub bits: Option<u32>,
     pub hear: Hear,
     pub kind: D3D_DRIVER_TYPE,
     /// Rather nothing than the processor. For the replay, which runs all the time.
@@ -65,8 +69,21 @@ pub enum Do {
     Ended,
     Replay(Option<Limits>),
     Save(Names),
+    /// Background recording: everything goes into the footage as well, or no more.
+    Footage(Option<Footing>),
+    /// Brings all up to now into the footage, and then says up to where it goes.
+    Cut(reel::Told),
+    /// At this moment of the clock of the pictures.
+    Mark(i64, Mark),
+    /// Deletes all footage and goes on.
+    Forget(reel::Went),
     /// Finishes what is being recorded, and ends.
     End,
+}
+pub struct Footing {
+    pub footage: Footage,
+    /// The clock on the wall at a moment of the clock of the pictures.
+    pub wall: Box<dyn Fn(i64) -> u64 + Send>,
 }
 pub type Names = Box<dyn FnMut() -> PathBuf + Send>;
 
@@ -89,8 +106,10 @@ pub enum News {
     Slept(i64),
     /// The window or the screen is gone.
     Gone,
-    /// The replay needs an encoder on the graphics card, and there is none.
+    /// What runs all the time needs an encoder on the graphics card, and there is none.
     NoCard,
+    /// The footage could not be written, and nothing more goes into it.
+    NoFootage(std::io::Error),
 }
 pub type Hears = Arc<dyn Fn(News) + Send + Sync>;
 
@@ -127,6 +146,15 @@ struct Filed {
     told: bool,
 }
 
+/// Where background recording goes.
+struct Foot {
+    reel: Reel,
+    /// It was told to end, and waits for what belongs to the time before this moment.
+    ends: Option<i64>,
+    /// Somebody waits for a key since this moment.
+    cut: Option<i64>,
+}
+
 pub struct Engine {
     plan: Plan,
     eyes: Box<dyn Eyes>,
@@ -152,6 +180,7 @@ pub struct Engine {
     heard: i64,
     file: Option<Filed>,
     ring: Option<Ring>,
+    foot: Option<Foot>,
     saves: Vec<(i64, Names)>,
     /// The replay was switched off, but something is still to be saved from it.
     off: bool,
@@ -190,6 +219,7 @@ impl Engine {
             heard: 0,
             file: None,
             ring: None,
+            foot: None,
             saves: vec![],
             off: false,
             over: false,
@@ -209,6 +239,7 @@ impl Engine {
             let encoder = Encoder::new(
                 &gpu,
                 self.plan.shape,
+                self.plan.bits,
                 Arc::new(move |s| {
                     let _ = said.lock().unwrap().send(Msg::Encoder(turn, s));
                 }),
@@ -229,6 +260,9 @@ impl Engine {
                     (self.news)(News::Found);
                 }
                 self.lost = false;
+                if let Some(f) = self.foot.as_ref().filter(|f| f.ends.is_none()) {
+                    f.reel.resume(now);
+                }
                 self.rig = Some(r);
                 self.seen(now);
             }
@@ -238,6 +272,10 @@ impl Engine {
     /// Without the device the sound goes on, and the last picture stays until there is one again.
     fn fail(&mut self, now: i64) {
         self.rig = None;
+        // Nobody wants hours of a picture that is not there any more.
+        if let Some(f) = self.foot.as_ref().filter(|f| f.ends.is_none()) {
+            f.reel.pause(now);
+        }
         self.retry = now + self.wait;
         self.wait = (self.wait * 2).min(30 * SECOND);
         if !self.lost {
@@ -246,7 +284,7 @@ impl Engine {
         self.lost = true;
     }
     fn wanted(&self) -> bool {
-        self.ring.is_some() || self.file.as_ref().is_some_and(|f| f.state == State::Runs)
+        self.ring.is_some() || self.foot.as_ref().is_some_and(|f| f.ends.is_none()) || self.file.as_ref().is_some_and(|f| f.state == State::Runs)
     }
     fn interval(&self) -> i64 {
         SECOND / self.rig.as_ref().map_or(self.plan.shape, |r| r.encoder.shape).fps as i64
@@ -273,6 +311,10 @@ impl Engine {
         }
         if let Some(r) = &mut self.ring {
             *r = Ring::new(r.limits);
+        }
+        if let Some(f) = self.foot.as_ref().filter(|f| f.ends.is_none()) {
+            f.reel.pause(was);
+            f.reel.resume(now);
         }
         if let Some(f) = self.file.as_ref().filter(|f| f.state == State::Runs) {
             f.keeper.put(To::Pause(was));
@@ -349,12 +391,64 @@ impl Engine {
                 }
             }
             Do::Save(name) => self.saves.push((now, name)),
+            Do::Footage(Some(f)) if self.foot.is_none() => self.footing(f, now),
+            Do::Footage(Some(_)) => {}
+            Do::Footage(None) => self.unfoot(now),
+            Do::Cut(told) => {
+                if let Some(f) = &mut self.foot {
+                    f.reel.cut(now, told);
+                    if f.ends.is_none() {
+                        f.cut = Some(now);
+                        self.want = true;
+                    }
+                }
+            }
+            Do::Mark(at, m) => {
+                if let Some(f) = &self.foot {
+                    f.reel.mark(at - self.zero, m);
+                }
+            }
+            Do::Forget(went) => {
+                if let Some(f) = &self.foot {
+                    f.reel.forget(went);
+                    self.want = true;
+                }
+            }
             Do::End => {
+                self.unfoot(now);
                 self.stop(now);
                 self.over = true;
             }
         }
         self.put(now);
+    }
+    fn footing(&mut self, f: Footing, now: i64) {
+        let (news, zero, wall) = (self.news.clone(), self.zero, f.wall);
+        let made = Reel::new(reel::Job {
+            footage: f.footage,
+            size: (self.plan.shape.w, self.plan.shape.h),
+            fps: self.plan.shape.fps,
+            hear: self.plan.hear,
+            from: now,
+            wall: Box::new(move |t| wall(t + zero)),
+            trouble: Box::new(move |e| news(News::NoFootage(e))),
+        });
+        match made {
+            Ok(reel) => {
+                if !self.config.is_empty() {
+                    reel.config(&self.config);
+                }
+                self.foot = Some(Foot { reel, ends: None, cut: None });
+                self.want = true;
+            }
+            Err(e) => (self.news)(News::NoFootage(e)),
+        }
+    }
+    fn unfoot(&mut self, now: i64) {
+        if let Some(f) = self.foot.as_mut().filter(|f| f.ends.is_none()) {
+            f.reel.pause(now);
+            f.ends = Some(now);
+        }
     }
     /// Lets go of the replay, but not before what was asked for is saved. Its last sound may still be on the way.
     fn forget(&mut self) {
@@ -392,6 +486,7 @@ impl Engine {
         }
         if self.plan.card && self.file.is_none() && !r.encoder.on_the_card() {
             self.ring = None;
+            self.unfoot(now);
             return (self.news)(News::NoCard);
         }
         let draws = r.look.draws(r.encoder.shape);
@@ -400,7 +495,9 @@ impl Engine {
         }
         let time = if self.want { now } else { self.fresh.unwrap_or(now) }.max(self.last + 1);
         // More often while something moves: a replay and a cut can begin only at a key. For a still screen it would be nearly all it costs.
-        let key = self.want || time - self.key >= if self.fresh.is_some() { 2 * SECOND } else { 5 * SECOND };
+        // Footage alone needs only one for each of its videos.
+        let still = if self.ring.is_none() && self.file.is_none() { reel::LONG } else { 5 * SECOND };
+        let key = self.want || time - self.key >= if self.fresh.is_some() { 2 * SECOND } else { still };
         let done = r.encoder.put(&r.gpu, Input::Draws(&draws), time, key);
         drop(draws);
         if done.is_err() {
@@ -432,10 +529,19 @@ impl Engine {
                 if let Some(f) = &self.file {
                     f.keeper.put(To::Config(self.config.clone()));
                 }
+                if let Some(f) = &self.foot {
+                    f.reel.config(&self.config);
+                }
             }
             let p = Arc::new(p);
             if let Some(ring) = self.ring.as_mut().filter(|_| p.time >= self.woke) {
                 ring.video(&p);
+            }
+            if let Some(f) = &mut self.foot {
+                if p.key && f.cut.is_some_and(|c| p.time >= c) {
+                    f.cut = None;
+                }
+                f.reel.video(&p);
             }
             if let Some(f) = &mut self.file {
                 if p.key && p.time >= f.from && !f.told {
@@ -465,6 +571,9 @@ impl Engine {
             if let Some(r) = &mut self.ring {
                 r.sound(&s);
             }
+            if let Some(f) = &self.foot {
+                f.reel.sound(&s);
+            }
             if let Some(f) = &self.file {
                 f.keeper.put(To::Sound(s));
             }
@@ -475,13 +584,14 @@ impl Engine {
     pub fn tick(&mut self, at: i64) -> Option<i64> {
         let now = at - self.zero;
         self.wake(now);
-        if self.rig.is_none() && now >= self.retry && (self.file.is_some() || self.ring.is_some()) {
+        if self.rig.is_none() && now >= self.retry && (self.file.is_some() || self.wanted()) {
             self.build(now);
         }
         if self.rig.as_ref().is_some_and(|r| r.look.gone()) {
             (self.news)(News::Gone);
             self.stop(now);
             self.forget();
+            self.unfoot(now);
             (self.rig, self.retry) = (None, i64::MAX);
         }
         // A driver that hangs says nothing.
@@ -493,13 +603,26 @@ impl Engine {
         let empty = self.rig.as_ref().is_none_or(|r| r.inside == 0);
         let here = |t: i64| (self.lanes.is_empty() || step::time((self.heard - INSIDE) * PACKET) >= t) && empty || now > t + 2 * SECOND;
         let ends = self.file.as_ref().and_then(|f| if let State::Ends(t) = f.state { Some(t) } else { None }).filter(|t| here(*t));
+        let left = self.foot.as_ref().and_then(|f| f.ends).filter(|t| here(*t));
         let (ready, later) = std::mem::take(&mut self.saves).into_iter().partition(|s| here(s.0));
         self.saves = later;
         if let Some((t, f)) = ends.and_then(|t| Some((t, self.file.take()?))) {
             self.write(f.keeper, t);
         }
+        // No key comes at the moment. What there is ends without one.
+        if let Some(f) = self.foot.as_mut() {
+            if let Some(c) = f.cut.take_if(|c| now - *c > 2 * SECOND) {
+                f.reel.pause(c);
+                f.reel.resume(now);
+                self.want = true;
+            }
+        }
         let ready: Vec<(i64, Names)> = ready;
         ready.into_iter().for_each(|(t, name)| self.save(t, name));
+        if let Some(f) = left.and_then(|_| self.foot.take()) {
+            self.disks.retain(|d| !d.is_finished());
+            self.disks.extend(f.reel.finish());
+        }
         if self.off {
             self.forget();
         }
@@ -517,7 +640,7 @@ impl Engine {
         if self.rig.is_none() {
             next = next.min(self.retry);
         }
-        if !self.lanes.is_empty() || matches!(&self.file, Some(f) if matches!(f.state, State::Ends(_))) || !self.saves.is_empty() {
+        if !self.lanes.is_empty() || matches!(&self.file, Some(f) if matches!(f.state, State::Ends(_))) || self.foot.as_ref().is_some_and(|f| f.ends.or(f.cut).is_some()) || !self.saves.is_empty() {
             next = next.min(now + SECOND / 10);
         }
         Some(next.max(now + 10_000) + self.zero)
@@ -546,7 +669,7 @@ impl Engine {
     }
     /// It was told to end, and everything is written.
     pub fn done(&self) -> bool {
-        self.over && self.file.is_none() && self.saves.is_empty()
+        self.over && self.file.is_none() && self.foot.is_none() && self.saves.is_empty()
     }
     /// How much the replay holds.
     pub fn kept(&self) -> usize {
@@ -647,7 +770,7 @@ pub(crate) mod tests {
             let (say, news) = channel();
             let say = Mutex::new(say);
             let shows = Arc::new(Mutex::new(Shows { at: START, ..Default::default() }));
-            let plan = Plan { shape: Shape { w: 320, h: 180, fps: 30 }, hear, kind: D3D_DRIVER_TYPE_WARP, card: false };
+            let plan = Plan { shape: Shape { w: 320, h: 180, fps: 30 }, bits: None, hear, kind: D3D_DRIVER_TYPE_WARP, card: false };
             let hears: Hears = Arc::new(move |n| say.lock().unwrap().send(n).unwrap());
             let e = Engine::new(plan, Box::new(Made(shows.clone())), tell, hears, START);
             Set { e, rx, news, shows, now: START, dir: Folder::new(name), ppm: 0.0, given: 0, clicks: true, lit: START }
@@ -935,6 +1058,44 @@ pub(crate) mod tests {
         }
     }
     #[test]
+    fn footage_has_gaps_where_nothing_was_to_be_seen() {
+        use crate::footage::{Footage, Kind, Limits as Bounds, RATE};
+        let mut s = Set::new("foot", Hear { system: true, microphone: false });
+        let footage = Footage::open(&s.dir.0, Bounds { long: 3600 * RATE, bytes: 1 << 40, floor: 0 }).unwrap();
+        s.act(Do::Footage(Some(Footing { footage: footage.clone(), wall: Box::new(|t| (t / 10_000) as u64) })));
+        for i in 1..=24 {
+            s.pass(0.5);
+            s.show(i);
+        }
+        s.act(Do::Mark(s.now - SECOND, Mark::new(Kind::Marker, 1, None)));
+        s.sleep(3600);
+        s.pass(2.0);
+        // The screen is gone for a while, and with it the pictures.
+        s.shows.lock().unwrap().refuses = 1;
+        let turn = s.e.turn;
+        s.e.take(Msg::Encoder(turn, Said::Broken), s.now);
+        s.pass(3.0);
+        s.show(29);
+        s.pass(1.0);
+        s.act(Do::End);
+        s.pass(0.5);
+        assert!(s.e.done());
+        s.e.disks.drain(..).for_each(|d| d.join().unwrap());
+        let l = footage.list();
+        let long: Vec<f64> = l.sessions.iter().map(|s| (s.to - s.from) as f64 / RATE as f64).collect();
+        assert_eq!(long.len(), 3, "{l:?}");
+        assert!((long[0] - 12.0).abs() < 0.05 && (long[1] - 2.0).abs() < 0.05 && (long[2] - 2.5).abs() < 0.1, "{long:?}");
+        assert!(l.sessions[1].gap.unwrap().abs_diff(3_600_000) < 100 && l.sessions[2].gap.unwrap().abs_diff(1500) < 100);
+        assert!((l.marks[0].at as f64 / RATE as f64 - 11.0).abs() < 0.05);
+        // The click is heard when its picture is seen, in the middle of it as well.
+        let p = crate::clips::piece(&footage, 5 * RATE, 11 * RATE).unwrap();
+        let (mut r, pcm) = (p.pictures(Form::Colours).unwrap(), p.sound().unwrap());
+        let f: Vec<_> = std::iter::from_fn(|| r.frame().unwrap()).map(|f| (f.time, number(&f))).collect();
+        let seen = f.iter().find(|f| f.1 == 20).unwrap().0 as f64 / SECOND as f64;
+        let heard = onset(&pcm, ((seen - 0.2) * 48_000.0) as usize) as f64 / 48_000.0;
+        assert!((seen - heard).abs() < 0.002, "{seen} {heard}");
+    }
+    #[test]
     fn a_replay_that_was_asked_for_is_saved_although_it_is_switched_off() {
         let mut s = Set::new("off", Hear { system: true, microphone: false });
         s.act(Do::Replay(Some(Limits { seconds: 60, bytes: 50 << 20 })));
@@ -953,7 +1114,7 @@ pub(crate) mod tests {
         let (say, news) = channel();
         let say = Mutex::new(say);
         let shows = Arc::new(Mutex::new(Shows { at: now(), ..Default::default() }));
-        let plan = Plan { shape: Shape { w: 320, h: 180, fps: 30 }, hear: Hear::default(), kind: D3D_DRIVER_TYPE_WARP, card: false };
+        let plan = Plan { shape: Shape { w: 320, h: 180, fps: 30 }, bits: None, hear: Hear::default(), kind: D3D_DRIVER_TYPE_WARP, card: false };
         let path = dir.0.join("a.mp4");
         let slow: Names = Box::new(move || {
             std::thread::sleep(Duration::from_millis(400));
