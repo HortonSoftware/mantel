@@ -133,7 +133,11 @@ pub struct Post {
 impl Post {
     /// `data` is the folder that Core gives the module.
     pub fn new(data: PathBuf) -> Arc<Post> {
-        Arc::new(Post { all: Mutex::default(), unfinished: Unfinished::new(data.join("unfinished.txt")), changed: OnceLock::new() })
+        let unfinished = Unfinished::new(data.join("unfinished.txt"));
+        // Core waits only so long for a module, and an old one may lie on a share that is not there.
+        let old = unfinished.clone();
+        std::thread::spawn(move || old.clear());
+        Arc::new(Post { all: Mutex::default(), unfinished, changed: OnceLock::new() })
     }
     /// Called from any thread each time the face is different.
     pub fn on_change(&self, told: impl Fn() + Send + Sync + 'static) {

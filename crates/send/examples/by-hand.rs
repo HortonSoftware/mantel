@@ -23,12 +23,14 @@ fn main() {
         _ => {}
     };
     let servers = |a: &[String]| Servers::new(&a[0], &a[1]).expect("an address");
+    let unfinished = Unfinished::new(std::env::temp_dir().join("mantel-send-by-hand"));
+    unfinished.clear();
     let r = match args.get(2).map(String::as_str) {
         Some("send") if args.len() > 3 => {
             let paths: Vec<PathBuf> = args[3..].iter().map(PathBuf::from).collect();
             Parcel::of(&paths, &stop).and_then(|p| send(&p, &servers(&args), &stop, &tell)).map(|()| None)
         }
-        Some("receive") if args.len() == 5 => receive(&args[3], Path::new(&args[4]), &Unfinished::new(std::env::temp_dir().join("mantel-send-by-hand")), &servers(&args), &stop, &tell),
+        Some("receive") if args.len() == 5 => receive(&args[3], Path::new(&args[4]), &unfinished, &servers(&args), &stop, &tell),
         _ => return eprintln!("by-hand <mailbox> <relay> send <path>... | receive <code> <folder>"),
     };
     match r {

@@ -103,26 +103,40 @@ pub fn downloads() -> Option<PathBuf> {
 
 /// The unfinished things that lie somewhere, on a list. If the program ends in between, the next one takes them away.
 #[derive(Clone)]
-pub struct Unfinished(Arc<(PathBuf, Mutex<Vec<String>>)>);
+pub struct Unfinished(Arc<Listed>);
+struct Listed {
+    file: PathBuf,
+    all: Mutex<Vec<String>>,
+    /// Those that an earlier program has left.
+    old: Mutex<Vec<String>>,
+}
 
 impl Unfinished {
-    /// `list` is a file of ours. What is on it goes away now.
+    /// `list` is a file of ours.
     pub fn new(list: PathBuf) -> Unfinished {
-        for line in fs::read_to_string(&list).unwrap_or_default().lines() {
-            let path = Path::new(line);
-            // Whoever could change the list must not be able to delete anything with it.
-            if path.is_absolute() && path.file_name().and_then(|n| n.to_str()).is_some_and(ours) {
-                remove(path);
+        let old = fs::read_to_string(&list).unwrap_or_default();
+        // Whoever could change the list must not be able to delete anything with it.
+        let old = old.lines().filter(|l| Path::new(l).is_absolute() && Path::new(l).file_name().and_then(|n| n.to_str()).is_some_and(ours));
+        let old: Vec<String> = old.map(String::from).collect();
+        let all = Unfinished(Arc::new(Listed { file: list, all: Mutex::new(old.clone()), old: Mutex::new(old) }));
+        all.change(|_| ());
+        all
+    }
+    /// Takes away what an earlier program has left. What does not go now stays on the list for the next time. A share that is not there
+    /// can take long to say so.
+    pub fn clear(&self) {
+        let old = std::mem::take(&mut *lock(&self.0.old));
+        for path in old {
+            if remove(Path::new(&path)) {
+                self.change(|all| all.retain(|p| *p != path));
             }
         }
-        let _ = fs::remove_file(&list);
-        Unfinished(Arc::new((list, Mutex::default())))
     }
     fn change(&self, how: impl FnOnce(&mut Vec<String>)) {
-        let mut all = lock(&self.0 .1);
+        let mut all = lock(&self.0.all);
         how(&mut all);
         // Without the list something could be left lying, but that is no reason not to receive.
-        let _ = if all.is_empty() { fs::remove_file(&self.0 .0) } else { fs::write(&self.0 .0, all.join("\n")) };
+        let _ = if all.is_empty() { fs::remove_file(&self.0.file) } else { fs::write(&self.0.file, all.join("\n")) };
     }
     fn begin(&self, folder: &Path) -> Part {
         let path = long(folder).join(format!(".mantel-{}.part", hex(&random::<4>())));
@@ -146,12 +160,14 @@ fn ours(name: &str) -> bool {
     let middle = name.strip_prefix(".mantel-").and_then(|n| n.strip_suffix(".part"));
     middle.is_some_and(|m| m.len() == 8 && m.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-fn remove(path: &Path) {
-    let _ = match fs::symlink_metadata(path) {
-        Ok(m) if m.is_dir() => fs::remove_dir_all(path),
-        Ok(_) => fs::remove_file(path),
-        Err(_) => Ok(()),
-    };
+/// Whether it is gone for good.
+fn remove(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => fs::remove_dir_all(path).is_ok(),
+        Ok(_) => fs::remove_file(path).is_ok(),
+        // With a drive that is not connected it only looks like that.
+        Err(e) => e.kind() == io::ErrorKind::NotFound && path.ancestors().last().is_some_and(|root| fs::symlink_metadata(root).is_ok()),
+    }
 }
 
 /// Something unfinished. It goes away with this, unless it got its name.
@@ -195,8 +211,14 @@ impl Part {
 }
 impl Drop for Part {
     fn drop(&mut self) {
-        if !self.done {
-            remove(&self.path);
+        // The virus scanner may have it open for a moment. If it takes longer, it stays on the list for the next start.
+        let mut tries = 0;
+        while !self.done && !remove(&self.path) {
+            tries += 1;
+            if tries == 10 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
         let path = self.path.to_str().map(String::from);
         self.list.change(|all| all.retain(|p| Some(p) != path.as_ref()));
@@ -336,9 +358,38 @@ pub(crate) mod tests {
         fs::write(&list, format!("{}\n{}\n.mantel-00000000.part", fs::read_to_string(&list).unwrap(), to.join("a.txt").display())).unwrap();
         std::mem::forget(p);
         assert!(path.exists());
-        Unfinished::new(list.clone());
+        Unfinished::new(list.clone()).clear();
         assert_eq!(names(&to), ["a (2).txt", "a.txt", "dir.d", "dir.d (2)"]);
         assert!(!list.exists());
+    }
+    #[test]
+    fn a_half_that_does_not_go_away_is_not_forgotten() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let s = Scratch::new();
+        let (list, to) = (s.0.join("list"), s.0.join("to"));
+        fs::create_dir(&to).unwrap();
+        let u = Unfinished::new(list.clone());
+        let (p, f) = u.file(&to).unwrap();
+        drop(f);
+        // Somebody reads it and does not let it be deleted.
+        let held = OpenOptions::new().read(true).share_mode(3).open(p.path()).unwrap();
+        drop(p);
+        assert_eq!((names(&to).len(), list.is_file()), (1, true));
+        // The next start does not get it either, and what comes and goes meanwhile changes nothing about it.
+        let u = Unfinished::new(list.clone());
+        u.clear();
+        drop(u.file(&to).unwrap());
+        assert_eq!((names(&to).len(), list.is_file()), (1, true));
+        drop(held);
+        Unfinished::new(list.clone()).clear();
+        assert_eq!((names(&to).len(), list.is_file()), (0, false));
+
+        // A drive that is not there, and a folder that is gone from one that is.
+        let letter = ('A'..='Z').rev().find(|l| fs::symlink_metadata(format!(r"\\?\{l}:\")).is_err()).unwrap();
+        let away = format!(r"\\?\{letter}:\x\.mantel-00000000.part");
+        fs::write(&list, format!("{away}\n{}", long(&s.0.join("gone").join(".mantel-00000001.part")).display())).unwrap();
+        Unfinished::new(list.clone()).clear();
+        assert_eq!(fs::read_to_string(&list).unwrap(), away);
     }
     /// As long as somebody has a file in it open, Windows does not let a folder have another name.
     #[test]
