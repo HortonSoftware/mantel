@@ -1,14 +1,24 @@
 //! The small window belongs to the browser, and nothing is put into the browser for this: Windows lets one program of the person set
 //! place, layer and shape of the window of another. What the browser draws around the page is cut away.
+//!
+//! The cut alone is not enough. It cuts what the browser paints, but Windows itself draws a title bar, a thin frame and a backdrop
+//! around that, outside the cut and in spite of it. So Windows is told to draw none of the three.
 use crate::place::{Rect, Screen};
 use windows::core::*;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Controls::SetWindowTheme;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The same as the ring that the page draws.
 const ROUND: f32 = 12.0;
+
+/// A window that we have dressed carries this, with the backdrop that it had. So the next one of us can undress it if we have died.
+fn mark() -> HSTRING {
+    HSTRING::from(crate::HOST.name())
+}
 
 /// How far the page lies inside its window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,13 +73,74 @@ impl Small {
         }
         true
     }
+    fn get<T: Default>(self, what: DWMWINDOWATTRIBUTE) -> Option<T> {
+        let mut v = T::default();
+        // SAFETY: the value is as large as is said, and lives through the call.
+        unsafe { DwmGetWindowAttribute(self.hwnd(), what, (&raw mut v).cast(), size_of::<T>() as u32) }.ok().map(|()| v)
+    }
+    fn set(self, what: DWMWINDOWATTRIBUTE, v: i32) {
+        // SAFETY: as above. An older Windows does not know the backdrop, and has none.
+        let _ = unsafe { DwmSetWindowAttribute(self.hwnd(), what, (&raw const v).cast(), 4) };
+    }
+    fn backdrop(self) -> i32 {
+        self.get(DWMWA_SYSTEMBACKDROP_TYPE).unwrap_or(DWMSBT_NONE.0)
+    }
+    /// Whether Windows draws anything around the page by itself.
+    pub fn framed(self) -> bool {
+        self.get::<BOOL>(DWMWA_NCRENDERING_ENABLED).is_some_and(|on| on.as_bool()) || self.backdrop() != DWMSBT_NONE.0
+    }
+    /// Windows draws no title bar, no frame and no backdrop.
+    pub fn bare(self) {
+        // SAFETY: the name lives through the call.
+        let new = unsafe { GetPropW(self.hwnd(), &mark()) }.is_invalid();
+        if !new && !self.framed() {
+            return;
+        }
+        // SAFETY: the name lives through the calls. The value is a number and nothing that would have to be given back.
+        unsafe {
+            if new {
+                let _ = SetPropW(self.hwnd(), &mark(), Some(HANDLE((self.backdrop() + 1) as _)));
+            }
+        }
+        // These two do not wait for the browser, so they come before the window is shown.
+        self.set(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED.0);
+        self.set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE.0);
+        // Without the frame of today, the theme brings an older one, and with every new size the shape of that instead of ours.
+        // SAFETY: the texts live through the call.
+        let _ = unsafe { SetWindowTheme(self.hwnd(), w!(" "), w!(" ")) };
+    }
+    /// The shape that Windows has for it, from its corner. None: the whole window.
+    fn shape(self) -> Option<Rect> {
+        let mut r = RECT::default();
+        // SAFETY: the rectangle lives through the call.
+        (unsafe { GetWindowRgnBox(self.hwnd(), &mut r) }.0 > NULLREGION.0).then(|| rect(r))
+    }
+    /// Only the page can be seen.
+    pub fn is_cut(self, page: &Rect, e: &Edges) -> bool {
+        self.shape() == Some(Rect { x: e.left, y: e.top, w: page.w, h: page.h }) && !self.framed()
+    }
+    /// The browser fills the screen with it. Then it has no frame, and takes no other place either.
+    pub fn full(self) -> bool {
+        // SAFETY: no pointers.
+        unsafe { GetWindowLongPtrW(self.hwnd(), GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0 }
+    }
+    pub fn uncut(self) {
+        if self.shape().is_some_and(|s| (s.w, s.h) != (self.area().w, self.area().h)) {
+            // SAFETY: no pointers but none.
+            unsafe { SetWindowRgn(self.hwnd(), None, true) };
+        }
+    }
     /// So that the page is exactly there, and nothing else of the window can be seen or clicked.
     pub fn place(self, page: &Rect, e: &Edges, scale: f32, new_size: bool) {
+        if self.full() {
+            return;
+        }
         let w = e.around(page);
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         // SAFETY: the region belongs to Windows once it was taken.
         unsafe {
             if new_size {
+                self.bare();
                 let d = (2.0 * ROUND * scale).round() as i32;
                 let cut = CreateRoundRectRgn(e.left, e.top, e.left + page.w + 1, e.top + page.h + 1, d, d);
                 if SetWindowRgn(self.hwnd(), Some(cut), true) == 0 {
@@ -98,8 +169,13 @@ impl Small {
     }
     /// An ordinary window again. Only if it stays although nobody looks after it any more.
     pub fn undress(self) {
-        // SAFETY: no pointers but none.
+        // SAFETY: no pointers but none, and the name lives through the call.
         unsafe {
+            if let Ok(had) = RemovePropW(self.hwnd(), &mark()) {
+                self.set(DWMWA_SYSTEMBACKDROP_TYPE, had.0 as i32 - 1);
+            }
+            self.set(DWMWA_NCRENDERING_POLICY, DWMNCRP_USEWINDOWSTYLE.0);
+            let _ = SetWindowTheme(self.hwnd(), None, None);
             SetWindowRgn(self.hwnd(), None, true);
             let now = GetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE);
             SetWindowLongPtrW(self.hwnd(), GWL_EXSTYLE, now & !(WS_EX_TOOLWINDOW.0 as isize));
@@ -137,23 +213,30 @@ fn child(w: HWND) -> Option<Rect> {
 
 /// The windows of a browser that have a title, shown or not.
 pub fn windows_of(process: u32) -> Vec<Small> {
-    let mut found = (process, vec![]);
+    windows(|w| {
+        let mut p = 0;
+        // SAFETY: the number lives through the call.
+        unsafe { GetWindowThreadProcessId(w.hwnd(), Some(&mut p)) };
+        p == process && !w.full()
+    })
+}
+/// Dressed by one of us that has ended without undressing them.
+pub fn left_over() -> Vec<Small> {
+    // SAFETY: the name lives through the call.
+    windows(|w| !unsafe { GetPropW(w.hwnd(), &mark()) }.is_invalid())
+}
+fn windows(ours: impl Fn(Small) -> bool) -> Vec<Small> {
+    let mut all: Vec<Small> = vec![];
     unsafe extern "system" fn each(w: HWND, to: LPARAM) -> BOOL {
         // SAFETY: `to` is the variable above, for as long as the call lasts.
-        unsafe {
-            let (process, all) = &mut *(to.0 as *mut (u32, Vec<Small>));
-            let mut p = 0;
-            GetWindowThreadProcessId(w, Some(&mut p));
-            let titled = GetWindowLongPtrW(w, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
-            if p == *process && titled && GetWindow(w, GW_OWNER).is_err() && class(w).starts_with("Chrome_WidgetWin") {
-                all.push(Small(w.0 as isize));
-            }
-        }
+        unsafe { (*(to.0 as *mut Vec<Small>)).push(Small(w.0 as isize)) };
         true.into()
     }
     // SAFETY: as above.
-    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut found as isize)) };
-    found.1
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
+    // SAFETY: no pointers.
+    all.retain(|w| ours(*w) && unsafe { GetWindow(w.hwnd(), GW_OWNER) }.is_err() && class(w.hwnd()).starts_with("Chrome_WidgetWin"));
+    all
 }
 
 fn screen(m: HMONITOR) -> Screen {

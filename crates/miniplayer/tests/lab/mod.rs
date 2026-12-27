@@ -19,6 +19,7 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
@@ -51,6 +52,20 @@ impl Hand for Made {
     }
     fn holds(&self) -> bool {
         self.0.lock().unwrap().1
+    }
+}
+
+pub struct Picture {
+    pub w: i32,
+    pub h: i32,
+    px: Vec<u8>,
+}
+impl Picture {
+    /// How many points outside of this part of the window have something painted on them.
+    pub fn around(&self, page: Rect) -> usize {
+        let out = |x: i32, y: i32| x < page.x || y < page.y || x >= page.right() || y >= page.bottom();
+        let all = self.px.chunks_exact(4).enumerate();
+        all.filter(|(i, c)| out(*i as i32 % self.w, *i as i32 / self.w) && c[..3] != [0; 3]).count()
     }
 }
 
@@ -163,6 +178,10 @@ impl Lab {
         let s = self.browser.session(&p);
         self.browser.call("Input.dispatchMouseEvent", Some(&s), json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": held | u32::from(down), "clickCount": clicks }));
     }
+    /// Where the small window was last, as it was written down.
+    pub fn kept(&self) -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(self.folder.join("miniplayer.json")).ok()?).map(|v: Value| v["screens"].clone()).ok()
+    }
     pub fn click(&mut self, x: i32, y: i32) {
         self.mouse("mouseMoved", x, y, 0);
         self.mouse("mousePressed", x, y, 1);
@@ -179,8 +198,9 @@ impl Lab {
     pub fn shot(&mut self, name: &str) {
         self.browser.shot(&self.page.clone(), name);
     }
-    /// The window as Windows has it, with the cut, on a made-up wall.
-    pub fn capture(&self, w: Small, name: &str) {
+    /// The window as Windows has it, with all that is drawn around it, as blue, green, red and one unused. Black
+    /// is where nothing is: Windows says no more than that.
+    pub fn picture(&self, w: Small) -> Picture {
         let a = w.area();
         let mut px = vec![0u8; (a.w * a.h * 4) as usize];
         // SAFETY: the bitmap is as large as the buffer, and everything made here is given back.
@@ -188,20 +208,49 @@ impl Lab {
             let screen = GetDC(None);
             let (dc, bm) = (CreateCompatibleDC(Some(screen)), CreateCompatibleBitmap(screen, a.w, a.h));
             let was = SelectObject(dc, bm.into());
-            let wall = CreateSolidBrush(COLORREF(0x006a4f3a));
-            FillRect(dc, &RECT { left: 0, top: 0, right: a.w, bottom: a.h }, wall);
             // 2: with what the graphics card has painted.
-            let done = PrintWindow(HWND(w.0 as _), dc, PRINT_WINDOW_FLAGS(2));
-            println!("{name}: picture of the window {}", done.as_bool());
+            assert!(PrintWindow(HWND(w.0 as _), dc, PRINT_WINDOW_FLAGS(2)).as_bool());
             let mut i = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: a.w, biHeight: -a.h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
             GetDIBits(dc, bm, 0, a.h as u32, Some(px.as_mut_ptr().cast()), &mut i, DIB_RGB_COLORS);
             SelectObject(dc, was);
-            let _ = (DeleteObject(wall.into()), DeleteObject(bm.into()), DeleteDC(dc), ReleaseDC(None, screen));
+            let _ = (DeleteObject(bm.into()), DeleteDC(dc), ReleaseDC(None, screen));
+        }
+        Picture { w: a.w, h: a.h, px }
+    }
+    /// The same as a file, on a made-up wall.
+    pub fn capture(&self, w: Small, name: &str) {
+        let (mut p, page, all) = (self.picture(w), self.shown_part(w), w.area());
+        let page = Rect { x: page.x - all.x, y: page.y - all.y, ..page };
+        for (i, c) in p.px.chunks_exact_mut(4).enumerate() {
+            let at = |x: i32, y: i32| x >= page.x && x < page.right() && y >= page.y && y < page.bottom();
+            let (x, y) = (i as i32 % p.w, i as i32 / p.w);
+            // The corners are cut from the page too.
+            let corner = (x - page.x).min(page.right() - 1 - x) < 12 && (y - page.y).min(page.bottom() - 1 - y) < 12;
+            if c[..3] == [0; 3] && (!at(x, y) || corner) {
+                c.copy_from_slice(&[0x6a, 0x4f, 0x3a, 255]);
+            }
         }
         let mut b = b"BM".to_vec();
-        b.extend([54 + px.len() as u32, 0, 54, 40, a.w as u32, (-a.h) as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()));
-        b.extend(px);
+        b.extend([54 + p.px.len() as u32, 0, 54, 40, p.w as u32, (-p.h) as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0].iter().flat_map(|v| v.to_le_bytes()));
+        b.extend(p.px);
         std::fs::write(pics().join(format!("{name}.bmp")), b).unwrap();
+    }
+    /// Takes away the shape of the window, from outside, as the browser or another program may.
+    pub fn unshape(&self, w: Small) {
+        // SAFETY: no pointers but none.
+        unsafe { SetWindowRgn(HWND(w.0 as _), None, true) };
+    }
+    /// Lets Windows draw its frame and its backdrop again.
+    pub fn frame(&self, w: Small) {
+        for (what, v) in [(DWMWA_NCRENDERING_POLICY, DWMNCRP_ENABLED.0), (DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_MAINWINDOW.0)] {
+            // SAFETY: the value lives through the call.
+            unsafe { DwmSetWindowAttribute(HWND(w.0 as _), what, (&raw const v).cast(), 4) }.unwrap();
+        }
+    }
+    /// Only to a window of our own browser.
+    pub fn post(&self, w: Small, message: u32, a: usize) {
+        // SAFETY: no pointers.
+        unsafe { PostMessageW(Some(HWND(w.0 as _)), message, WPARAM(a), LPARAM(0)) }.unwrap();
     }
     pub fn kill_relays(&self) {
         let ours = Path::new(env!("CARGO_BIN_EXE_mantel-miniplayer")).file_name().unwrap().to_string_lossy().into_owned();

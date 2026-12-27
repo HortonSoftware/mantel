@@ -3,10 +3,11 @@
 //!
 //! The extension moves the tab, we only dress the window it then has. So whatever ends, somebody is left to clear up: if we are gone,
 //! the extension takes the tab home; if the extension is gone, its page undoes itself and we give the window its frame back.
-use crate::dress::{screen_at, windows_of, Edges, Small};
+use crate::dress::{left_over, screen_at, windows_of, Edges, Small};
 use crate::lock;
 use crate::place::{inside, keep, pull, put, settle, Rect, Screen};
 use crate::store::Store;
+use crate::watch::Watch;
 use mantel_browser::native::{name_of, Host};
 use mantel_browser::{listen, Heard, Voice};
 use mantel_protocol::look::Look;
@@ -14,7 +15,7 @@ use mantel_protocol::pipe::Stopper;
 use serde_json::{json, Value};
 use std::io;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -27,7 +28,12 @@ const GOES: Duration = Duration::from_secs(3);
 /// An extension that has gone may still get the tab home.
 const LOST: Duration = Duration::from_millis(1500);
 const GLIDE: Duration = Duration::from_millis(190);
-const CARE: Duration = Duration::from_millis(250);
+/// A new window is looked after this often as well, until everybody is done with it.
+const YOUNG: Duration = Duration::from_millis(15);
+/// If the browser insists on something else.
+const FIGHT: Duration = Duration::from_millis(250);
+/// What happens to the window is heard. Only that another program puts it below the others is not.
+const CARE: Duration = Duration::from_secs(1);
 
 pub type Answer = Box<dyn FnOnce(Result<(), String>) + Send>;
 
@@ -65,13 +71,15 @@ enum Say {
     Heard(Heard),
     Toggle(Answer),
     Look(Option<Look>),
+    /// Something has happened to this window of the browser.
+    Changed(isize),
     /// Everything home, and answer when it is.
     End(Sender<()>),
 }
 
 #[derive(Clone)]
 pub struct Player {
-    to: Sender<Say>,
+    to: Arc<Sender<Say>>,
     face: Arc<Mutex<Face>>,
     stop: Stopper,
 }
@@ -79,11 +87,16 @@ impl Player {
     /// Fails if another module of this user listens already.
     pub fn start(host: &Host, store: Arc<Mutex<Store>>, hand: Box<dyn Hand>, changed: impl Fn(Face) + Send + 'static) -> io::Result<Player> {
         let (to, from) = channel();
+        let to = Arc::new(to);
         let face = Arc::<Mutex<Face>>::default();
-        let inbox = to.clone();
+        let inbox = Sender::clone(&to);
         let stop = listen(host, move |h| inbox.send(Say::Heard(h)).is_ok())?;
-        let stage = Stage { from, face: face.clone(), changed: Box::new(changed), store, hand, look: None, all: vec![], mini: None, ending: None };
-        std::thread::spawn(move || stage.run());
+        let stage = Stage { from, to: Arc::downgrade(&to), face: face.clone(), changed: Box::new(changed), store, hand, look: None, all: vec![], mini: None, ending: None };
+        std::thread::spawn(move || {
+            // Of one of us that died together with the extension. Whoever listens is the only one, so nobody still needs them.
+            left_over().iter().for_each(|w| w.undress());
+            stage.run();
+        });
         Ok(Player { to, face, stop })
     }
     pub fn face(&self) -> Face {
@@ -133,6 +146,9 @@ struct Mini {
     edges: Edges,
     motion: Option<Motion>,
     cared: Instant,
+    /// Something has happened to the window since.
+    heard: bool,
+    _watch: Option<Watch>,
     /// How often in a row the browser has wanted another place than we.
     refused: u32,
     /// Going home, until then at most.
@@ -141,6 +157,8 @@ struct Mini {
 
 struct Stage {
     from: Receiver<Say>,
+    /// Weak: the end of all others is the end of us.
+    to: Weak<Sender<Say>>,
     face: Arc<Mutex<Face>>,
     changed: Box<dyn Fn(Face) + Send>,
     store: Arc<Mutex<Store>>,
@@ -171,13 +189,18 @@ impl Stage {
         }
     }
     fn next(&mut self) -> Result<Option<Say>, ()> {
-        let Some(m) = &self.mini else { return self.from.recv().map(Some).map_err(drop) };
-        let now = |r: &Receiver<Say>| match r.try_recv() {
-            Ok(s) => Ok(Some(s)),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(()),
+        let Some(m) = &mut self.mini else { return self.from.recv().map(Some).map_err(drop) };
+        // While we move it ourselves, that it has moved is no news.
+        let now = |r: &Receiver<Say>| loop {
+            return match r.try_recv() {
+                Ok(Say::Changed(_)) => continue,
+                Ok(s) => Ok(Some(s)),
+                Err(TryRecvError::Empty) => Ok(None),
+                Err(TryRecvError::Disconnected) => Err(()),
+            };
         };
         if m.motion.is_some() {
+            m.heard = true;
             if let Some(s) = now(&self.from)? {
                 return Ok(Some(s));
             }
@@ -197,8 +220,7 @@ impl Stage {
             }
             return Ok(s);
         }
-        let quick = m.leaves.is_some() || m.since.elapsed() < Duration::from_secs(1);
-        match self.from.recv_timeout(if quick { Duration::from_millis(15) } else { CARE }) {
+        match self.from.recv_timeout(if m.leaves.is_some() { YOUNG } else { m.rest() }) {
             Ok(s) => Ok(Some(s)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(()),
@@ -232,6 +254,11 @@ impl Stage {
             }
             Say::Heard(Heard::Said(id, v)) => self.said(id, &v),
             Say::Look(l) => self.look = l,
+            Say::Changed(w) => {
+                if let Some(m) = self.mini.as_mut().filter(|m| m.window == Some(Small(w))) {
+                    m.heard = true;
+                }
+            }
             Say::Toggle(answer) => match &mut self.mini {
                 Some(m) if m.leaves.is_some() => answer(Ok(())),
                 Some(_) => self.back(Some(answer)),
@@ -270,7 +297,8 @@ impl Stage {
             let to = put(&keep(&m.page, &m.screen), r, &m.screen);
             m.go(to, still || m.since.elapsed() < Duration::from_secs(1));
         }
-        if let (Some(way), None) = (v["drag"].as_str(), &m.leaves) {
+        // While it fills the screen it cannot be pulled, and nothing of that may be left for later.
+        if let (Some(way), None, false) = (v["drag"].as_str(), &m.leaves, m.window.is_some_and(Small::full)) {
             m.motion = Some(Motion::Held { way: way.into(), hand: self.hand.at(), page: m.page });
         }
     }
@@ -289,8 +317,28 @@ impl Stage {
         let f = |v: i32| (v as f32 / screen.scale).round() as i32;
         j.voice.say(json!({ "do": "take", "x": f(w.x), "y": f(w.y), "w": f(w.w), "h": f(w.h), "look": look }));
         let now = Instant::now();
-        self.mini =
-            Some(Mini { of: j.id, browser: j.voice.browser, before, window: None, since: now, asked: Some(answer), screen, ratio, page, edges, motion: None, cared: now, refused: 0, leaves: None });
+        let watch = self.to.upgrade().and_then(|to| {
+            let to = Sender::clone(&to);
+            Watch::start(j.voice.browser, Box::new(move |w| drop(to.send(Say::Changed(w)))))
+        });
+        self.mini = Some(Mini {
+            of: j.id,
+            browser: j.voice.browser,
+            before,
+            window: None,
+            since: now,
+            asked: Some(answer),
+            screen,
+            ratio,
+            page,
+            edges,
+            motion: None,
+            cared: now,
+            heard: false,
+            _watch: watch,
+            refused: 0,
+            leaves: None,
+        });
     }
     fn back(&mut self, answer: Option<Answer>) {
         let Some(m) = &mut self.mini else { return };
@@ -327,6 +375,8 @@ impl Stage {
         }
         let Some(w) = m.window else { return };
         match m.motion.take() {
+            // It has become full in the hand of the person. Afterwards it is where it was before.
+            Some(Motion::Held { page, .. }) if w.full() => m.page = page,
             Some(Motion::Held { way, hand, page }) => {
                 let at = self.hand.at();
                 let by = (at.0 - hand.0, at.1 - hand.1);
@@ -383,6 +433,8 @@ impl Mini {
         let late = self.since.elapsed() > Duration::from_millis(1500);
         let new = windows_of(self.browser).into_iter().find(|w| !self.before.contains(w) && (like(w) || late && w.there()));
         if let Some(w) = new {
+            // First, because all else waits until the browser has made it and shown it.
+            w.bare();
             w.raise();
             w.place(&self.page, &self.edges, self.screen.scale, true);
             self.window = Some(w);
@@ -400,18 +452,36 @@ impl Mini {
             None => self.page = to,
         }
     }
-    /// Now and then: still on top, still of our shape, whatever the browser, Windows or a key has done to it.
-    fn care(&mut self, w: Small) {
+    /// Until it has to be looked after again.
+    fn rest(&self) -> Duration {
         let young = self.since.elapsed() < Duration::from_secs(1);
-        if self.leaves.is_some() || self.cared.elapsed() < if young { Duration::from_millis(15) } else { CARE } {
+        let pause = if self.refused > 2 && !young {
+            FIGHT
+        } else if self.heard {
+            Duration::ZERO
+        } else if young {
+            YOUNG
+        } else {
+            CARE
+        };
+        pause.saturating_sub(self.cared.elapsed())
+    }
+    /// Still on top, still of our shape and without a frame, whatever the browser, Windows or a key has done to it.
+    fn care(&mut self, w: Small) {
+        if self.leaves.is_some() || !self.rest().is_zero() {
             return;
         }
         self.cared = Instant::now();
+        self.heard = false;
         w.restore();
+        if w.full() {
+            // By a key of the browser. It comes back by one too, and that is heard.
+            return w.uncut();
+        }
         let raised = w.raise();
         let area = w.area();
         let edges = w.edges(self.screen.scale).unwrap_or(self.edges);
-        if area == self.edges.around(&self.page) && edges == self.edges && !raised {
+        if area == self.edges.around(&self.page) && edges == self.edges && !raised && w.is_cut(&self.page, &edges) {
             self.refused = 0;
             return;
         }

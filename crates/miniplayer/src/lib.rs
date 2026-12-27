@@ -9,6 +9,7 @@ pub mod module;
 pub mod place;
 pub mod player;
 pub mod store;
+mod watch;
 
 use mantel_browser::native::Host;
 use std::sync::{Mutex, MutexGuard};
