@@ -283,12 +283,12 @@ impl Supervisor {
     // --- the folder ---
 
     fn folder(&self, id: &str) -> PathBuf {
-        self.shared.home.modules().join(id)
+        self.shared.home.module(id)
     }
 
     fn scan(&mut self) {
         let mut there: Vec<String> = Vec::new();
-        for e in std::fs::read_dir(self.shared.home.modules()).into_iter().flatten().flatten() {
+        for e in self.shared.home.modules().flat_map(std::fs::read_dir).flatten().flatten() {
             if let (true, Ok(name)) = (e.path().join(FILE).is_file(), e.file_name().into_string()) {
                 there.push(name);
             }
@@ -302,6 +302,7 @@ impl Supervisor {
             self.say(&id, "removed");
         }
         there.sort();
+        there.dedup();
         for id in there {
             self.read(&id);
         }
@@ -448,7 +449,7 @@ impl Supervisor {
         self.shared.set_state(id, ModuleState::Starting, None);
         let folder = self.folder(id);
         let launch = Launch { module: id.into(), token, pipe: self.pipe.clone(), data: data.to_string_lossy().into_owned() };
-        let started = process::start(&folder.join(&manifest.program), &folder, Some(&launch)).and_then(|(mut child, job)| {
+        let started = process::start(&folder.join(&manifest.program), &self.shared.home.workplace(&folder), Some(&launch)).and_then(|(mut child, job)| {
             let (tell, module, process) = (self.tell.clone(), id.to_owned(), child.id());
             let wait = move || {
                 let code = child.wait().ok().and_then(|s| s.code());

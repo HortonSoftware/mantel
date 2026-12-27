@@ -54,6 +54,7 @@ fn program_answers_and_quits() {
     s.begin();
     let (code, out, _) = s.ask(&["status"]);
     assert_eq!((code, out.as_str()), (0, "Core 0.1.0, protocol 1.1\n"));
+    assert_eq!(s.ask(&["busy"]), (0, String::new(), String::new()));
     // Installed while Core runs, and not usable.
     let folder = s.home.join("modules").join("Copy of demo");
     std::fs::create_dir_all(&folder).unwrap();
@@ -93,4 +94,37 @@ fn program_opens_no_console_of_its_own() {
     let bytes = std::fs::read(env!("CARGO_BIN_EXE_mantel-core")).unwrap();
     let line = b"WindowsSettings\">detached</consoleAllocationPolicy>";
     assert!(bytes.windows(line.len()).any(|w| w == line));
+}
+
+/// As it is installed: nothing says where the data folder is, and the modules lie beside the program.
+#[test]
+fn modules_beside_the_program_are_found_and_come_first() {
+    let mut s = Scratch::new("beside");
+    let beside = s.home.join("Mantel program");
+    std::fs::create_dir_all(&beside).unwrap();
+    let program = beside.join("mantel-core.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_mantel-core"), &program).unwrap();
+    // One of them is in both places. There are no such programs, so nothing is started, and Core says which one it misses.
+    for (folder, id, program) in [(&beside, "demo", "new"), (&s.home.join("Mantel"), "demo", "old"), (&s.home.join("Mantel"), "other", "other")] {
+        let f = folder.join("modules").join(id);
+        std::fs::create_dir_all(&f).unwrap();
+        let text = format!(r#"{{"id":"{id}","name":"{id}","version":"1.0.0","protocol":{{"major":1,"minor":0}},"program":"{program}.exe","data_version":1}}"#);
+        std::fs::write(f.join("module.json"), text).unwrap();
+    }
+    let command = || {
+        let mut c = Command::new(&program);
+        c.env("MANTEL_TEST", "1").env_remove("MANTEL_HOME").env("LOCALAPPDATA", &s.home).env("MANTEL_PIPE", s.pipe.as_str()).stdin(Stdio::null());
+        c
+    };
+    let core = command().stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    while connect(&s.pipe, Duration::from_secs(1)).is_err() {
+        assert!(Instant::now() < until, "Core does not listen");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = command().args(["call", "core/modules.scan"]).output().unwrap();
+    assert!(command().arg("quit").status().unwrap().success());
+    s.core = Some(core);
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(["new.exe", "old.exe", "other.exe"].map(|v| out.matches(v).count()), [1, 0, 1], "{out}");
 }

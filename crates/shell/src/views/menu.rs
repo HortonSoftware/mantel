@@ -128,6 +128,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             if !lines.is_empty() {
                 lines.push(None);
             }
+            if let Some(v) = st.newer.as_ref().filter(|_| !st.updating) {
+                lines.extend([i(g::DOWNLOAD, &tr("Update to {}").replace("{}", v), Act::Update), None]);
+            }
             let ours = [
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),

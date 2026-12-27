@@ -3,6 +3,7 @@
 use smooth_platform::{taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::time::Duration;
 use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
@@ -154,10 +155,25 @@ pub fn tried() -> bool {
     std::env::var_os(TRIAL).is_some()
 }
 
+/// The name of an event as well, set by `mantel-setup`: it takes this version back if the bar does not come up.
+const AWAITED: &str = "MANTEL_UP";
+static WAITS: OnceLock<String> = OnceLock::new();
+
+/// Before anything else is started, so that nobody inherits the name.
+pub fn listen() {
+    if let Ok(name) = std::env::var(AWAITED) {
+        std::env::remove_var(AWAITED);
+        let _ = WAITS.set(name);
+    }
+}
+/// Somebody waits for the bar, and deals with it if it does not come.
+pub fn awaited() -> bool {
+    WAITS.get().is_some()
+}
 /// The bar is there.
 pub fn up() {
-    if let Ok(name) = std::env::var(TRIAL) {
-        signal(&name);
+    for name in std::env::var(TRIAL).iter().chain(WAITS.get()) {
+        signal(name);
     }
 }
 fn signal(name: &str) {

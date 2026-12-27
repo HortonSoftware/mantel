@@ -108,21 +108,12 @@ pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<(
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
     unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok() }
 }
-pub fn reg_set_u32(root: HKEY, path: &str, name: &str, value: u32) -> Result<()> {
-    unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_DWORD.0, Some(&value as *const _ as _), 4).ok() }
-}
 pub fn reg_delete(root: HKEY, path: &str, name: &str) {
     unsafe {
         let _ = RegDeleteKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name));
     }
 }
 
-/// Removes a key and everything in it.
-pub fn reg_delete_tree(root: HKEY, path: &str) {
-    unsafe {
-        let _ = RegDeleteTreeW(root, &HSTRING::from(path));
-    }
-}
 /// The old eight-letter form of a path, which has no spaces; the path itself where there is none.
 pub fn short_path(p: &std::path::Path) -> String {
     let mut b = [0u16; 1024];
@@ -242,20 +233,27 @@ pub fn monitor_at(x: i32, y: i32) -> isize {
     unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST).0 as isize }
 }
 
+/// Where to be when it does not matter: the folder of the user. Windows neither moves nor deletes a folder in which a program is, and what
+/// we open starts out where we are. In our own folder it would stand in the way of the next update.
+pub fn neutral() -> PathBuf {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
+    Some(var("USERPROFILE")).filter(|d| d.is_dir()).unwrap_or_else(|| var("SystemRoot").join("System32"))
+}
 /// Open anything the shell can open: a path, a link, `ms-settings:` pages.
 pub fn open(target: &str) -> bool {
     run(target, "", false)
 }
 pub fn run(target: &str, args: &str, admin: bool) -> bool {
-    let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    // Never none: it would start in the folder that we are in.
+    let dir = std::path::Path::new(target).parent().filter(|p| p.is_dir()).map(PathBuf::from).unwrap_or_else(neutral);
     unsafe {
-        let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir), SW_SHOWNORMAL);
+        let r = ShellExecuteW(None, if admin { w!("runas") } else { w!("open") }, &HSTRING::from(target), &HSTRING::from(args), &HSTRING::from(dir.as_os_str()), SW_SHOWNORMAL);
         r.0 as isize > 32
     }
 }
 /// Open a file with the program that changes such files.
 pub fn edit(path: &str) -> bool {
-    unsafe { ShellExecuteW(None, w!("edit"), &HSTRING::from(path), None, None, SW_SHOWNORMAL).0 as isize > 32 }
+    unsafe { ShellExecuteW(None, w!("edit"), &HSTRING::from(path), None, &HSTRING::from(neutral().as_os_str()), SW_SHOWNORMAL).0 as isize > 32 }
 }
 /// Show a file selected in its folder.
 pub fn reveal(path: &str) {

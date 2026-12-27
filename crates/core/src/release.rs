@@ -1,11 +1,6 @@
-//! Versions. Nothing here fetches anything, and nothing calls `read` yet: Mantel does not look for new versions of
-//! itself. It is what an updater can start from: reading a release of GitHub, and what is remembered between two runs.
+//! Versions, and what is remembered of them between two runs. Looking for new ones and installing them is the business of `mantel-setup`.
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::fmt;
-
-/// Nothing this program has a reason to be bigger than.
-pub const LARGEST: u64 = 64 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(pub u32, pub u32, pub u32);
@@ -27,91 +22,6 @@ impl fmt::Display for Version {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Note {
-    Head(String),
-    Item(String),
-    Text(String),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Release {
-    pub version: Version,
-    pub notes: Vec<Note>,
-    /// Where the program can be fetched, and the same for somebody who has signed in.
-    pub url: String,
-    pub api: String,
-    pub size: u64,
-    /// SHA-256 in small hexadecimal letters.
-    pub sum: String,
-    pub page: String,
-}
-
-/// The answer of `/repos/…/releases/latest`. A release that lacks anything needed to check the file is none.
-/// `repo` is `owner/name`, `program` the file of a release that is the program.
-pub fn read(json: &str, repo: &str, program: &str) -> Option<Release> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    if ["draft", "prerelease"].iter().any(|k| v.get(k).and_then(Value::as_bool).unwrap_or(false)) {
-        return None;
-    }
-    let file = v.get("assets")?.as_array()?.iter().find(|a| text(a, "name") == program)?;
-    let digest = text(file, "digest").to_lowercase();
-    let r = Release {
-        version: Version::parse(&text(&v, "tag_name"))?,
-        notes: notes(&text(&v, "body")),
-        url: text(file, "browser_download_url"),
-        api: text(file, "url"),
-        size: file.get("size")?.as_u64()?,
-        sum: digest.strip_prefix("sha256:")?.into(),
-        page: text(&v, "html_url"),
-    };
-    let ours = r.url.starts_with(&format!("https://github.com/{repo}/releases/download/"))
-        && r.api.starts_with(&format!("https://api.github.com/repos/{repo}/releases/assets/"))
-        && r.page.starts_with(&format!("https://github.com/{repo}/releases/"));
-    let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
-    (ours && whole).then_some(r)
-}
-
-/// The Markdown of a release as plain lines.
-fn notes(md: &str) -> Vec<Note> {
-    let mut v: Vec<Note> = vec![];
-    // Whether the next line still belongs to the last one.
-    let mut on = false;
-    for l in md.lines().map(str::trim) {
-        if l.is_empty() || l.starts_with("<!--") {
-            on = false;
-        } else if l.starts_with('#') {
-            v.push(Note::Head(plain(l.trim_start_matches('#'))));
-            on = false;
-        } else if let Some(t) = l.strip_prefix("- ").or(l.strip_prefix("* ")) {
-            v.push(Note::Item(plain(t)));
-            on = true;
-        } else if let (true, Some(Note::Item(t) | Note::Text(t))) = (on, v.last_mut()) {
-            *t = format!("{t} {}", plain(l));
-        } else {
-            v.push(Note::Text(plain(l)));
-            on = true;
-        }
-    }
-    v.retain(|n| !matches!(n, Note::Head(t) | Note::Item(t) | Note::Text(t) if t.is_empty()));
-    v.truncate(60);
-    v
-}
-/// Without the signs that make words bold, and with links reduced to their words.
-fn plain(s: &str) -> String {
-    let mut out = String::new();
-    let mut rest = s;
-    while let Some(a) = rest.find('[') {
-        let Some((b, c)) = rest[a..].find("](").and_then(|b| Some((a + b, a + b + rest[a + b..].find(')')?))) else { break };
-        out += &rest[..a];
-        out += &rest[a + 1..b];
-        rest = &rest[c + 1..];
-    }
-    out += rest;
-    out.replace("**", "").replace('`', "").trim().chars().take(400).collect()
-}
-
 /// Kept in `update.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -120,20 +30,25 @@ pub struct Memory {
     pub ran: String,
     /// The newest one the user was told about.
     pub told: String,
-    /// One that did not start and was taken back.
+    /// One that did not start and was taken back. Written by `mantel-setup`.
     pub failed: String,
+    /// Why, if it was not that. Then nothing is known against the version.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
     Updated,
-    Failed(String),
+    /// The version, and why if it is not that it did not start.
+    Failed(String, String),
 }
 impl Memory {
     /// Called once at every start: is there something to say about the version now running?
     pub fn begin(&mut self, own: Version) -> Option<News> {
         let was = Version::parse(&std::mem::replace(&mut self.ran, own.to_string()));
+        let why = std::mem::take(&mut self.why);
         match std::mem::take(&mut self.failed) {
-            f if !f.is_empty() => Some(News::Failed(f)),
+            f if !f.is_empty() => Some(News::Failed(f, why)),
             _ => was.filter(|w| *w < own).map(|_| News::Updated),
         }
     }
@@ -151,20 +66,6 @@ impl Memory {
 mod tests {
     use super::*;
 
-    fn answer(change: impl Fn(&mut Value)) -> Option<Release> {
-        let mut v = serde_json::json!({
-            "tag_name": "v0.3.0", "draft": false, "prerelease": false, "html_url": "https://github.com/someone/mantel/releases/tag/v0.3.0",
-            "body": "## New\r\n\r\n- **Updates** from the [program](https://x.y/z) itself,\r\n  with `notes`\r\n* Second\r\n\r\nThanks!\r\n",
-            "assets": [{
-                "name": "mantel.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "url": "https://api.github.com/repos/someone/mantel/releases/assets/1",
-                "browser_download_url": "https://github.com/someone/mantel/releases/download/v0.3.0/mantel.exe",
-            }],
-        });
-        change(&mut v);
-        read(&v.to_string(), "someone/mantel", "mantel.exe")
-    }
-
     #[test]
     fn versions() {
         let v = |s| Version::parse(s);
@@ -174,25 +75,6 @@ mod tests {
             assert_eq!(v(bad), None, "{bad}");
         }
         assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
-    }
-    #[test]
-    fn a_release() {
-        let r = answer(|_| {}).unwrap();
-        assert_eq!((r.version, r.size), (Version(0, 3, 0), 3_000_000));
-        assert!(r.sum.starts_with("ba7816bf"));
-        assert_eq!(r.notes, [Note::Head("New".into()), Note::Item("Updates from the program itself, with notes".into()), Note::Item("Second".into()), Note::Text("Thanks!".into())]);
-    }
-    /// Whatever cannot be checked, or comes from somewhere else, is not offered.
-    #[test]
-    fn not_a_release() {
-        assert_eq!(answer(|v| v["prerelease"] = true.into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["name"] = "mantel-arm64.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
-        assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/someone/mantel-shell/releases/download/v0.3.0/mantel.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/someone/mantel/releases/download/v0.3.0/mantel.exe".into()), None);
-        assert_eq!(read(r#"{"message": "Not Found"}"#, "someone/mantel", "mantel.exe"), None);
     }
     #[test]
     fn told_once() {
@@ -209,7 +91,9 @@ mod tests {
         // Back to an old one by hand.
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         m.failed = "0.3.1".into();
-        assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
+        assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into(), String::new())));
+        (m.failed, m.why) = ("0.3.1".into(), "A folder is in use.".into());
+        assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into(), "A folder is in use.".into())));
         assert_eq!(m.begin(Version(0, 2, 0)), None);
     }
 }

@@ -475,12 +475,22 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Login codes are forgotten when Mantel closes, unless you pin one. Notifications are only read while the home panel, the pill or login codes need them."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("Only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
             l.section(smooth_core::APP);
             l.row(&format!("{} {}", tr("Version"), Version::own()), tr("Made from Smooth, by fursonek and contributors"), 0.0);
+            if st.installed {
+                if let Some(v) = &st.newer {
+                    if st.updating {
+                        l.row(tr("Fetching the new version"), v, 0.0);
+                    } else {
+                        l.button(tr("New version"), v, &tr("Update to {}").replace("{}", v), Act::Update);
+                    }
+                }
+                l.toggle(tr("Look for new versions"), "", cfg.general.updates, |c| c.general.updates ^= true);
+            }
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }

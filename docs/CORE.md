@@ -8,13 +8,14 @@ A small program in the background that starts the modules, passes calls and topi
 
 ```
 mantel-core status
+mantel-core busy
 mantel-core list
 mantel-core call <module>/<command> [json | -] [--confirmed]
 mantel-core start|stop <module>
 mantel-core quit
 ```
 
-The answer of a call goes to standard output, progress and errors beside it. Exit code: 0 done, 1 not done, 2 wrong use, 3 Core does not run. Leaving a call with Ctrl+C does not cancel it.
+`busy` names what would be cut off if Core ended now, one line for each `activity` of a module that is not of `low` urgency. The answer of a call goes to standard output, progress and errors beside it. Exit code: 0 done, 1 not done, 2 wrong use, 3 Core does not run. Leaving a call with Ctrl+C does not cancel it.
 
 ## Folder
 
@@ -22,19 +23,21 @@ The answer of a call goes to standard output, progress and errors beside it. Exi
 
 | | |
 | --- | --- |
-| `modules\<id>\module.json` | A module, with its program. The folder is called like the id, so no id is there twice |
+| `modules\<id>\module.json` | A module that did not come with Mantel, with its program. The folder is called like the id, so no id is there twice |
 | `data\<id>\` | What the module keeps |
 | `settings\<id>.json` | Only what differs from the defaults |
 | `shortcuts.json` | The keys that the person has chosen |
 | `core.json` | Which modules are off, and the version of their data |
 | `log\core.log`, `core.old.log` | 256 KB each: names, states and codes, never contents |
 
+The modules of Mantel itself lie beside the program, in `modules`, and are [exchanged together with it](INSTALL.md). They go before one with the same id in the data folder. With `MANTEL_HOME` set, only the data folder counts.
+
 Files are written beside the old one and then put in its place. One that cannot be read is kept as `….broken.json`.
 
 ## Modules
 
 - A module that is new in the folder is on. `modules.scan` looks for new ones; nothing watches the folder.
-- A failed one is tried again after 1 and 5 seconds. The third failure holds it, unless it ran for a minute in between. Core also holds one with a manifest that cannot be used, or with data from a newer version. `start` gives it another try. The manifest is read again before every start.
+- A failed one is tried again after 1 and 5 seconds. The third failure holds it, unless it ran for a minute in between. Core also holds one with a manifest that cannot be used, or with data from a newer version, whose files it leaves alone until that version is back. `start` gives it another try. The manifest is read again before every start.
 - 20 seconds from start to hello, 5 to end after a stop, 3 to end after its connection has. Then Core ends it.
 - If `start` or `stop` cannot be written to `core.json`, it is done all the same and answered `failed` with the code `disk`.
 - Core listens to a topic of a module only while somebody listens to it at Core.

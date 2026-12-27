@@ -1,4 +1,4 @@
-# Tests package.ps1 and try.ps1 with stand-ins: programs without a window, made here, under names that nothing else has. The real Smooth and
+# Tests package.ps1, release.ps1 and try.ps1 with stand-ins: programs without a window, made here, under names that nothing else has. The real Smooth and
 # Mantel are neither asked nor looked for.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\try.test.ps1 [-Only <part of a name>]
@@ -205,20 +205,52 @@ try {
     Test 'a package has what is there, and no sample' -noSmooth {
         $r = "$dir\repo"; $t = "$r\target\release"
         foreach ($f in $t, "$r\crates\demo", "$r\crates\check\samples\counter", "$r\crates\empty") { New-Item -ItemType Directory -Force -Path $f | Out-Null }
-        foreach ($f in 'mantel.exe', 'mantel-core.exe', 'mantel-demo.exe', 'mantel-sample-counter.exe') { Set-Content "$t\$f" $f }
+        foreach ($f in 'mantel.exe', 'mantel-core.exe', 'mantel-setup.exe', 'mantel-setup-stand-in.exe', 'mantel-demo.exe', 'mantel-sample-counter.exe') { Set-Content "$t\$f" $f }
+        Set-Content "$r\Cargo.toml" "[workspace]`n`n[workspace.package]`nversion = `"0.6.0`"`n`n[workspace.dependencies.windows]`nversion = `"=0.62.2`""
         Set-Content "$r\crates\demo\module.json" '{ "id": "demo", "program": "mantel-demo.exe" }'
         Set-Content "$r\crates\check\samples\counter\module.json" '{ "id": "counter", "program": "mantel-sample-counter.exe" }'
         Set-Content "$r\crates\demo\Cargo.toml" "[package]`nname = `"mantel-demo`""
         $pack = { param($modules) $p = Start-Hidden $shell "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\package.ps1`" -Root `"$r`" -NoBuild -Modules $modules"; $o = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd(); $p.WaitForExit(); $o }
         $said = & $pack 'demo,empty,counter,later'
         $all = @(Get-ChildItem "$r\dist" -Recurse -File | ForEach-Object { $_.FullName.Substring("$r\dist\".Length) } | Sort-Object)
-        Check (($all -join ' ') -eq 'Mantel\mantel.exe Mantel\mantel-core.exe Mantel\modules\demo\mantel-demo.exe Mantel\modules\demo\module.json' -or ($all -join ' ') -eq 'Mantel\mantel-core.exe Mantel\mantel.exe Mantel\modules\demo\mantel-demo.exe Mantel\modules\demo\module.json') "$all"
+        $want = 'mantel-core.exe', 'mantel-setup.exe', 'mantel.exe', 'modules\demo\mantel-demo.exe', 'modules\demo\module.json', 'package.json', 'tools\import-toru.ps1' | ForEach-Object { "Mantel\$_" }
+        Check (-not (Compare-Object $all $want)) "$all"
+        $list = Get-Content "$r\dist\Mantel\package.json" -Raw | ConvertFrom-Json
+        Check ($list.version -eq '0.6.0' -and @($list.files).Count -eq 6) 'the list is wrong'
+        foreach ($f in $list.files) {
+            $on = Join-Path "$r\dist\Mantel" $f.path
+            Check ($f.path -notmatch '\\' -and (Get-Item -LiteralPath $on).Length -eq $f.size -and (Get-FileHash -LiteralPath $on).Hash -eq $f.sha256) "$($f.path) is listed wrongly"
+        }
         Check ($said -match 'not there yet: empty, counter, later') $said
         Check ((& $pack 'check/samples/counter') -match 'not the id') 'a path is an id'
         # One that fails leaves the old one whole.
         Remove-Item "$t\mantel-demo.exe"
         Check ((& $pack 'demo') -match 'is missing') 'it does not say so'
-        Check (@(Get-ChildItem "$r\dist" -Recurse -File).Count -eq 4 -and @(Get-ChildItem "$r\dist").Count -eq 1) 'the old one is broken'
+        Check (@(Get-ChildItem "$r\dist" -Recurse -File).Count -eq 7 -and @(Get-ChildItem "$r\dist").Count -eq 1) 'the old one is broken'
+    }
+
+    # --- release.ps1 ---
+
+    Test 'a release has a version, a checksum and a zip that opens' -noSmooth {
+        $r = "$dir\repo"; $p = "$r\dist\Mantel"
+        New-Item -ItemType Directory -Force -Path "$p\modules\demo" | Out-Null
+        # Says the version, as the real one does.
+        Add-Type -OutputType ConsoleApplication -OutputAssembly "$p\mantel.exe" -TypeDefinition 'static class V { static void Main() { System.Console.WriteLine("Mantel 0.6.0"); } }'
+        Set-Content "$p\modules\demo\module.json" '{}'
+        Set-Content "$p\package.json" '{ "version": "0.6.0", "files": [] }'
+        $go = { param($more) $x = Start-Hidden $shell "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\release.ps1`" -Package `"$p`" -Out `"$r\release`" $more"; $o = $x.StandardOutput.ReadToEnd() + $x.StandardError.ReadToEnd(); $x.WaitForExit(); $o }
+        $said = & $go '-Unsigned'
+        Check ((Test-Path "$r\release\mantel.zip") -and $said -match 'Mantel 0\.6\.0' -and -not (Test-Path "$r\release\mantel.json.sig")) $said
+        $list = Get-Content "$r\release\mantel.json" -Raw | ConvertFrom-Json
+        Check ($list.version -eq '0.6.0' -and $list.size -eq (Get-Item "$r\release\mantel.zip").Length -and $list.sha256 -eq (Get-FileHash "$r\release\mantel.zip").Hash) 'the list is wrong'
+        New-Item -ItemType Directory "$r\open" | Out-Null
+        & "$env:SystemRoot\System32\tar.exe" -xf "$r\release\mantel.zip" -C "$r\open"
+        Check ((Test-Path "$r\open\mantel.exe") -and (Test-Path "$r\open\modules\demo\module.json")) 'the zip is laid out wrongly'
+        # A key that nobody has. Nothing is left that could be published by mistake.
+        Check ((& $go "-Key `"$tag nobody`"") -match 'release-key\.ps1') 'a missing key is not named'
+        Check (-not (Test-Path "$r\release\mantel.zip")) 'there is a release without a signature'
+        Set-Content "$p\package.json" '{ "version": "0.7.0", "files": [] }'
+        Check ((& $go '-Unsigned') -match 'says it is') 'two versions go through'
     }
 } finally {
     Get-All | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }

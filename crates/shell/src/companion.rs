@@ -135,10 +135,7 @@ fn beside(folder: &Path) -> Option<PathBuf> {
 fn spawn(command: &impl Fn() -> Command) -> io::Result<Child> {
     let start = |flags: u32| {
         let mut c = command();
-        if let Some(folder) = Path::new(c.get_program()).parent().map(Path::to_path_buf) {
-            c.current_dir(folder);
-        }
-        c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn()
+        c.current_dir(util::neutral()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn()
     };
     start(CREATE_NO_WINDOW.0 | CREATE_BREAKAWAY_FROM_JOB.0).or_else(|e| if e.raw_os_error() == Some(ERROR_ACCESS_DENIED.0 as i32) { start(CREATE_NO_WINDOW.0) } else { Err(e) })
 }

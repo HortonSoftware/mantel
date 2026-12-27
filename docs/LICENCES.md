@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | `crates/core`, `crates/platform`, `crates/shell` | GPL-3.0-only | From Smooth. Together they are the bar |
 | `crates/motion`, `crates/shapes`, `crates/compose` | MIT or Apache-2.0 | From Smooth. Any part may use them |
-| Everything new | Not decided | Separate programs that copy no GPL code |
+| Everything new, `mantel-setup` included | Not decided | Separate programs that copy no GPL code |
 
 The bar and the modules are separate programs that talk over a documented local protocol. Nothing outside the bar may depend on `smooth-core`, `smooth-platform` or `smooth-shell`, or copy from them. Our own controls are written afresh, not from the bar's views.
 

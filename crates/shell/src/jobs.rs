@@ -52,6 +52,10 @@ pub enum Msg {
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
     Module(crate::ext::Told),
+    /// There is a newer version of Mantel.
+    Newer(String),
+    /// It could not be installed, and why. If it could, nobody is here to hear it.
+    NotUpdated(String),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
