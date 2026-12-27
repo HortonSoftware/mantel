@@ -380,6 +380,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantel-discord"
+version = "0.1.0"
+dependencies = [
+ "mantel-check",
+ "mantel-google",
+ "mantel-kit",
+ "mantel-protocol",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "mantel-google"
 version = "0.1.0"
 dependencies = [
