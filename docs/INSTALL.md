@@ -16,11 +16,11 @@
 
 *Mantel Setup* in the Start menu opens the window again.
 
-**Taking over** quits them in their own way, switches off their autostart where Task Manager does it, and writes down how all that was. Nobody is forced: if one does not quit, everything stays as it was. The bar copies the settings, to-dos and events of Smooth if it has none of its own (`mantel.exe --adopt`), key by key, and never says what is in them. Pictures, clips and shortcuts of Toru come with `import-toru.ps1`. The order is: Toru, its pictures, Smooth, Mantel, and only when Mantel has come up and stayed up, the autostart of all three.
+**Taking over** quits them in their own way, switches off their autostart where Task Manager does it, and writes down how all that was. Nobody is forced: if one does not quit, everything stays as it was, and one that quits too late is started again. The bar copies the settings, to-dos and events of Smooth if it has none of its own (`mantel.exe --adopt`), key by key, and never says what is in them. Its shelf and its screen time stay behind. Pictures, clips and shortcuts of Toru come with `import-toru.ps1`, from the folders that Toru's settings name; its recordings stay with it, because they are in pieces that only Toru plays. What came and what did not is said at the end. The order is: Toru, its pictures, Smooth, Mantel, and only when Mantel has come up and stayed up, the autostart of all three.
 
 ## Going back
 
-**Go back** in the window, or `mantel-setup back`. Mantel is closed, the taskbar of Windows is there, the switches in Task Manager are as they were, and whoever ran runs again. It needs nothing from the bar, so it also works when Mantel is broken, and after any number of updates. Pictures that were copied stay in both places.
+**Go back** in the window, or `mantel-setup back`. Mantel is closed, the taskbar of Windows is there, the switches in Task Manager are as they were, and whoever ran runs again. It needs nothing from the bar, so it also works when Mantel is broken, and after any number of updates. What could not be given back stays in the note, and is tried again at the next sign-in or with the same button. Pictures that were copied stay in both places.
 
 If not even that starts: *Task Manager > Startup apps*, switch Smooth and Toru on and Mantel off, sign out and in.
 
@@ -30,9 +30,11 @@ If not even that starts: *Task Manager > Startup apps*, switch Smooth and Toru o
 
 From a folder: start `mantel-setup.exe` in the new package, or `mantel-setup update <folder>`. An older version only with `--older`.
 
+While something is going on that would be cut off, such as a recording, a transfer or an open window of a module, nothing is updated; setup says what it is (`mantel-core busy`). What was fetched is kept for the next try. Toru is not taken over then either. Going back and removing do not wait.
+
 1. The new folder is copied beside the old one and every file is compared with its checksum, while everything runs on.
 2. Bar, Core and modules end, all of them. Only then the folders change names, so an old Core never meets a new bar.
-3. The new bar has to come up, its Core has to answer, and both have to stay for a few seconds. Otherwise the old folder comes back, and the bar says so.
+3. The new bar has to paint itself, its Core has to answer, and after a few seconds the bar still has to be there and to listen. Otherwise the old folder comes back. Whatever the reason was, the bar says it (`update.json`).
 
 **Data of modules** is not taken back. A module that raised its `data_version` leaves data that the older one cannot read. Core then holds that module and says why; the rest works, nothing is lost, and the newer version finds it again. `--older` names those modules.
 
@@ -50,9 +52,13 @@ From a folder: start `mantel-setup.exe` in the new package, or `mantel-setup upd
 
 A new key: add its line one release before the old one goes.
 
+**No program may be in the folder.** Windows does not move a folder that is the current one of any program, and what a program opens inherits it. So setup, the bar, Core, the modules in the package and everything they open start in the folder of the user.
+
 ## If something interrupts it
 
 Each change is written down before it begins (`swap.json`, `taken.json`, `remove.json`), and `RunOnce` brings `mantel-setup resume` back at the next sign-in. Every other start of it does the same first. Installing, updating and taking over then go back to how it was; going back and removing go on to their end.
+
+If setup itself is cut off while it exchanges its own copy, the bar puts that back from the package at its next start.
 
 The guard of the bar brings the taskbar back however the bar ends. Setup has its own way to do it, for when even that fails.
 

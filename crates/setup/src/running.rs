@@ -55,6 +55,9 @@ pub fn start_bar(p: &Places, core: bool) -> Result<()> {
             if WaitForSingleObject(process, p.time(8000, 150).as_millis() as u32) != WAIT_TIMEOUT {
                 return Err("Mantel came up and ended again.".into());
             }
+            if !answers(p, child.id()) {
+                return Err("Mantel came up and hangs.".into());
+            }
             Ok(())
         };
         let done = go();
@@ -62,6 +65,72 @@ pub fn start_bar(p: &Places, core: bool) -> Result<()> {
         done
     }
 }
+/// Whether the thread that the bar lives on still listens. Its window for that is never seen.
+fn answers(p: &Places, id: u32) -> bool {
+    let mut after = None;
+    // SAFETY: the message means nothing, and no pointers go with it.
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, after, w!("MantelShellHost"), None) {
+            let mut of = 0;
+            GetWindowThreadProcessId(h, Some(&mut of));
+            if of == id {
+                return SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_BLOCK, p.time(10_000, 1000).as_millis() as u32, None).0 != 0;
+            }
+            after = Some(h);
+        }
+    }
+    // Another version may be built differently. That is no reason to take it back.
+    true
+}
+
+/// Nothing is cut off if Mantel ends now. Nobody is asked whether Mantel may go on, so whoever wants it ended has to wait.
+pub fn free(p: &Places) -> Result<()> {
+    // What has just been finished is still shown for a moment.
+    let until = Instant::now() + p.time(6000, 400);
+    loop {
+        let Some(what) = busy(p) else { return Ok(()) };
+        if Instant::now() > until {
+            return Err(format!("Mantel is in the middle of something ({what}). Try again when that is done."));
+        }
+        std::thread::sleep(p.time(500, 50));
+    }
+}
+fn busy(p: &Places) -> Option<String> {
+    if !core(p) {
+        return None;
+    }
+    // A Core that does not know the question, or does not answer, must not stand in the way of a better one.
+    let said = procs::ask(p, &p.core(), "busy", Duration::from_secs(10), &[]).ok().filter(|s| s.code == 0);
+    said.and_then(|s| s.out.lines().next().map(String::from)).or_else(|| open_window(p))
+}
+/// A window of a module may hold a drawing or a cut that is not saved. Pinned pictures do not count: they stay for days.
+fn open_window(p: &Places) -> Option<String> {
+    let all = procs::under(&p.package().join("modules"));
+    if all.is_empty() {
+        return None;
+    }
+    let mut after = None;
+    // SAFETY: only looks at windows, and the buffer lives through the call.
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, after, None, None) {
+            after = Some(h);
+            let mut id = 0;
+            GetWindowThreadProcessId(h, Some(&mut id));
+            if !all.iter().any(|x| x.id == id) || !IsWindowVisible(h).as_bool() {
+                continue;
+            }
+            let style = WINDOW_STYLE(GetWindowLongPtrW(h, GWL_STYLE) as u32);
+            let pin = style.contains(WS_THICKFRAME) && !style.contains(WS_CAPTION);
+            let mut b = [0u16; 200];
+            let n = GetWindowTextW(h, &mut b).max(0) as usize;
+            if n > 0 && !pin {
+                return Some(format!("the window \u{201c}{}\u{201d}", String::from_utf16_lossy(&b[..n])));
+            }
+        }
+    }
+    None
+}
+
 trait Code {
     fn is_none_or_code(&self, code: i32) -> bool;
 }

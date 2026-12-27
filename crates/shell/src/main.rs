@@ -79,7 +79,7 @@ fn main() {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
-        "--adopt" => end(install::adopt(std::path::Path::new(arg(1)))),
+        "--adopt" => end(install::adopt(std::path::Path::new(arg(1))).map(|said| said.iter().for_each(|s| println!("{s}")))),
         "--forget" => end(install::forget(arg(1) == "all")),
         "--mantel-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
@@ -97,6 +97,11 @@ fn run(trial: bool) {
         install::say(win::smooth_has_it());
         std::process::exit(1);
     }
+    // Out of our own folder. Data that is named from here has to be found from there as well, also by whoever we start.
+    if let Some(home) = std::env::var_os("MANTEL_HOME").and_then(|h| std::path::absolute(h).ok()) {
+        std::env::set_var("MANTEL_HOME", home);
+    }
+    let _ = std::env::set_current_dir(util::neutral());
     let since = Instant::now();
     while !guard::alone() {
         // The other copy may be about to end. Then this one takes its place.

@@ -3,7 +3,7 @@ use crate::package::{version, Package};
 use crate::places::Places;
 use crate::remove::{remove, Also};
 use crate::takeover::{self, App as Other};
-use crate::{files, folder, repair, Result};
+use crate::{files, folder, repair, Repaired, Result};
 use mantel_kit::compose::Gfx;
 use mantel_kit::shapes::{rect, Rect};
 use mantel_kit::system::prepare_thread;
@@ -38,6 +38,7 @@ pub struct Now {
     pub here: Option<String>,
     pub smooth: bool,
     pub toru: bool,
+    /// Also those that should be back and are not yet, because going back can be tried again.
     pub taken: Vec<Other>,
 }
 impl Now {
@@ -48,7 +49,7 @@ impl Now {
             here: Package::read(beside).ok().filter(|_| !own).map(|l| l.version),
             smooth: Other::Smooth.there(p),
             toru: Other::Toru.there(p),
-            taken: takeover::taken(p),
+            taken: takeover::booked(p),
         }
     }
 }
@@ -207,23 +208,23 @@ impl Page {
             (Do::Remove, _) => self.sure = true,
             (Do::Install, _) => {
                 let from = self.real.as_ref().map(|r| r.1.clone()).unwrap_or_default();
-                self.begin(false, move |p| folder::install(p, &from, false));
+                self.begin(false, move |p, _| folder::install(p, &from, false));
             }
             (Do::Take, _) => {
                 let which = self.wanted();
-                self.begin(false, move |p| takeover::take(p, &which));
+                self.begin(false, move |p, _| takeover::take(p, &which));
             }
-            (Do::Back, _) => self.begin(false, |p| takeover::back(p, &[])),
+            (Do::Back, _) => self.begin(false, |p, r| if r.back && !takeover::any(p) { Ok(String::new()) } else { takeover::back(p, &[]) }),
             (Do::Sure, _) => {
                 let also = self.also;
-                self.begin(true, move |p| remove(p, also));
+                self.begin(true, move |p, _| remove(p, also));
             }
             _ => {}
         }
     }
 
     /// On a thread of its own, because the window goes on being there.
-    fn begin(&mut self, last: bool, job: impl FnOnce(&Places) -> Result<String> + Send + 'static) {
+    fn begin(&mut self, last: bool, job: impl FnOnce(&Places, &Repaired) -> Result<String> + Send + 'static) {
         let Some((p, _)) = self.real.clone() else { return };
         let work = self.work.clone();
         {
@@ -237,7 +238,11 @@ impl Page {
                 if r.removed {
                     return Ok((true, r.said.join(" ")));
                 }
-                job(&p).map(|s| (last, if s.is_empty() { r.said.join(" ") } else { s }))
+                let s = job(&p, &r)?;
+                match r.wrong {
+                    Some(e) if s.is_empty() => Err(e),
+                    _ => Ok((last, if s.is_empty() { r.said.join(" ") } else { s })),
+                }
             };
             let done = go();
             let mut w = lock(&work);
@@ -287,7 +292,7 @@ pub fn open(mut p: Places, beside: PathBuf) -> Result<()> {
     page.real = Some((p.clone(), beside));
     // What was interrupted is put right before anything is offered.
     if ["swap.json", "taken.json", "remove.json"].iter().any(|n| p.home().join(n).is_file()) {
-        page.begin(false, |_| Ok(String::new()));
+        page.begin(false, |_, _| Ok(String::new()));
     }
     prepare_process();
     let show = || -> windows::core::Result<()> {

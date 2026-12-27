@@ -8,13 +8,14 @@ A small program in the background that starts the modules, passes calls and topi
 
 ```
 mantel-core status
+mantel-core busy
 mantel-core list
 mantel-core call <module>/<command> [json | -] [--confirmed]
 mantel-core start|stop <module>
 mantel-core quit
 ```
 
-The answer of a call goes to standard output, progress and errors beside it. Exit code: 0 done, 1 not done, 2 wrong use, 3 Core does not run. Leaving a call with Ctrl+C does not cancel it.
+`busy` names what would be cut off if Core ended now, one line for each `activity` of a module that is not of `low` urgency. The answer of a call goes to standard output, progress and errors beside it. Exit code: 0 done, 1 not done, 2 wrong use, 3 Core does not run. Leaving a call with Ctrl+C does not cancel it.
 
 ## Folder
 

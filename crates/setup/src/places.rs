@@ -30,6 +30,13 @@ pub struct Places {
     trip: Option<(bool, u32)>,
 }
 
+/// Where programs are started, and where we are ourselves: the folder of the person. Windows neither moves nor deletes a folder in which a
+/// program is, and what a program opens starts out where that one is. So it must never be a folder of ours.
+pub fn neutral() -> PathBuf {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
+    Some(var("USERPROFILE")).filter(|d| d.is_dir()).unwrap_or_else(|| var("SystemRoot").join("System32"))
+}
+
 impl Places {
     pub fn current() -> Result<Places> {
         let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);

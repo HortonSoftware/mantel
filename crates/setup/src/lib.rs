@@ -28,15 +28,37 @@ pub struct Repaired {
     pub said: Vec<String>,
     /// It was a removal, so there is nothing here any more.
     pub removed: bool,
+    /// Somebody has their place back.
+    pub back: bool,
+    /// What could not be put right, and stands in the way of nothing else.
+    pub wrong: Option<String>,
 }
 
 /// Puts right what was interrupted.
 pub fn repair(p: &Places) -> Result<Repaired> {
-    if let Some(said) = remove::resume(p)? {
-        return Ok(Repaired { said: vec![said], removed: true });
+    if remove::pending(p) || folder::pending(p) || takeover::pending(p) {
+        // Windows forgets the line before it follows it, and this may go wrong again.
+        p.again(true);
     }
-    let said = [folder::resume(p)?, takeover::resume(p)?].into_iter().flatten().collect();
+    put_right(p).inspect_err(|e| files::log(p, e))
+}
+fn put_right(p: &Places) -> Result<Repaired> {
+    if let Some(said) = remove::resume(p)? {
+        return Ok(Repaired { said: vec![said], removed: true, ..Default::default() });
+    }
+    let mut r = Repaired { said: folder::resume(p)?.into_iter().collect(), ..Default::default() };
+    match takeover::resume(p) {
+        Ok(said) => {
+            r.back = said.is_some();
+            r.said.extend(said);
+        }
+        // Such as a Smooth that does not start any more. Mantel can be updated and removed all the same.
+        Err(e) => {
+            files::log(p, &e);
+            r.wrong = Some(e);
+        }
+    }
     folder::tidy(p);
-    p.again(false);
-    Ok(Repaired { said, removed: false })
+    p.again(takeover::pending(p));
+    Ok(r)
 }

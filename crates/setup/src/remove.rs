@@ -26,6 +26,9 @@ pub fn remove(p: &Places, also: Also) -> Result<String> {
     p.again(true);
     go(p, also)
 }
+pub fn pending(p: &Places) -> bool {
+    noted::<Also>(p, NOTE).is_some()
+}
 /// Once it has begun it is brought to its end: half of Mantel is no use to anybody.
 pub fn resume(p: &Places) -> Result<Option<String>> {
     noted::<Also>(p, NOTE).map(|a| go(p, a)).transpose()
@@ -51,8 +54,9 @@ fn go(p: &Places, also: Also) -> Result<String> {
     p.say("Mantel is removed.");
     p.again(false);
     p.step()?;
-    leave(p)?;
+    let gone = leave(p);
     left.insert(0, "Mantel is removed.".into());
+    left.extend(gone.err().map(|e| format!("Its setup is still there. {e}")));
     Ok(left.join(" "))
 }
 
@@ -100,5 +104,9 @@ fn leave(p: &Places) -> Result<()> {
             let _ = go(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).or_else(|_| go(CREATE_NO_WINDOW));
         }
     }
-    delete_folder(p, &p.home())
+    delete_folder(p, &p.home()).or_else(|e| {
+        // Somebody else may be in it, such as a console. An empty one is in nobody's way.
+        let empty = std::fs::read_dir(p.home()).is_ok_and(|mut d| d.next().is_none());
+        if empty { Ok(()) } else { Err(e) }
+    })
 }

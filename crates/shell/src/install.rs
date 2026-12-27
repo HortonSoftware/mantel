@@ -56,11 +56,29 @@ pub fn set_autostart(on: bool) -> Done {
 fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
-/// The program that installs, updates and removes Mantel. Only for the copy that it has installed itself.
-pub fn setup() -> Option<PathBuf> {
+/// Where the program that installs, updates and removes Mantel belongs. Only for the copy that it has installed itself.
+fn setup_place() -> Option<PathBuf> {
     let programs = folder("LOCALAPPDATA", "Programs");
     let ours = !guard::tried() && exe().parent().is_some_and(|d| d == programs.join("Mantel"));
-    Some(programs.join(r"Mantel Setup\mantel-setup.exe")).filter(|p| ours && p.is_file())
+    ours.then(|| programs.join(r"Mantel Setup\mantel-setup.exe"))
+}
+pub fn setup() -> Option<PathBuf> {
+    setup_place().filter(|p| p.is_file())
+}
+/// It exchanges itself by changing two names, and a power cut between them leaves none. The package has another copy.
+pub fn mend_setup() {
+    if let Some(to) = setup_place() {
+        mend(&exe().with_file_name("mantel-setup.exe"), &to);
+    }
+}
+fn mend(from: &Path, to: &Path) {
+    // Without its folder it has been removed on purpose.
+    if to.is_file() || !to.parent().is_some_and(|d| d.is_dir()) {
+        return;
+    }
+    if let Ok(b) = std::fs::read(from) {
+        let _ = write_atomic(to, &b);
+    }
 }
 /// Lets it do something, and gives what it said. If that is an update, nobody is here any more to hear it.
 pub fn ask_setup(words: &str) -> Result<String, String> {
@@ -97,30 +115,46 @@ pub fn forget(all: bool) -> Result<(), String> {
 }
 
 /// Takes over the settings, to-dos and events of Smooth from its folder, where Mantel has none yet. Only reads there, and says nothing of
-/// what it has read: among the settings may be the private address of a calendar.
-pub fn adopt(from: &Path) -> Result<(), String> {
+/// what it has read: among the settings may be the private address of a calendar. Gives a line for what did not come along.
+pub fn adopt(from: &Path) -> Result<Vec<String>, String> {
     lasting()?;
     adopt_into(from, &util::data_dir())
 }
-fn adopt_into(from: &Path, to: &Path) -> Result<(), String> {
+fn adopt_into(from: &Path, to: &Path) -> Result<Vec<String>, String> {
     let read = |name: &str| match std::fs::read(from.join(name)) {
         Ok(b) => Ok(Some(b)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("{name}: {e}")),
     };
-    if let (false, Some(b)) = (to.join("config.toml").exists(), read("config.toml")?) {
-        // Key by key: what Mantel does not know, or cannot read, is left out and costs nothing else.
-        Config::parse(String::from_utf8_lossy(&b).trim_start_matches('\u{feff}')).save(&to.join("config.toml")).map_err(|e| e.to_string())?;
-    }
-    for name in ["todos.json", "events.json"] {
-        if to.join(name).exists() {
-            continue;
+    let (mut own, mut broken, mut stay) = (vec![], vec![], vec![]);
+    if let Some(b) = read("config.toml")? {
+        if to.join("config.toml").exists() {
+            own.push("settings");
+        } else {
+            // Key by key: what Mantel does not know, or cannot read, is left out and costs nothing else.
+            Config::parse(String::from_utf8_lossy(&b).trim_start_matches('\u{feff}')).save(&to.join("config.toml")).map_err(|e| e.to_string())?;
         }
-        if let Some(b) = read(name)?.filter(|b| serde_json::from_slice::<serde_json::Value>(b).is_ok()) {
+    }
+    let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).ok();
+    for (name, what) in [("todos.json", "to-dos"), ("events.json", "events")] {
+        let Some(b) = read(name)? else { continue };
+        if to.join(name).exists() {
+            own.push(what);
+        } else if json(&b).is_none() {
+            broken.push(what);
+        } else {
             write_atomic(&to.join(name), &b).map_err(|e| e.to_string())?;
         }
     }
-    Ok(())
+    // The shelf names its pictures by their place in the folder of Smooth.
+    if read("stash.json")?.and_then(|b| json(&b)).is_some_and(|v| v["items"].as_array().is_some_and(|i| !i.is_empty())) {
+        stay.push("what was copied");
+    }
+    if from.join("screen.json").exists() {
+        stay.push("screen time");
+    }
+    let line = |before: &str, what: Vec<&str>, after: &str| (!what.is_empty()).then(|| format!("{before}{}{after}", what.join(", ")));
+    Ok([line("Mantel had its own already and keeps them: ", own, "."), line("Smooth has these in a form that cannot be read: ", broken, "."), line("These stay in Smooth: ", stay, ".")].into_iter().flatten().collect())
 }
 
 pub fn failed(e: &Error) {
@@ -320,21 +354,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let (from, to) = (dir.join("from"), dir.join("to"));
         std::fs::create_dir_all(&from).unwrap();
-        assert_eq!(adopt_into(&from, &to), Ok(()), "there is nothing, which is fine");
+        assert_eq!(adopt_into(&from, &to), Ok(vec![]), "there is nothing, which is fine");
         assert!(!to.join("config.toml").exists(), "so Mantel starts with its own");
         let theirs = "[general]\nupdates = true\nsize = \"gigantic\"\nweek_starts_monday = false\nunknown = 3\n[dance]\nx = 1\n[feeds]\ncalendars = [\"https://example.com/a.ics\"]\n";
         std::fs::write(from.join("config.toml"), theirs).unwrap();
         std::fs::write(from.join("todos.json"), "[]").unwrap();
         std::fs::write(from.join("events.json"), "[broken").unwrap();
-        assert_eq!(adopt_into(&from, &to), Ok(()));
+        std::fs::write(from.join("stash.json"), r#"{"items":[{"id":1}]}"#).unwrap();
+        let said = |s: &[&str]| Ok(s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(adopt_into(&from, &to), said(&["Smooth has these in a form that cannot be read: events.", "These stay in Smooth: what was copied."]));
         let c = Config::load(&to.join("config.toml"));
         assert_eq!((c.general.week_starts_monday, c.general.size, c.feeds.calendars.len()), (false, Config::default().general.size, 1));
         assert!(to.join("todos.json").exists() && !to.join("events.json").exists());
         assert_eq!(std::fs::read_to_string(from.join("config.toml")).unwrap(), theirs);
-        assert_eq!(std::fs::read_dir(&from).unwrap().count(), 3, "nothing is moved or renamed there");
+        assert_eq!(std::fs::read_dir(&from).unwrap().count(), 4, "nothing is moved or renamed there");
         std::fs::write(from.join("config.toml"), "[general]\nweek_starts_monday = true\n").unwrap();
-        assert_eq!(adopt_into(&from, &to), Ok(()));
+        std::fs::remove_file(from.join("stash.json")).unwrap();
+        std::fs::remove_file(from.join("events.json")).unwrap();
+        assert_eq!(adopt_into(&from, &to), said(&["Mantel had its own already and keeps them: settings, to-dos."]));
         assert!(!Config::load(&to.join("config.toml")).general.week_starts_monday, "what is there stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_setup_is_put_back_from_the_package() {
+        let dir = std::env::temp_dir().join(format!("mantel-mend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("a.exe"), dir.join("home").join("b.exe"));
+        std::fs::write(&from, "new").unwrap();
+        mend(&from, &to);
+        assert!(!to.exists(), "it was removed");
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        mend(&from, &to);
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new");
+        std::fs::write(&from, "newer").unwrap();
+        mend(&from, &to);
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "new", "exchanging it is not our business");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

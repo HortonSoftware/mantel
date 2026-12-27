@@ -19,7 +19,8 @@ fn link(at: &Path, to: &Path) -> Result<()> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         l.SetPath(&HSTRING::from(to))?;
-        l.SetWorkingDirectory(&HSTRING::from(to.parent().unwrap_or(to)))?;
+        // Never the folder of the program, see `places::neutral`.
+        l.SetWorkingDirectory(&HSTRING::from("%USERPROFILE%"))?;
         l.cast::<IPersistFile>()?.Save(&HSTRING::from(at), true)
     };
     go().map_err(|e: windows::core::Error| format!("The Start menu could not be changed: {}", e.message()))

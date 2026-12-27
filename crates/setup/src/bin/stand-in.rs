@@ -8,6 +8,7 @@ use mantel_setup::takeover::App;
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::*;
@@ -115,6 +116,19 @@ impl Me {
                         }
                     }
                 }
+                if self.how == "opens" {
+                    // For the person, and without saying where it is to start.
+                    let other = self.p.root.as_ref().unwrap().join(r"Other\other.exe");
+                    std::process::Command::new(other).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+                }
+                if self.how == "hangs" {
+                    unsafe {
+                        let class = WNDCLASSW { lpfnWndProc: Some(door), lpszClassName: w!("MantelShellHost"), ..Default::default() };
+                        RegisterClassW(&class);
+                        CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, None, WS_POPUP, 0, 0, 0, 0, None, None, None, None).unwrap();
+                    }
+                    std::thread::sleep(Duration::from_secs(600));
+                }
                 if self.how == "falls" {
                     std::thread::sleep(Duration::from_millis(40));
                     return 101;
@@ -133,6 +147,7 @@ impl Me {
     fn core(&self, args: &[String]) -> i32 {
         match args.first().map_or("", String::as_str) {
             "status" => return if procs::of(&self.file).len() > 1 { 0 } else { 3 },
+            "busy" => print!("{}", fs::read_to_string(self.p.data().join("busy.txt")).unwrap_or_default()),
             "quit" => {
                 unsafe { SetEvent(self.quit) }.unwrap();
                 let until = Instant::now() + Duration::from_secs(1);
@@ -163,6 +178,9 @@ impl Me {
                     std::thread::sleep(Duration::from_secs(600));
                 }
                 self.wait(INFINITE);
+                if self.how == "slow" {
+                    std::thread::sleep(Duration::from_millis(4500));
+                }
                 let _ = fs::remove_file(note);
             }
         }
@@ -179,6 +197,7 @@ impl Me {
             RegisterClassW(&class);
             CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, w!("__wails_hidden_mainthread"), WS_DISABLED, 0, 0, 0, 0, None, None, None, None).unwrap();
             STUCK.store(self.how == "stuck", std::sync::atomic::Ordering::SeqCst);
+            SLOW.store(self.how == "slow", std::sync::atomic::Ordering::SeqCst);
             let mut m = MSG::default();
             while GetMessageW(&mut m, None, 0, 0).as_bool() {
                 DispatchMessageW(&m);
@@ -188,9 +207,14 @@ impl Me {
     }
 }
 static STUCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SLOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 unsafe extern "system" fn door(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
         WM_CLOSE if STUCK.load(std::sync::atomic::Ordering::SeqCst) => LRESULT(0),
+        WM_CLOSE if SLOW.swap(false, std::sync::atomic::Ordering::SeqCst) => {
+            std::thread::sleep(Duration::from_millis(3000));
+            DefWindowProcW(h, m, wp, lp)
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
             LRESULT(0)
@@ -210,7 +234,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let me = Me { how: beside("how.txt"), version: beside("version.txt"), quit: event(&file), p, file };
     let name = procs::name(&me.file);
-    let starts = !args.first().is_some_and(|a| a.starts_with("--quit") || a == "quit" || a == "status" || a.starts_with("--guard") || a.starts_with("--version"));
+    let starts = !args.first().is_some_and(|a| a.starts_with("--quit") || a == "quit" || a == "status" || a == "busy" || a.starts_with("--guard") || a.starts_with("--version"));
     if starts && !(name == "mantel.exe" && !args.is_empty()) {
         let _ = unsafe { ResetEvent(me.quit) };
     }
@@ -219,6 +243,11 @@ fn main() {
         "mantel-core.exe" => me.core(&args),
         "smooth.exe" => me.smooth(&args),
         "toru.exe" => me.toru(&args),
+        // Anything that a person opens.
+        "other.exe" => {
+            std::thread::sleep(Duration::from_secs(60));
+            0
+        }
         _ => 2,
     });
 }

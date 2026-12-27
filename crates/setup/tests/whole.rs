@@ -30,6 +30,8 @@ impl Drop for Pc {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        // Whoever was just being ended may have written there once more.
+        self.p.forget_test();
     }
 }
 
@@ -100,7 +102,7 @@ impl Pc {
             eventually("hidden", || self.p.local.join("Smooth/taskbar.txt").exists());
         } else {
             put(&self.p.roaming.join("toru/captures/a.png"), "a picture");
-            put(&self.root.join("Videos/Game/clip.mp4"), "a clip");
+            put(&self.root.join("Videos/Toru Replays/Game/clip.mp4"), "a clip");
             // Such as an agent has.
             procs::start(&self.p, &exe, "mcp", None).unwrap();
         }
@@ -245,6 +247,73 @@ fn beside_smooth_mantel_is_installed_and_waits() {
     pc.sound();
     pc.clean();
     assert!(pc.good(&["state"]).contains("Mantel 0.6.0 is installed."));
+
+    // Closed for the moment, but it is still the one that Windows starts.
+    let pc = Pc::new("closed");
+    pc.have(App::Smooth, "");
+    pc.stop();
+    let _ = fs::remove_file(pc.p.local.join("Smooth/taskbar.txt"));
+    pc.good(&["install", &text(&pc.package("0.6.0", ""))]);
+    assert!(!running::bar(&pc.p) && Auto::read(&pc.p, "Mantel").run.is_none());
+}
+
+/// A program that was opened from the bar runs on, and Windows moves no folder in which a program is.
+#[test]
+fn what_was_opened_from_the_bar_is_not_in_the_way() {
+    let pc = Pc::new("opened");
+    let other = pc.root.join("Other/other.exe");
+    put(&other, fs::read(STAND_IN).unwrap());
+    pc.good(&["install", &text(&pc.package("0.6.0", "opens"))]);
+    eventually("opened", || !procs::of(&other).is_empty());
+    let link = fs::read(pc.p.start_menu().join("Mantel.lnk")).unwrap();
+    let at: Vec<u8> = "%USERPROFILE%".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert!(link.windows(at.len()).any(|w| w == at), "the same goes for the Start menu");
+    pc.good(&["update", &text(&pc.package("0.7.0", "opens"))]);
+    assert!(pc.mantel_is(Some("0.7.0")));
+    // Started from its own folder, as the Start menu once did.
+    let o = pc.command(&pc.p.setup(), &["remove", "--yes"]).current_dir(pc.p.home()).output().unwrap();
+    assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "Mantel is removed.", "{o:?}");
+    assert!(!pc.p.home().exists() && !pc.p.package().exists() && !procs::of(&other).is_empty());
+}
+
+#[test]
+fn an_update_waits_for_what_is_going_on() {
+    let pc = Pc::new("busy");
+    pc.good(&["install", &text(&pc.package("0.6.0", ""))]);
+    let bar = running::main_of(&pc.p.bar()).unwrap().id;
+    let new = pc.package("0.7.0", "");
+    put(&pc.p.data().join("busy.txt"), "Recording: Recording\n");
+    pc.bad(&["update", &text(&new)], "in the middle of something (Recording: Recording)");
+    pc.have(App::Toru, "");
+    pc.bad(&["take", "toru"], "in the middle of something");
+    assert!(running::main_of(&pc.p.bar()).unwrap().id == bar && App::Toru.runs(&pc.p).is_some() && taken(&pc.p).is_empty());
+    pc.clean();
+    fs::remove_file(pc.p.data().join("busy.txt")).unwrap();
+    pc.good(&["update", &text(&new)]);
+}
+
+#[test]
+fn what_could_not_be_put_right_is_tried_at_every_sign_in() {
+    let pc = Pc::new("again");
+    let p = &pc.p;
+    pc.good(&["install", &text(&pc.package("0.6.0", ""))]);
+    pc.stop();
+    let _ = fs::remove_file(p.hidden());
+    // The power went between the two folders.
+    fs::rename(p.package(), p.old_package()).unwrap();
+    put(&p.home().join("swap.json"), r#"{"phase":"swapping","from":"0.6.0","to":"0.7.0","bar":true,"core":true}"#);
+    let once = p.run().replace(r"\Run", r"\RunOnce");
+    assert_eq!(reg::text(&once, "MantelSetup"), None, "Windows has forgotten it by now");
+    {
+        let _held = fs::File::open(p.old_package().join("version.txt")).unwrap();
+        pc.bad(&["resume"], "still using");
+        assert!(reg::text(&once, "MantelSetup").is_some());
+    }
+    pc.good(&["resume"]);
+    eventually("the old one", || running::bar(p));
+    let notes = fs::read_to_string(p.data().join("update.json")).unwrap();
+    assert!(pc.mantel_is(Some("0.6.0")) && notes.contains("because that was interrupted"), "{notes}");
+    pc.clean();
 }
 
 #[test]
@@ -283,7 +352,7 @@ fn an_update_is_whole_or_not_at_all() {
 
 #[test]
 fn a_version_that_does_not_come_up_is_taken_back() {
-    for (how, why) in [("dies", "ends as soon"), ("mute", "does not come up"), ("falls", "ended again"), ("no-core", "its Core did not")] {
+    for (how, why) in [("dies", "ends as soon"), ("mute", "does not come up"), ("falls", "ended again"), ("hangs", "and hangs"), ("no-core", "its Core did not")] {
         let pc = Pc::new(how);
         pc.good(&["install", &text(&pc.package("0.6.0", ""))]);
         put(&pc.p.data().join("update.json"), r#"{"ran":"0.6.0","told":"0.7.0"}"#);
@@ -312,6 +381,8 @@ fn a_file_in_use_stops_an_update_and_a_bar_that_hangs_does_not() {
         pc.bad(&["update", &new], "still using");
         eventually("the old one", || running::bar(&pc.p));
         assert!(pc.mantel_is(Some("0.6.0")));
+        let notes = fs::read_to_string(pc.p.data().join("update.json")).unwrap();
+        assert!(notes.contains("Mantel 0.7.0 was not installed. Something is still using"), "the bar that asked is gone: {notes}");
         pc.sound();
         pc.clean();
     }
@@ -384,7 +455,7 @@ fn taking_over_and_going_back() {
     reg::set_bytes(&pc.p.approved(), "Smooth", &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
     pc.bad(&["take", "toru"], "beside Smooth");
     let said = pc.good(&["take", "smooth", "toru"]);
-    assert_eq!(said.trim(), "Mantel has taken the place of Smooth and Toru.");
+    assert_eq!(said.trim(), "Mantel has taken the place of Smooth and Toru. Copied from Toru: 1 picture, 1 clip.");
     pc.is_taken();
     pc.sound();
     pc.clean();
@@ -437,9 +508,70 @@ fn whoever_does_not_quit_is_not_forced() {
     }
 }
 
+/// It was counted as one that stays, and then it went all the same.
+#[test]
+fn whoever_quits_too_late_is_started_again() {
+    for app in [App::Smooth, App::Toru] {
+        let pc = Pc::new(&format!("late {}", app.name()));
+        for a in [App::Smooth, App::Toru] {
+            pc.have(a, if a == app { "slow" } else { "" });
+        }
+        pc.good(&["install", &text(&pc.package("0.6.0", ""))]);
+        let id = app.runs(&pc.p).unwrap().id;
+        pc.bad(&["take", "smooth", "toru"], "Everything is as it was.");
+        assert_ne!(app.runs(&pc.p).expect("it runs").id, id);
+        pc.as_before();
+        pc.sound();
+        pc.clean();
+    }
+}
+
+#[test]
+fn going_back_can_be_tried_again() {
+    let pc = Pc::new("owed");
+    both(&pc);
+    let switch = vec![2, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0];
+    reg::set_bytes(&pc.p.approved(), "Smooth", &switch).unwrap();
+    pc.good(&["take", "smooth", "toru"]);
+    let exe = App::Smooth.file(&pc.p);
+    put(&exe, "broken");
+    pc.bad(&["back"], "smooth.exe could not be started");
+    assert!(App::Toru.runs(&pc.p).is_some() && pc.p.home().join("taken.json").exists());
+    // It stands in the way of nothing else, and is still there to be taken.
+    pc.good(&["update", &text(&pc.package("0.7.0", ""))]);
+    put(&exe, fs::read(STAND_IN).unwrap());
+    pc.good(&["back"]);
+    pc.as_before();
+    assert_eq!(pc.auto(App::Smooth).switch, Some(switch));
+    pc.clean();
+    pc.bad(&["back"], "nobody's place");
+}
+
+/// Its settings may name other folders, and what stays behind is said.
+#[test]
+fn what_toru_has_comes_along_or_is_named() {
+    let pc = Pc::new("import");
+    let p = &pc.p;
+    both(&pc);
+    let (clips, pictures, videos) = (pc.root.join("My [best] clips \u{e4}"), p.data().join("data/capture/pictures"), p.data().join("data/recording/videos"));
+    put(&p.roaming.join("toru/replay.json"), serde_json::json!({ "saveDir": clips, "recordingsDir": "" }).to_string());
+    put(&p.local.join("toru/recordings/r1700000000-00000001.ts"), "a piece");
+    // One that was cut off the last time.
+    put(&pictures.join("Capture.png.copying"), "a pic");
+    let said = pc.good(&["take", "smooth", "toru"]);
+    assert!(said.contains("1 picture, 0 clips.") && said.contains(&format!("no clips in {}", clips.display())) && said.contains("Its recordings stay in"), "{said}");
+    assert_eq!(fs::read_dir(&pictures).unwrap().count(), 1);
+    pc.good(&["back"]);
+    put(&clips.join("Game/one.mp4"), "1");
+    put(&clips.join("Other/one.mp4"), "22");
+    let said = pc.good(&["take", "smooth", "toru"]);
+    assert!(said.contains("0 pictures, 2 clips. 1 more was here already.") && !said.contains("no clips"), "{said}");
+    assert!(videos.join("one.mp4").is_file() && videos.join("one (2).mp4").is_file());
+}
+
 #[test]
 fn a_mantel_that_does_not_come_up_leaves_smooth_as_it_was() {
-    for how in ["mute", "dies", "falls"] {
+    for how in ["mute", "dies", "falls", "hangs"] {
         let pc = Pc::new(&format!("no bar {how}"));
         pc.have(App::Smooth, "");
         pc.have(App::Toru, "");
@@ -491,7 +623,7 @@ fn removing_gives_everything_back_and_keeps_what_the_person_made() {
     ready(&pc);
     pc.good(&["remove", "--yes", "--settings", "--files"]);
     assert!(gone(&pc) && !pc.p.data().exists());
-    assert!(pc.root.join("Videos/Game/clip.mp4").is_file() && pc.p.roaming.join("toru/captures/a.png").is_file(), "those of Toru stay");
+    assert!(pc.root.join("Videos/Toru Replays/Game/clip.mp4").is_file() && pc.p.roaming.join("toru/captures/a.png").is_file(), "those of Toru stay");
 
     // Once begun it is brought to its end, except where the first note could not even be written.
     let whole = |pc: &Pc| pc.mantel_is(Some("0.6.0")) && quick(pc, true);

@@ -23,7 +23,7 @@ impl Home {
         let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
         if let Some(folder) = set(HOME_VARIABLE) {
             // A scratch copy has its own modules in there, and those only.
-            return Ok(Home::at(folder));
+            return Ok(Home::at(std::path::absolute(folder)?));
         }
         let folder = set("LOCALAPPDATA").ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "neither MANTEL_HOME nor LOCALAPPDATA is set"))?;
         let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join("modules")));
@@ -46,6 +46,14 @@ impl Home {
     pub fn module(&self, id: &str) -> PathBuf {
         let beside = self.package.as_ref().map(|p| p.join(id)).filter(|p| p.join(FILE).is_file());
         beside.unwrap_or_else(|| self.folder.join("modules").join(id))
+    }
+    /// Where a module in this folder starts. Not in the folder itself if that came with Core: an update has to be able to move it.
+    pub fn workplace(&self, folder: &Path) -> PathBuf {
+        if self.package.as_ref().is_some_and(|p| folder.starts_with(p)) {
+            crate::process::neutral()
+        } else {
+            folder.into()
+        }
     }
     pub fn data(&self, module: &str) -> PathBuf {
         self.folder.join("data").join(module)
@@ -76,5 +84,19 @@ impl Home {
                 e
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_module_starts_in_the_package() {
+        let package = PathBuf::from(r"C:\Programs\Mantel\modules");
+        let home = Home { package: Some(package.clone()), ..Home::at(r"C:\Data\Mantel") };
+        assert_eq!(home.workplace(&package.join("demo")), crate::process::neutral());
+        let own = home.path().join("modules").join("demo");
+        assert_eq!(home.workplace(&own), own);
     }
 }

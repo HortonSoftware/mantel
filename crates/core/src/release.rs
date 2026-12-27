@@ -32,18 +32,23 @@ pub struct Memory {
     pub told: String,
     /// One that did not start and was taken back. Written by `mantel-setup`.
     pub failed: String,
+    /// Why, if it was not that. Then nothing is known against the version.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
     Updated,
-    Failed(String),
+    /// The version, and why if it is not that it did not start.
+    Failed(String, String),
 }
 impl Memory {
     /// Called once at every start: is there something to say about the version now running?
     pub fn begin(&mut self, own: Version) -> Option<News> {
         let was = Version::parse(&std::mem::replace(&mut self.ran, own.to_string()));
+        let why = std::mem::take(&mut self.why);
         match std::mem::take(&mut self.failed) {
-            f if !f.is_empty() => Some(News::Failed(f)),
+            f if !f.is_empty() => Some(News::Failed(f, why)),
             _ => was.filter(|w| *w < own).map(|_| News::Updated),
         }
     }
@@ -86,7 +91,9 @@ mod tests {
         // Back to an old one by hand.
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         m.failed = "0.3.1".into();
-        assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
+        assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into(), String::new())));
+        (m.failed, m.why) = ("0.3.1".into(), "A folder is in use.".into());
+        assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into(), "A folder is in use.".into())));
         assert_eq!(m.begin(Version(0, 2, 0)), None);
     }
 }

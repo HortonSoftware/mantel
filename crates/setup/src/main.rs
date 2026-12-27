@@ -1,6 +1,6 @@
 //! `mantel-setup.exe`. Without words it opens its window; with words it does one thing and says how that went.
 #![windows_subsystem = "windows"]
-use mantel_setup::places::Places;
+use mantel_setup::places::{neutral, Places};
 use mantel_setup::remove::{remove, Also};
 use mantel_setup::takeover::{self, App};
 use mantel_setup::{files, folder, page, procs, release, repair, Result};
@@ -41,6 +41,9 @@ fn main() -> ExitCode {
             }
         }
     }
+    let args = absolute(&args);
+    // Whoever started us may have done so in the folder that we are about to move or to delete.
+    let _ = std::env::set_current_dir(neutral());
     match go(&args) {
         Ok(said) => {
             if !said.is_empty() {
@@ -53,6 +56,20 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The folder of a package means what it meant where this was started, for us and for whoever goes on from here.
+fn absolute(args: &[String]) -> Vec<String> {
+    let mut words = 0;
+    let has = args.iter().find(|a| !a.starts_with("--")).is_some_and(|w| w == "install" || w == "update");
+    let mut one = |a: &String| {
+        words += !a.starts_with("--") as u32;
+        match std::path::absolute(a) {
+            Ok(f) if has && words == 2 && !a.starts_with("--") => f.to_string_lossy().into_owned(),
+            _ => a.clone(),
+        }
+    };
+    args.iter().map(&mut one).collect()
 }
 
 fn go(args: &[String]) -> Result<String> {
@@ -87,7 +104,7 @@ fn go(args: &[String]) -> Result<String> {
         let line = args.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(" ");
         return procs::start(&p, &p.setup(), &line, None).map(|_| String::new());
     }
-    let folder_of = |w: Option<&&str>| w.map(|w| std::path::absolute(w).unwrap_or_else(|_| PathBuf::from(w)));
+    let folder_of = |w: Option<&&str>| w.map(PathBuf::from);
     let beside = me.parent().map(PathBuf::from).unwrap_or_default();
     let apps = || words[1..].iter().map(|w| App::read(w).ok_or(format!("unknown: {w}\n{HELP}"))).collect::<Result<Vec<_>>>();
     if first.is_empty() || first == "remove" && !flag("--yes") {
@@ -96,7 +113,14 @@ fn go(args: &[String]) -> Result<String> {
     let _one = files::claim(&p)?;
     let before = repair(&p)?;
     before.said.iter().for_each(|s| tell(s));
-    if before.removed || first == "resume" {
+    match before.wrong {
+        Some(e) if first == "resume" => return Err(e),
+        Some(e) => tell(&e),
+        None => {}
+    }
+    // Going back was interrupted, and is done now.
+    let back = first == "back" && before.back && !takeover::any(&p);
+    if before.removed || back || first == "resume" {
         return Ok(String::new());
     }
     match first {

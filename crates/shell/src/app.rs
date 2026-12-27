@@ -295,6 +295,9 @@ impl App {
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         st.tried = crate::guard::tried();
+        if !run.hands_off {
+            crate::install::mend_setup();
+        }
         st.installed = crate::install::setup().is_some();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
@@ -430,8 +433,13 @@ impl App {
     }
 
     pub fn main_loop(&mut self) {
+        let mut told = false;
         while !self.quit {
             let next = self.settle();
+            // Everything is painted, and from here on we listen.
+            if !std::mem::replace(&mut told, true) {
+                guard::up();
+            }
             // The compositor sends what was changed from inside `GetMessageW`. Waiting in any
             // other way, however similar, leaves its changes lying around until something else happens.
             unsafe {
@@ -2056,7 +2064,8 @@ impl App {
         let (own, before) = (Version::own(), m.clone());
         match m.begin(own) {
             Some(News::Updated) => self.say(&tr("Mantel is now {}").replace("{}", &own.to_string()), ""),
-            Some(News::Failed(v)) => self.say(&tr("Mantel {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own.to_string())),
+            Some(News::Failed(_, why)) if !why.is_empty() => self.say(tr("That did not work"), &why),
+            Some(News::Failed(v, _)) => self.say(&tr("Mantel {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own.to_string())),
             None => {}
         }
         if m != before {
@@ -2392,7 +2401,6 @@ pub fn start(run: Run) -> Result<()> {
     // For dragging things onto the bar.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
     let mut app = App::new(run)?;
-    guard::up();
     app.main_loop();
     Ok(())
 }

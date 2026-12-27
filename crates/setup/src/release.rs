@@ -6,7 +6,7 @@
 //! public the plain address answers, which is always tried first.
 use crate::package::version;
 use crate::places::Places;
-use crate::{files, folder, procs, sign, Result};
+use crate::{files, folder, procs, running, sign, Result};
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -92,21 +92,27 @@ pub fn update(p: &Places) -> Result<String> {
         return Err("This version does not know whom to believe, so it fetches nothing. Give it the folder of a package.".into());
     }
     let Some(r) = look(p)? else { return Err("This is the newest version.".into()) };
+    running::free(p)?;
     p.say(&format!("Fetching Mantel {}", r.version));
-    let d = scratch(p, "download")?;
+    let d = p.home().join("download");
     let done = unpack(p, &r, &d).and_then(|f| folder::install(p, &f, false));
-    let _ = files::delete_folder(p, &d);
+    // The package itself stays if it could not be installed, for the next try.
+    let _ = files::delete_folder(p, &d.join("package"));
     done
 }
 fn unpack(p: &Places, r: &Release, d: &Path) -> Result<PathBuf> {
-    fetch(p, PACKAGE, Some(&format!("v{}", r.version)), r.size, d)?;
-    let zip = d.join(PACKAGE);
-    let b = fs::read(&zip).map_err(|e| files::wrong("This could not be read", &zip, e))?;
-    if b.len() as u64 != r.size || !sign::hex(&sign::sha256(&b)?).eq_ignore_ascii_case(&r.sha256) {
-        return Err("What arrived is not what was published.".into());
+    let (zip, to) = (d.join(PACKAGE), d.join("package"));
+    let whole = || fs::read(&zip).is_ok_and(|b| b.len() as u64 == r.size && sign::sha256(&b).is_ok_and(|s| sign::hex(&s).eq_ignore_ascii_case(&r.sha256)));
+    // It may be there from the last try.
+    if !whole() {
+        files::delete_folder(p, d)?;
+        fs::create_dir_all(d).map_err(|e| files::wrong("This folder could not be made", d, e))?;
+        fetch(p, PACKAGE, Some(&format!("v{}", r.version)), r.size, d)?;
+        if !whole() {
+            return Err("What arrived is not what was published.".into());
+        }
     }
-    drop(b);
-    let to = d.join("package");
+    files::delete_folder(p, &to)?;
     fs::create_dir_all(&to).map_err(|e| files::wrong("This folder could not be made", &to, e))?;
     let said = procs::ask(p, &system("tar.exe"), &format!("-xf \"{}\" -C \"{}\"", zip.display(), to.display()), Duration::from_secs(300), &[])?;
     if said.code != 0 {
@@ -163,6 +169,10 @@ mod tests {
         let r = look(&p).unwrap().unwrap();
         assert_eq!(r.version, "0.7.0");
         let d = scratch(&p, "download").unwrap();
+        assert!(unpack(&p, &r, &d).unwrap().join("package.json").is_file());
+
+        // It waits there, and is not fetched again.
+        fs::remove_file(from.join(PACKAGE)).unwrap();
         assert!(unpack(&p, &r, &d).unwrap().join("package.json").is_file());
 
         // Another zip, with the same signature.

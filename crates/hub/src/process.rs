@@ -4,7 +4,7 @@ use mantel_protocol::Launch;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HANDLE;
@@ -40,7 +40,14 @@ impl Job {
     }
 }
 
-/// Starts the program in its folder and writes the launch line, or nothing at all, as if a person had started it. No window,
+/// Where to be when it does not matter: the folder of the person. Windows neither moves nor deletes a folder in which a program is, and a
+/// program that is opened for the person starts out in the folder of whoever opened it.
+pub fn neutral() -> PathBuf {
+    let var = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
+    Some(var("USERPROFILE")).filter(|d| d.is_dir()).unwrap_or_else(|| var("SystemRoot").join("System32"))
+}
+
+/// Starts the program in this folder and writes the launch line, or nothing at all, as if a person had started it. No window,
 /// no console, and nothing of ours but the line.
 pub fn start(program: &Path, folder: &Path, launch: Option<&Launch>) -> io::Result<(Child, Job)> {
     // Handed down to the child: if it crashes, Windows shows no message on the desktop.

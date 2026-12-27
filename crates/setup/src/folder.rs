@@ -63,11 +63,14 @@ pub fn install(p: &Places, from: &Path, older: bool) -> Result<String> {
         return Err(format!("{} is something else, and stays.", p.package().display()));
     }
     let mut s = Swap { phase: Phase::Copying, from: had.clone(), to: list.version.clone(), bar: running::bar(p), core: running::core(p) };
+    running::free(p)?;
     note(p, NOTE, &s)?;
     p.say(&format!("Copying Mantel {}", list.version));
     // One that was left behind must not be taken for the version from before.
     let clean = || [p.new_package(), p.old_package()].iter().try_for_each(|f| delete_folder(p, f));
     let ready = clean().and_then(|()| list.copy(p, from, &p.new_package())).and_then(|()| proves(p, &list.version)).and_then(|()| {
+        // Copying takes a while, and somebody may have begun something in the meantime.
+        running::free(p)?;
         // Before anything can go wrong that it would have to put right.
         if !p.setup().is_file() {
             replace_setup(p, &p.new_package())?;
@@ -86,7 +89,8 @@ pub fn install(p: &Places, from: &Path, older: bool) -> Result<String> {
     let mut failed = false;
     if let Err(e) = swap(p, &s, &mut failed) {
         p.say(&e);
-        roll_back(p, &s, failed)?;
+        let why = if failed { String::new() } else { format!("Mantel {} was not installed. {e}", s.to) };
+        roll_back(p, &s, &why)?;
         return Err(match &s.from {
             Some(_) => format!("{e} The version from before is back."),
             None => format!("{e} Nothing was installed."),
@@ -94,6 +98,7 @@ pub fn install(p: &Places, from: &Path, older: bool) -> Result<String> {
     }
     p.again(false);
     tidy(p);
+    let _ = delete_folder(p, &p.home().join("download"));
     let mut said = format!("Mantel {} is installed.", list.version);
     let behind = if back { package::behind(p, &p.package()) } else { vec![] };
     if !behind.is_empty() {
@@ -133,8 +138,8 @@ fn swap(p: &Places, s: &Swap, failed: &mut bool) -> Result<()> {
             links::start_with_windows(p)?;
         }
     }
-    // Beside Smooth it would not start. That is for taking over.
-    if s.bar || s.from.is_none() && main_of(&App::Smooth.file(p)).is_none() {
+    // Beside Smooth it would not start, and before it has taken over it would only be in the way of Smooth's settings.
+    if s.bar || s.from.is_none() && main_of(&App::Smooth.file(p)).is_none() && !smooth_starts(p) {
         start_bar(p, s.core).inspect_err(|_| *failed = true)?;
     }
     p.step()?;
@@ -142,8 +147,8 @@ fn swap(p: &Places, s: &Swap, failed: &mut bool) -> Result<()> {
     unnote(p, NOTE)
 }
 
-/// Everything as it was before. Can be done again if it does not get to its end.
-fn roll_back(p: &Places, s: &Swap, failed: bool) -> Result<()> {
+/// Everything as it was before. Can be done again if it does not get to its end. `why`: empty if the new one did not come up.
+fn roll_back(p: &Places, s: &Swap, why: &str) -> Result<()> {
     let old = p.old_package().exists();
     if s.phase == Phase::Swapping {
         if (old || s.from.is_none()) && p.package().exists() {
@@ -158,8 +163,9 @@ fn roll_back(p: &Places, s: &Swap, failed: bool) -> Result<()> {
             links::erase(p)?;
             links::put_mantel(p, &Default::default())?;
         }
-        if failed && s.from.is_some() {
-            tell_failed(p, &s.to);
+        if s.bar && s.from.is_some() {
+            // Whoever asked for it was the bar, and that is gone.
+            tell_failed(p, &s.to, why);
         }
         if s.bar && !running::bar(p) {
             // It ran before, so there is nothing to wait for.
@@ -171,28 +177,35 @@ fn roll_back(p: &Places, s: &Swap, failed: bool) -> Result<()> {
     p.again(false);
     Ok(())
 }
+pub fn pending(p: &Places) -> bool {
+    noted::<Swap>(p, NOTE).is_some()
+}
 pub fn resume(p: &Places) -> Result<Option<String>> {
     let Some(s) = noted::<Swap>(p, NOTE) else { return Ok(None) };
-    roll_back(p, &s, false)?;
+    roll_back(p, &s, &format!("Mantel {} was not installed, because that was interrupted.", s.to))?;
     let said = if s.from.is_some() { "An update was interrupted. The version from before is back." } else { "Installing was interrupted. Nothing of it is left." };
     p.say(said);
     Ok(Some(said.into()))
 }
 
 /// The bar says it when it starts, from its own notes. Those hold nothing but versions.
-fn tell_failed(p: &Places, version: &str) {
+fn tell_failed(p: &Places, version: &str, why: &str) {
     let path = p.data().join("update.json");
     let mut v = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).filter(|v| v.is_object()).unwrap_or_else(|| serde_json::json!({}));
     v["failed"] = version.into();
+    if !why.is_empty() {
+        v["why"] = why.into();
+    }
     let _ = files::write(&path, v.to_string().as_bytes());
 }
 
 /// What is left once a version has proved itself. Done again after an interruption, so none of it is ever in the way.
 pub fn tidy(p: &Places) {
-    if noted::<Swap>(p, NOTE).is_some() {
+    if pending(p) {
         return;
     }
-    for f in [p.old_package(), p.new_package(), p.home().join("download")] {
+    // What was fetched stays: whoever tries again does not have to fetch it again.
+    for f in [p.old_package(), p.new_package(), p.home().join(r"download\package")] {
         let _ = delete_folder(p, &f);
     }
     let _ = fs::remove_file(p.setup().with_extension("old.exe"));

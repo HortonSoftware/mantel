@@ -499,6 +499,9 @@ fn core_passes_calls_on() {
     let slow = bar.conn.call(Call::new("counter", "count", json!({ "times": 1000, "pause_ms": 50 })));
     let Some(Update::Progress(p)) = slow.next() else { panic!("no progress") };
     assert_eq!(p.id, slow.id);
+    // Whoever wants to end Core can ask what would be cut off.
+    let on = mantel_hub::client::going_on(&here.pipe).unwrap();
+    assert!(on.iter().any(|(name, a)| name == "Counter" && a.label == "Counting"), "{on:?}");
     bar.ok("counter", "add", json!({}));
     slow.cancel();
     assert_eq!(slow.wait_for(LONG), Some(Outcome::Cancelled));

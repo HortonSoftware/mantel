@@ -1,5 +1,5 @@
 //! Programs that run, always found by the file they were started from and never by their name alone: another program may have the same.
-use crate::places::{Places, ROOT};
+use crate::places::{neutral, Places, ROOT};
 use crate::Result;
 use std::ffi::c_void;
 use std::io::Read;
@@ -116,10 +116,7 @@ pub fn split(line: &str) -> (PathBuf, String) {
 
 fn command(p: &Places, file: &Path, words: &str) -> Command {
     let mut c = Command::new(file);
-    c.raw_arg(words).stdin(Stdio::null());
-    if let Some(d) = file.parent().filter(|d| d.is_dir()) {
-        c.current_dir(d);
-    }
+    c.raw_arg(words).stdin(Stdio::null()).current_dir(neutral());
     // An installed copy never lives in the surroundings of a trial.
     for v in ["MANTEL_HOME", "MANTEL_PIPE", "MANTEL_TRIAL", "MANTEL_TEST", "MANTEL_SCREEN"] {
         c.env_remove(v);

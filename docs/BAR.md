@@ -314,7 +314,7 @@ Pictures are read only from drives: a path into the network would make Windows s
 
 `mantel-setup` looks for them, fetches and installs them, see [INSTALL.md](INSTALL.md). The bar only asks it: five minutes after the start and then once a day,
 if it is the installed copy. It says each version once, and offers it in its menu and under *About*. `core/release.rs` compares versions and remembers in `update.json`
-which one ran, was told, or did not start; the last is written by `mantel-setup`. When that starts a bar, `MANTEL_UP` names an event which the bar sets once it is there.
+which one ran, was told, or did not start; the last is written by `mantel-setup`. When that starts a bar, `MANTEL_UP` names an event which the bar sets once it has painted everything.
 
 ## Files
 

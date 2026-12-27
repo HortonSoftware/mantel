@@ -145,6 +145,8 @@ Core starts the program in a job object and writes one line to its standard inpu
 {"module":"capture","token":"5f0c…","pipe":"\\\\.\\pipe\\mantel-S-1-5-21-…","data":"C:\\…\\capture"}
 ```
 
+The current folder is nothing to rely on: `data` and the place of the program say where things are.
+
 The token is good for one hello. This prevents mix-ups; it does not keep out a program of the same user. A module is `on` with its hello, so it gets ready before it connects. If the connection ends, it ends too.
 
 Whatever a module starts is in the job and ends with it. A program opened for the person, such as a browser, is started with `CREATE_BREAKAWAY_FROM_JOB`, or it would close when the module is switched off.
@@ -220,7 +222,7 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 | `item` | Fields |
 | --- | --- |
 | `island` | `label`, `parts`, `open` or `action` |
-| `activity` (the pill) | `label`, `parts`, `more` when grown, `urgency`: `low`, `normal`, `high`, `open` or `action` |
+| `activity` (the pill): what goes on now. While there is one that is not `low`, Mantel is not updated | `label`, `parts`, `more` when grown, `urgency`: `low`, `normal`, `high`, `open` or `action` |
 | `panel` | `title`, `parts` |
 | `tab` | `title`, `glyph` or `picture`, `parts` |
 | `menu_line` | `title`, `icon`, `action` |
