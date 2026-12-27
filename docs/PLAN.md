@@ -21,15 +21,16 @@ One program to look at, separate modules underneath. For one person first. Toru 
    - Capture: the [prototype](CAPTURE.md) was tried by hand on 2026-12-26 and its look and feel stay. Drawing, the [library](LIBRARY.md), and [recording and replay](RECORDING.md) are built, not yet seen live.
    - [Google](GOOGLE.md): sign-in, Calendar, Tasks and Gmail are built against a made-up server, not yet tried with a real account.
    - Notifications: cards and history for modules, and the [phone](PHONE.md) as far as its test over night.
-4. [Sending files](SEND.md) and the [auto clicker](CLICKER.md) are built, not yet tried by hand. So are [mouse pointers of our own](POINTERS.md), which are off until switched on.
-   - Notifications: cards and history for modules, and the [phone](PHONE.md) as far as its test over night. It also answers messages, rings the phone and shares copied text; not yet tried with a real one.
-4. [Sending files](SEND.md) and the [auto clicker](CLICKER.md) are built, not yet tried by hand.
-   - [Discord](DISCORD.md): a call as a pill is built against a made-up Discord. Whether Discord opens its calls to an application without approval shows only when a person tries.
-   - [Workspaces](WORKSPACES.md) are built, tried only with small programs on a hidden desktop.
-   - [Window arranging](TILING.md) is built and tried on a hidden desktop, not yet by hand.
-   The [mini player](MINIPLAYER.md) is a prototype: the tab with the playing video in a small window above everything. The person judges it next.
-   [Downloads](DOWNLOADS.md) are built: those of the browser through the same extension, and those of Steam from its files. Not yet tried with the real Chrome or Steam.
-5. [Installing for good](INSTALL.md), taking over from Smooth and Toru, going back and updates are built and tested with stand-ins, not yet on a real PC. Taking over brings the pictures, clips and shortcuts of Toru. Before Toru can go, recording needs what it does in the background: the last two hours on the disk, with markers.
+   - Notifications: cards in the corner, history for modules, and the [phone](PHONE.md) as far as its test over night. It also answers messages, rings the phone and shares copied text; not yet tried with a real one.
+4. Built and tested without the real desktop, not yet tried by hand:
+   - [Sending files](SEND.md) and the [auto clicker](CLICKER.md).
+   - The [mini player](MINIPLAYER.md): the tab with the playing video in a small window above everything.
+   - [Downloads](DOWNLOADS.md): those of the browser through the same extension, and those of Steam from its files.
+   - [Window arranging](TILING.md) and [workspaces](WORKSPACES.md).
+   - The [right-click menu](MENU.md) and [mouse pointers](POINTERS.md) of our own, both off until switched on.
+   - [Discord](DISCORD.md): a call as a pill. Whether Discord opens its calls to an application without approval shows only when a person tries.
+   - The last two hours in the [background](RECORDING.md), with markers and a timeline.
+5. [Installing for good](INSTALL.md), taking over from Smooth and Toru, going back and updates are built and tested with stand-ins, not yet on a real PC. Taking over brings the pictures, clips and shortcuts of Toru.
 
 ## Small tests before the big pieces
 

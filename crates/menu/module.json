@@ -1,0 +1,35 @@
+{
+  "id": "menu",
+  "name": "Right-click menu",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-menu.exe",
+  "data_version": 1,
+  "commands": [
+    {
+      "name": "show",
+      "about": "Shows the menu for files and folders of one folder, or for a folder itself, at a place on the screen.",
+      "input": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["x", "y"],
+        "properties": {
+          "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "folder": { "type": "string", "minLength": 1 },
+          "x": { "type": "integer" },
+          "y": { "type": "integer" },
+          "extended": { "type": "boolean" }
+        }
+      },
+      "sensitive": true
+    }
+  ],
+  "settings": [
+    { "key": "on", "title": "In Explorer and on the desktop", "value": { "type": "boolean" }, "default": false },
+    { "key": "hidden", "title": "Hidden entries", "value": { "type": "array", "items": { "type": "string" } }, "default": [] }
+  ],
+  "needs": [
+    { "what": "mouse", "why": "To notice a right click on files. Everything else passes." },
+    { "what": "keyboard", "why": "To hear the menu key and Shift+F10 while files have the keyboard." }
+  ]
+}

@@ -5,7 +5,7 @@ use crate::record::*;
 use crate::tokens::*;
 use crate::ui::Ui;
 use smooth_compose::{Align, Bitmap, TextStyle};
-use smooth_shapes::color::Color;
+use smooth_shapes::color::{rgb, Color};
 use smooth_shapes::{rect, Rect};
 use std::rc::Rc;
 
@@ -87,10 +87,17 @@ pub struct Rows<'a> {
     pub key: &'a dyn Fn(usize) -> u64,
 }
 
-#[derive(Clone, Debug, Default)]
+/// It stands for the words of a menu line, and not beside them.
+fn wide(p: &Bitmap) -> bool {
+    p.w > 2 * p.h
+}
+#[derive(Clone, Default)]
 pub struct MenuLine<'a> {
     pub label: &'a str,
     pub glyph: Option<Glyph>,
+    /// In place of the glyph. One that is much wider than high stands in place of the label, which then is only its name. It is made for a
+    /// light ground, so on a dark menu it gets one.
+    pub picture: Option<&'a Bitmap>,
     /// The keys that do the same.
     pub keys: &'a str,
     pub checked: bool,
@@ -98,6 +105,10 @@ pub struct MenuLine<'a> {
     pub disabled: bool,
     /// Begins a new group.
     pub apart: bool,
+    /// What a double click would do.
+    pub strong: bool,
+    /// Another menu comes out of it.
+    pub opens: bool,
 }
 impl<'a> MenuLine<'a> {
     pub fn new(label: &'a str) -> Self {
@@ -491,7 +502,11 @@ impl<A: Clone> Ui<'_, '_, A> {
 
     pub fn menu_size(&self, lines: &[MenuLine]) -> (f32, f32) {
         let t = self.t;
-        let text = lines.iter().map(|l| self.width(l.label, Type::Body) + if l.keys.is_empty() { 0.0 } else { self.width(l.keys, Type::Caption) + t.space(Space::Wide) });
+        let label = |l: &MenuLine| match l.picture.filter(|p| wide(p)) {
+            Some(p) => (t.height(Height::MenuLine) - 8.0) * p.w as f32 / p.h as f32,
+            None => self.width(l.label, if l.strong { Type::Strong } else { Type::Body }),
+        };
+        let text = lines.iter().map(|l| label(l) + if l.opens { t.space(Space::Edge) } else { 0.0 } + if l.keys.is_empty() { 0.0 } else { self.width(l.keys, Type::Caption) + t.space(Space::Wide) });
         let w = text.fold(0.0, f32::max) + t.glyph() + 2.0 * MENU_PAD + 3.0 * t.space(Space::Tight) + 4.0;
         let apart = lines.iter().skip(1).filter(|l| l.apart).count() as f32;
         (w.max(180.0), lines.len() as f32 * t.height(Height::MenuLine) + apart * MENU_APART + 2.0 * MENU_PAD)
@@ -513,16 +528,33 @@ impl<A: Clone> Ui<'_, '_, A> {
             let main = ink(if l.danger { Ink::Bad } else { Ink::Text });
             let mut b = line.inset(t.space(Space::Tight), 0.0);
             let lead = b.cut_left(t.glyph());
-            if let Some(g) = l.checked.then(|| "check".into()).or(l.glyph) {
+            let wide = l.picture.filter(|p| wide(p));
+            if let Some(p) = l.picture.filter(|_| wide.is_none() && !l.checked) {
+                self.paint(|to| to.image_fit(p, lead.center(16.0, 16.0), if l.disabled { 0.4 } else { 1.0 }));
+            } else if let Some(g) = l.checked.then(|| "check".into()).or(l.glyph) {
                 self.draw_glyph(g, self.beside(lead), t.glyph(), t.ink(main));
             }
             b.cut_left(t.space(Space::Tight) + 2.0);
+            if l.opens {
+                let end = b.cut_right(t.space(Space::Edge));
+                self.draw_glyph("chevron-right".into(), rect(end.right() - 10.0, end.y, 10.0, end.h), 9.0 * t.text_scale.min(1.75), t.ink(ink(Ink::Dim)));
+            }
             self.draw_text(l.keys, b, TextStyle { align: Align::Right, ..t.style(Type::Caption, ink(Ink::Dim)) });
-            self.draw_text(l.label, b, t.style(Type::Body, main));
+            match wide {
+                Some(p) => {
+                    let r = rect(b.x, b.y + 4.0, b.w.min((b.h - 8.0) * p.w as f32 / p.h as f32), b.h - 8.0);
+                    if t.palette.dark {
+                        self.surface_as(r.inset(-4.0, -2.0), Corner::Inner, rgb(0xf0f0f0), None);
+                    }
+                    self.paint(|to| to.image_fit(p, r, if l.disabled { 0.4 } else { 1.0 }))
+                }
+                None => self.draw_text(l.label, b, t.style(if l.strong { Type::Strong } else { Type::Body }, main)),
+            }
             self.member(id, i, |ui| {
                 let s = ui.spot(id.with(i as u64), line, Role::MenuLine, l.label);
                 (s.action, s.disabled, s.radius) = (Some(action(i)), l.disabled, t.corner(Corner::Inner));
                 s.on = l.checked.then_some(true);
+                s.opens = l.opens.then_some(false);
                 s.value = (!l.keys.is_empty()).then(|| l.keys.into());
             });
         }
