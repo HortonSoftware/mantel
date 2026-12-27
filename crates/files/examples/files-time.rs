@@ -85,7 +85,12 @@ impl Disk for Heard {
 impl Ours {
     fn new(order: Order) -> Result<Ours> {
         let (to, new) = sync_channel(1);
-        let make = |_| Parts { disk: Arc::new(Heard(disk::Real::new(), to)), places: Arc::new(Fixed::some()), pictures: Box::new(|told| Arc::new(pictures::Real::new(told))) };
+        let make = |_| Parts {
+            disk: Arc::new(Heard(disk::Real::new(), to)),
+            places: Arc::new(Fixed::some()),
+            pictures: Box::new(|told| Arc::new(pictures::Real::new(told))),
+            work: Arc::new(mantel_files::made::Works::default()),
+        };
         let shared = Shared::new(None, make);
         shared.keep(|k| k.order = order);
         // SAFETY: only reads.

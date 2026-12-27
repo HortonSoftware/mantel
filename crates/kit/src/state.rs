@@ -3,7 +3,7 @@
 use crate::controls::share;
 use crate::record::*;
 use crate::tokens::{Corner, Tokens};
-use smooth_shapes::Rect;
+use smooth_shapes::{rect, Rect};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +53,9 @@ pub enum Value {
     Text(String),
     /// A program that reads the screen chooses one of an eager grid, which does not open it.
     Choose(Choose),
+    /// In an eager grid: a frame is being drawn with the mouse, from beside the cells. It counts from the top of the whole content. `false`
+    /// is the last one, when the mouse is let go.
+    Frame(Rect, bool),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choose {
@@ -119,6 +122,8 @@ enum Held {
     Field(Id, usize),
     /// Where on the thumb of a scroll bar it was taken.
     Bar(Id, f32),
+    /// A frame over a grid: where it began, from the top of the whole content, and the view of that.
+    Band(Id, (f32, f32), Rect),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -148,6 +153,8 @@ pub struct State {
     current: HashMap<Id, (usize, Id)>,
     /// The popup that is open, and what had the focus before.
     popup: Option<(Id, Option<Id>)>,
+    /// See [`State::pin`].
+    pin: Option<Id>,
     /// Another window has the keyboard: no ring and no caret, but the focus stays where it is.
     pub away: bool,
 }
@@ -176,6 +183,21 @@ impl State {
     pub fn hover(&self) -> Option<Id> {
         self.hover
     }
+    /// Where the pointer was last, if it is over the window or held.
+    pub fn pointer(&self) -> Option<(f32, f32)> {
+        self.pointer
+    }
+    /// The frame that is being drawn over a grid, see [`Value::Frame`]. It grows with scrolling, too, of which no act tells.
+    pub fn band(&self) -> Option<(Id, Rect)> {
+        let (Some(Held::Band(id, (fx, fy), view)), Some((x, y))) = (self.held, self.pointer) else { return None };
+        let (x, y) = (x.clamp(view.x, view.right()) - view.x, y.clamp(view.y, view.bottom()) - view.y + self.scroll(id));
+        Some((id, rect(x.min(fx), y.min(fy), (x - fx).abs(), (y - fy).abs())))
+    }
+    /// This one keeps the focus while it is scrolled away and not on the record, such as a field in a row. A click beside everything takes
+    /// the focus from it.
+    pub fn pin(&mut self, id: Option<Id>) {
+        self.pin = id;
+    }
     pub fn scroll(&self, strip: Id) -> f32 {
         self.scroll.get(&strip).copied().unwrap_or(0.0)
     }
@@ -191,6 +213,7 @@ impl State {
     /// Put the focus somewhere. `keys`: show it, as if the keyboard had done it.
     pub fn set_focus(&mut self, id: impl Into<Id>, keys: bool) {
         self.focus = Some(id.into());
+        self.seek = None;
         self.keyboard = keys;
     }
 
@@ -259,7 +282,7 @@ impl State {
         }
         if let Some(f) = self.focus {
             let far = self.current.values().any(|c| c.1 == f);
-            if rec.spot(f).is_none_or(|s| !s.can_act()) && !far {
+            if rec.spot(f).is_none_or(|s| !s.can_act()) && !far && self.pin != Some(f) {
                 self.focus = None;
                 let n = self.stops(rec).len();
                 if n > 0 && self.keyboard {
@@ -270,6 +293,10 @@ impl State {
         let held = match self.held {
             Some(Held::Spot(id) | Held::Slider(id, _) | Held::Field(id, _)) => rec.spot(id).is_some_and(|s| s.can_act()),
             Some(Held::Bar(id, _)) => rec.strip(id).is_some(),
+            Some(Held::Band(id, from, _)) => rec.strip(id).is_some_and(|s| {
+                self.held = Some(Held::Band(id, from, s.view));
+                true
+            }),
             None => true,
         };
         if !held {
@@ -359,7 +386,7 @@ impl State {
                 }
                 _ => Step::used(),
             },
-            Some(Held::Field(id, last)) => match rec.spot(id).map(|s| (s, letter(s, x))) {
+            Some(Held::Field(id, last)) => match rec.spot(id).map(|s| (s, letter(s, self.along(rec, s, x)))) {
                 Some((s, i)) if i != last => {
                     self.held = Some(Held::Field(id, i));
                     self.act(s, Some(Value::Letter(i, true)))
@@ -373,17 +400,40 @@ impl State {
                 Step { paint: self.roll(s, to), ..Step::used() }
             }
             // A hand that shakes a little still clicks.
-            Some(Held::Spot(id)) if (x - self.pressed.0).hypot(y - self.pressed.1) > 5.0 => match rec.spot(id).filter(|s| s.drags) {
+            Some(Held::Spot(id)) if (x - self.pressed.0).hypot(y - self.pressed.1) > 5.0 => match rec.spot(id).filter(|s| s.drags && self.gripped(rec, s)) {
                 Some(s) => {
                     self.held = None;
                     Step { drag: s.action.clone().map(|a| (id, a)), ..Step::used() }
                 }
-                None => Step::default(),
+                None => self.begin_band(rec, id),
             },
+            Some(Held::Band(..)) => self.framed(rec, true),
             _ => Step::default(),
         };
         self.look(rec);
         step
+    }
+    /// Whether it was pressed where it can be taken.
+    fn gripped<A>(&self, rec: &Record<A>, s: &Spot<A>) -> bool {
+        s.grip.is_none_or(|g| {
+            let r = rec.place(s, self);
+            g.offset(r.x - s.area.x, r.y - s.area.y).contains(self.pressed.0, self.pressed.1)
+        })
+    }
+    /// A place in the window as a place in what is scrolled.
+    fn along<A>(&self, rec: &Record<A>, s: &Spot<A>, x: f32) -> f32 {
+        x - (rec.place(s, self).x - s.area.x)
+    }
+    fn begin_band<A: Clone>(&mut self, rec: &Record<A>, id: Id) -> Step<A> {
+        let list = rec.spot(id).and_then(|s| s.group).unwrap_or(id);
+        let (Some(_), Some(s)) = (rec.group(list).filter(|g| g.eager), rec.strip(list)) else { return Step::default() };
+        let from = (self.pressed.0 - s.view.x, self.pressed.1 - s.view.y + self.scroll(list));
+        self.held = Some(Held::Band(list, from, s.view));
+        self.framed(rec, true)
+    }
+    fn framed<A: Clone>(&self, rec: &Record<A>, more: bool) -> Step<A> {
+        let Some((id, r)) = self.band() else { return Step::used() };
+        rec.spot(id).map_or_else(Step::used, |s| self.act(s, Some(Value::Frame(r, more))))
     }
     pub fn pointer_gone(&mut self) {
         self.pointer = None;
@@ -409,6 +459,10 @@ impl State {
         let Some(s) = rec.hit(x, y, self) else {
             return match &rec.popup {
                 Some(p) if !p.area.contains(x, y) => Step::act(p.id, p.dismiss.clone(), None),
+                None if self.pin.is_some() && self.focus == self.pin => {
+                    self.focus = None;
+                    Step { paint: true, ..Step::used() }
+                }
                 _ => Step::default(),
             };
         };
@@ -421,6 +475,8 @@ impl State {
         // A click beside the cells of a grid leaves the focus on one of them.
         if s.frame.is_none() && s.role != Role::List {
             self.focus_on(rec, s.id);
+        } else if self.pin.is_some() && self.focus == self.pin {
+            self.focus = None;
         }
         let mut step = match s.role {
             Role::Slider => {
@@ -429,7 +485,7 @@ impl State {
                 self.act(s, Some(Value::At(v)))
             }
             Role::Field => {
-                let i = letter(s, x);
+                let i = letter(s, self.along(rec, s, x));
                 self.held = Some(Held::Field(s.id, i));
                 self.act(s, Some(Value::Letter(i, mods.shift)))
             }
@@ -443,8 +499,12 @@ impl State {
     }
     pub fn pointer_up<A: Clone>(&mut self, rec: &Record<A>, x: f32, y: f32) -> Step<A> {
         self.pointer = Some((x, y));
+        let last = self.band().map(|_| self.framed(rec, false));
         let held = self.held.take();
         self.look(rec);
+        if let Some(step) = last {
+            return step;
+        }
         match held {
             // Letting go somewhere else changes one's mind.
             Some(Held::Spot(id)) => rec.hit(x, y, self).filter(|s| s.id == id).map_or_else(Step::used, |s| self.act(s, None)),

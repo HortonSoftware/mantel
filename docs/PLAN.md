@@ -29,7 +29,7 @@ One program to look at, separate modules underneath. For one person first. Toru 
    - The [right-click menu](MENU.md) and [mouse pointers](POINTERS.md) of our own, both off until switched on.
    - [Discord](DISCORD.md): a call as a pill. Whether Discord opens its calls to an application without approval shows only when a person tries.
    - The last two hours in the [background](RECORDING.md), with markers and a timeline.
-   - [Files](FILES.md): a window for files and folders that only looks.
+   - [Files](FILES.md): a window for files and folders, also to rename, move, copy and delete them.
 5. [Installing for good](INSTALL.md), taking over from Smooth and Toru, going back and updates are built and tested with stand-ins, not yet on a real PC. Taking over brings the pictures, clips and shortcuts of Toru.
 
 ## Small tests before the big pieces

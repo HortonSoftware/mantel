@@ -23,7 +23,13 @@ impl Scratch {
 }
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(hands::exact(&self.0));
+        // Whoever watched a folder lets go of it a moment later.
+        for _ in 0..50 {
+            if fs::remove_dir_all(hands::exact(&self.0)).is_ok() || !self.0.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 fn run(program: &str, args: &[&str]) {
@@ -194,6 +200,44 @@ fn disk_is_not_in_the_way_of_renaming() {
     w.until_names(&["a"]);
     fs::rename(s.0.join("other/shown"), s.0.join("other/else")).unwrap();
     w.until("gone", |s| s.how == How::Failed(Why::Gone));
+}
+
+/// Several changes come before the folder is looked at again, and then somebody renames the one above.
+#[test]
+fn disk_is_not_in_the_way_after_several_changes() {
+    let s = Scratch::new("several");
+    let at = |i: usize| s.0.join(format!("above {i}"));
+    fs::create_dir_all(at(0).join("shown")).unwrap();
+    for i in 0..10 {
+        let folder = at(i).join("shown");
+        let w = open(&folder);
+        w.ready();
+        for n in 0..3 {
+            fs::write(folder.join(format!("{i} {n}")), "x").unwrap();
+        }
+        let begun = Instant::now();
+        // Windows takes the oplock away for each change, and refuses at once in the moment until we have asked for it again. The next look
+        // at the folder comes much later than this.
+        while let Err(e) = fs::rename(at(i), at(i + 1)) {
+            assert!(begun.elapsed() < Duration::from_millis(100), "{i}: {e}");
+            println!("refused {i}");
+            std::thread::yield_now();
+        }
+        assert!(begun.elapsed() < Duration::from_secs(1), "{i}: {:?}", begun.elapsed());
+        w.until("gone", |s| s.how == How::Failed(Why::Gone));
+    }
+}
+/// So much happens that the folder is let go of. All of it is seen in the end, and it is watched again.
+#[test]
+fn disk_sees_everything_after_very_many_changes() {
+    let s = Scratch::new("very-many");
+    let w = open(&s.0);
+    w.ready();
+    let all: Vec<String> = (0..400).map(|i| format!("{i:03}")).collect();
+    all.iter().for_each(|n| s.file(n, ""));
+    w.until_names(&all.iter().map(String::as_str).collect::<Vec<_>>());
+    s.file("400", "");
+    w.until("the last", |s| s.items.len() == 401);
 }
 
 #[test]

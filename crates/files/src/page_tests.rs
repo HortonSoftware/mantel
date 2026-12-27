@@ -1,12 +1,15 @@
 //! A window without one: keys and clicks go the way they go in a real one, and what it does is written down.
 use super::*;
-use crate::made::{item, Blind, Fixed, Folders};
+use crate::made::{item, Blind, Fixed, Folders, Works};
 use crate::out;
 use crate::window::Parts;
 use mantel_kit::compose::Gfx;
 use mantel_kit::shapes::color::rgb;
 use mantel_kit::shapes::rect;
 use windows::Win32::UI::WindowsAndMessaging::{PeekMessageW, PM_REMOVE, WM_CLOSE};
+
+#[path = "deed_tests.rs"]
+mod deeds;
 
 const SIZE: (f32, f32) = (900.0, 560.0);
 const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, repeat: false };
@@ -21,6 +24,7 @@ struct Desk {
     rec: Record<Do>,
     disk: Folders,
     told: Arc<out::Told>,
+    work: Works,
     _drawing: system::Drawing,
 }
 impl Desk {
@@ -37,12 +41,12 @@ impl Desk {
     }
     fn with(disk: Folders, at: &str) -> Desk {
         let drawing = system::prepare_thread().unwrap();
-        let d = disk.clone();
-        let shared = Shared::new(None, |_| Parts { disk: Arc::new(d), places: Arc::new(Fixed::some()), pictures: Box::new(|_| Arc::new(Blind)) });
+        let (d, work) = (disk.clone(), Works::default());
+        let shared = Shared::new(None, |_| Parts { disk: Arc::new(d), places: Arc::new(Fixed::some()), pictures: Box::new(|_| Arc::new(Blind)), work: Arc::new(work.clone()) });
         let told = Arc::new(out::Told::default());
         let place = if at.is_empty() { Place::Start } else { Place::Folder(at.into()) };
         let page = Page::new(shared, Arc::default(), told.clone(), place);
-        let mut d = Desk { gfx: Gfx::new().unwrap(), st: State::default(), page, rec: Record::default(), disk, told, _drawing: drawing };
+        let mut d = Desk { gfx: Gfx::new().unwrap(), st: State::default(), page, rec: Record::default(), disk, told, work, _drawing: drawing };
         d.paint();
         d
     }
@@ -61,6 +65,9 @@ impl Desk {
         }
         if let Some((id, a)) = s.drag {
             self.page.drag(id, a, &mut self.st, Handle::default());
+        }
+        if let Some(f) = self.page.late() {
+            f();
         }
         self.paint();
     }
@@ -82,6 +89,12 @@ impl Desk {
         let s = self.rec.spots.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no {name} in {:?}", self.rec.spots.iter().map(|s| &s.name).collect::<Vec<_>>()));
         let r = self.rec.place(s, &self.st);
         (r.cx(), r.cy())
+    }
+    /// On its icon.
+    fn grip(&self, name: &str) -> (f32, f32) {
+        let s = self.rec.spots.iter().find(|s| s.name == name && s.role == Role::Row).unwrap();
+        let r = self.rec.place(s, &self.st);
+        (r.x + 20.0, r.cy())
     }
     fn click(&mut self, name: &str, m: Mods) {
         let (x, y) = self.at(name);
@@ -361,7 +374,7 @@ fn who_has_begun_with_a_folder_is_not_called_back_while_it_is_read() {
 #[test]
 fn an_empty_folder_has_a_menu_and_says_what_is_hidden() {
     let mut d = Desk::new(r"C:\Harbour\Sails");
-    let lines = ["Copy path", "Open in Explorer", "Open in terminal", "Hidden files"];
+    let lines = ["New folder", "Copy path", "Open in Explorer", "Open in terminal", "Hidden files"];
     let has = |d: &Desk| d.rec.spots.iter().filter(|s| s.role == Role::MenuLine).map(|s| s.name.clone()).collect::<Vec<_>>();
     let s = d.st.context(&d.rec, 600.0, 400.0);
     d.took(s);
@@ -610,13 +623,16 @@ fn a_menu_has_only_what_can_be_done() {
     let mut d = Desk::new(r"C:\Harbour");
     let lines = |d: &Desk| d.rec.spots.iter().filter(|s| s.role == Role::MenuLine).map(|s| s.name.clone()).collect::<Vec<_>>();
     d.right("Ropes");
-    assert_eq!((lines(&d), d.chosen()), (["Open", "Open in new window", "Copy", "Copy path", "Show in Explorer", "Open in terminal"].map(String::from).to_vec(), vec!["Ropes".into()]));
+    assert_eq!(
+        (lines(&d), d.chosen()),
+        (["Open", "Open in new window", "Cut", "Copy", "Copy path", "Rename", "Delete", "Show in Explorer", "Open in terminal"].map(String::from).to_vec(), vec!["Ropes".into()])
+    );
     d.click("Open in terminal", NONE);
     d.right("boat.txt");
     d.click("Show in Explorer", NONE);
     d.click("crew.zip", CTRL);
     d.right("boat.txt");
-    assert_eq!(lines(&d), ["Open", "Copy", "Copy path"]);
+    assert_eq!(lines(&d), ["Open", "Cut", "Copy", "Copy path", "Delete"]);
     d.click("Copy", NONE);
     d.press(Key::Char('c'), Mods { shift: true, ..CTRL });
     assert_eq!(
@@ -626,7 +642,7 @@ fn a_menu_has_only_what_can_be_done() {
     // Beside the items it is about the folder.
     let s = d.st.context(&d.rec, 500.0, 500.0);
     d.took(s);
-    assert_eq!(lines(&d), ["Copy path", "Open in Explorer", "Open in terminal", "Hidden files"]);
+    assert_eq!(lines(&d), ["New folder", "Copy path", "Open in Explorer", "Open in terminal", "Hidden files"]);
     d.click("Hidden files", NONE);
     assert_eq!(d.names().iter().filter(|n| *n == ".secret").count(), 1);
     assert!(d.page.shared.kept().order.hidden, "and stays so for the next window");
@@ -723,7 +739,7 @@ fn a_drive_that_comes_is_looked_for() {
         }
     }
     let places = Arc::new(Counts::default());
-    let shared = Shared::new(None, |_| Parts { disk: Arc::new(Folders::default()), places: places.clone(), pictures: Box::new(|_| Arc::new(Blind)) });
+    let shared = Shared::new(None, |_| Parts { disk: Arc::new(Folders::default()), places: places.clone(), pictures: Box::new(|_| Arc::new(Blind)), work: Arc::new(Works::default()) });
     let mut p = Page::new(shared, Arc::default(), Arc::new(out::Told::default()), Place::Folder(r"C:\".into()));
     let before = *lock(&places.0);
     p.devices();
@@ -735,7 +751,7 @@ fn what_is_pulled_out_is_what_is_chosen() {
     d.click("boat.txt", NONE);
     d.click("crew.zip", CTRL);
     let pull = |d: &mut Desk, name: &str| {
-        let (x, y) = d.at(name);
+        let (x, y) = d.grip(name);
         let s = d.st.pointer_down(&d.rec, x, y, NONE);
         d.took(s);
         let s = d.st.pointer_move(&d.rec, x + 30.0, y);

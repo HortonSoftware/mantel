@@ -1,14 +1,14 @@
 //! Paints the window for files into PNG files, without a window and with made-up folders: `cargo run -p mantel-files --example files-pics -- <folder>`.
 //! With `--real <folder>` the window is on folders of this PC and one with made pictures, with the icons and thumbnails of Windows.
 //! With `--measure` it scrolls through a hundred thousand files and says what that takes.
-use mantel_files::made::{item, Fixed, Folders};
+use mantel_files::made::{item, Fixed, Folders, Works};
 use mantel_files::out::Told as Hands;
 use mantel_files::page::{Do, Page, SEARCH};
 use mantel_files::path::ending;
 use mantel_files::seen::*;
 use mantel_files::window::{Parts, Shared};
 use mantel_files::words::{key, now, sort, steady, Sort};
-use mantel_files::{disk, keep, pictures};
+use mantel_files::{disk, keep, pictures, work};
 use mantel_kit::compose::{Gfx, Painter};
 use mantel_kit::shapes::color::{rgb, Color};
 use mantel_kit::shapes::{rect, Rect};
@@ -136,15 +136,19 @@ fn main() -> Result<()> {
     } else {
         let to = arg.map_or_else(|| PathBuf::from("target/pics"), PathBuf::from);
         std::fs::create_dir_all(&to).expect("the folder can be made");
-        all(&gfx, &album, &to)
+        all(&gfx, &album, &to)?;
+        deeds(&gfx, &album, &to)
     }
 }
 
 fn page(disk: Folders, album: &Arc<Album>, at: &str, grid: bool) -> Page {
+    page_with(disk, album, at, grid, Works::default(), Arc::default())
+}
+fn page_with(disk: Folders, album: &Arc<Album>, at: &str, grid: bool, work: Works, hands: Arc<Hands>) -> Page {
     let album = album.clone();
-    let shared = Shared::new(None, |_| Parts { disk: Arc::new(disk), places: Arc::new(Fixed::some()), pictures: Box::new(move |_| album.clone()) });
+    let shared = Shared::new(None, |_| Parts { disk: Arc::new(disk), places: Arc::new(Fixed::some()), pictures: Box::new(move |_| album.clone()), work: Arc::new(work) });
     shared.keep(|k| k.grid = grid);
-    Page::new(shared, Arc::default(), Arc::new(Hands::default()), if at.is_empty() { Place::Start } else { Place::Folder(at.into()) })
+    Page::new(shared, Arc::default(), hands, if at.is_empty() { Place::Start } else { Place::Folder(at.into()) })
 }
 type Work<'a> = &'a dyn Fn(&mut Page, &mut State);
 
@@ -242,6 +246,193 @@ fn all(gfx: &Rc<Gfx>, album: &Arc<Album>, to: &Path) -> Result<()> {
     }
     Ok(())
 }
+/// A window in which something is done to files.
+struct Scene<'a> {
+    gfx: &'a Rc<Gfx>,
+    t: Tokens,
+    size: (f32, f32),
+    scale: f32,
+    page: Page,
+    st: State,
+    work: Works,
+    hands: Arc<Hands>,
+    disk: Folders,
+}
+const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, repeat: false };
+const CTRL: Mods = Mods { ctrl: true, ..NONE };
+impl Scene<'_> {
+    fn paint(&mut self) -> Record<Do> {
+        self.page.before(&mut self.st, Handle::default());
+        let (page, size, dark) = (&mut self.page, self.size, self.t.palette.dark);
+        offscreen::picture(self.gfx, &self.t, &mut self.st, size, self.scale, ms(), &|p| wall(p, dark), &mut |ui| view(page, ui, size)).expect("it can be painted").1
+    }
+    fn key(&mut self, k: Key, m: Mods) {
+        let rec = self.paint();
+        let s = self.st.key(&rec, k, m);
+        match s.act {
+            Some(a) => self.page.act(a, &mut self.st, Handle::default()),
+            None if !s.used => drop(self.page.key(k, m, &mut self.st, Handle::default())),
+            None => {}
+        }
+        self.st.away = false;
+        self.paint();
+    }
+    fn types(&mut self, s: &str) {
+        s.chars().for_each(|c| self.key(Key::Char(c), NONE));
+    }
+    fn choose(&mut self, names: &[&str]) {
+        for (i, n) in names.iter().enumerate() {
+            let how = if i == 0 { Choose::Only } else { Choose::Add };
+            self.page.act(Act { id: "x".into(), action: Do::Item(key(n.as_ref())), value: Some(Value::Choose(how)) }, &mut self.st, Handle::default());
+        }
+        self.paint();
+    }
+    fn place(&mut self, name: &str) -> Rect {
+        let rec = self.paint();
+        let s = rec.spots.iter().find(|s| s.name == name).expect("it is there");
+        rec.place(s, &self.st)
+    }
+    fn later(&mut self) {
+        self.paint();
+        std::thread::sleep(Duration::from_millis(450));
+        self.paint();
+    }
+    fn hold(&mut self, files: &[&str], name: &str) {
+        let r = self.place(name);
+        let rec = self.paint();
+        let over = rec.hit(r.x + 30.0, r.cy(), &self.st).and_then(|s| s.action.clone());
+        let held =
+            mantel_kit::dropped::Held { files: Rc::new(files.iter().map(PathBuf::from).collect()), at: (r.x + 30.0, r.cy()), mods: NONE, may: mantel_kit::dropped::May { copy: true, moves: true } };
+        self.page.held(&held, over, &mut self.st);
+    }
+}
+fn deeds(gfx: &Rc<Gfx>, album: &Arc<Album>, to: &Path) -> Result<()> {
+    type Work<'a> = &'a dyn Fn(&mut Scene);
+    let docs = format!(r"{HOME}\Documents");
+    let rename: Work = &|s| {
+        s.choose(&["Boat with a red sail.png"]);
+        s.key(Key::F(2), NONE);
+    };
+    let wrong: Work = &|s| {
+        s.choose(&["Budget.xlsx"]);
+        s.key(Key::F(2), NONE);
+        s.types("Budget 1/2");
+        s.key(Key::Enter, NONE);
+    };
+    let ending: Work = &|s| {
+        s.choose(&["Notes.txt"]);
+        s.key(Key::F(2), NONE);
+        s.key(Key::Char('a'), CTRL);
+        s.types("Notes.md");
+        s.key(Key::Enter, NONE);
+    };
+    let new: Work = &|s| {
+        s.key(Key::Char('n'), Mods { shift: true, ..CTRL });
+        s.disk.change(&format!(r"{HOME}\Documents"), |a| a.push(item("New folder\\", 0, now())));
+        s.work.done(&[&format!(r"{HOME}\Documents\New folder")]);
+        s.paint();
+    };
+    let cut: Work = &|s| {
+        s.choose(&["Boat with a red sail.png", "Budget.xlsx", "Crew at the pier.png"]);
+        s.key(Key::Char('x'), CTRL);
+        s.choose(&["Fog in the morning.png"]);
+    };
+    let deleted: Work = &|s| {
+        s.choose(&["Budget.xlsx", "Evening song.mp3"]);
+        s.key(Key::Delete, NONE);
+        s.disk.change(&format!(r"{HOME}\Documents"), |a| a.retain(|i| i.name != "Budget.xlsx" && i.name != "Evening song.mp3"));
+        s.work.done(&[]);
+        s.paint();
+    };
+    let erase: Work = &|s| {
+        s.choose(&["Harbour tour.mp4"]);
+        s.key(Key::Delete, Mods { shift: true, ..NONE });
+    };
+    let job: Work = &|s| {
+        s.hands.board(&[r"D:\Film\Pier.mp4", r"D:\Film\Boats.mp4", r"D:\Film\Crew.mp4"], false);
+        s.key(Key::Char('v'), CTRL);
+        s.work.say(work::State::Going(Some(420)));
+        s.later();
+    };
+    let failed: Work = &|s| {
+        s.choose(&["Budget.xlsx"]);
+        s.key(Key::Delete, NONE);
+        s.work.say(work::State::Failed("\u{201c}Budget.xlsx\u{201d} is open in another program.".into()));
+        s.paint();
+    };
+    let frame: Work = &|s| {
+        let (a, b) = (s.place("Drawings"), s.place("Budget.xlsx"));
+        let rec = s.paint();
+        // In the list from beside a name, in the grid from between two.
+        let from = if b.w > 300.0 { (b.x + b.w * 0.42, b.cy() + 6.0) } else { (b.right() + 3.0, b.bottom() - 24.0) };
+        let to = if b.w > 300.0 { (a.x + 60.0, a.bottom() + 40.0) } else { (a.cx(), a.cy()) };
+        s.st.pointer_down(&rec, from.0, from.1, NONE);
+        for p in [from, to] {
+            if let Some(a) = s.st.pointer_move(&rec, p.0, p.1).act {
+                s.page.act(a, &mut s.st, Handle::default());
+            }
+        }
+        s.paint();
+    };
+    let over: Work = &|s| s.hold(&[r"C:\Else\Chart.pdf"], "Harbour plans");
+    let over_place: Work = &|s| s.hold(&[r"C:\Else\Chart.pdf"], "Work (D:)");
+    let over_here: Work = &|s| s.hold(&[r"C:\Else\Chart.pdf"], "Budget.xlsx");
+    let menu: Work = &|s| {
+        s.hands.board(&[r"D:\a.txt"], false);
+        s.page.menu("x".into(), Do::Item(key("Drawings".as_ref())), 420.0, 150.0);
+    };
+    let menu_file: Work = &|s| s.page.menu("x".into(), Do::Item(key("Budget.xlsx".as_ref())), 420.0, 150.0);
+    let beside: Work = &|s| {
+        deleted(s);
+        s.hands.board(&[r"D:\a.txt"], false);
+        s.page.menu("x".into(), Do::List, 560.0, 180.0);
+    };
+    let (wide, narrow) = (keep::SIZE, (440.0, 520.0));
+    let shots: &[(&str, bool, (f32, f32), &[f32], Work)] = &[
+        ("rename", false, wide, &[1.0, 1.5], rename),
+        ("rename-grid", true, wide, &[1.5], rename),
+        ("rename-wrong", false, wide, &[1.5], wrong),
+        ("rename-ending", false, wide, &[1.5], ending),
+        ("new-folder", false, wide, &[1.5], new),
+        ("cut", false, wide, &[1.5], cut),
+        ("cut-grid", true, wide, &[1.5], cut),
+        ("deleted", false, wide, &[1.0, 1.5], deleted),
+        ("deleted-narrow", false, narrow, &[1.5], deleted),
+        ("erase", false, wide, &[1.5], erase),
+        ("job", false, wide, &[1.0, 1.5], job),
+        ("job-narrow", false, narrow, &[1.0], job),
+        ("failed", false, wide, &[1.5], failed),
+        ("frame", false, wide, &[1.5], frame),
+        ("frame-grid", true, wide, &[1.5], frame),
+        ("over-folder", false, wide, &[1.5], over),
+        ("over-place", true, wide, &[1.5], over_place),
+        ("over-here", false, wide, &[1.0], over_here),
+        ("menu-folder", false, wide, &[1.5], menu),
+        ("menu-file", false, wide, &[1.0], menu_file),
+        ("menu-beside", false, wide, &[1.5], beside),
+    ];
+    let plain = |dark| Tokens::new(dark, rgb(0x8b7cff));
+    for (theme, t) in [("dark", plain(true)), ("light", plain(false)), ("contrast", plain(true).with_contrast(Contrast::sample()))] {
+        for (what, grid, size, scales, work) in shots {
+            for scale in *scales {
+                if theme == "contrast" && (*scale == 1.0 || !["rename", "rename-grid", "cut", "cut-grid", "frame", "over-folder", "failed"].contains(what)) {
+                    continue;
+                }
+                let (disk, works, hands) = (folders(), Works::default(), Arc::<Hands>::default());
+                let page = page_with(disk.clone(), album, &docs, *grid, works.clone(), hands.clone());
+                let mut s = Scene { gfx, t, size: *size, scale: *scale, page, st: State::default(), work: works, hands, disk };
+                s.paint();
+                work(&mut s);
+                s.paint();
+                album.wait();
+                let px = paint(gfx, &s.t, &mut s.page, &mut s.st, *size, *scale)?;
+                let name = format!("files-{what}-{theme}-{:.0}.png", scale * 100.0);
+                png(&to.join(name), (size.0 * scale).ceil() as u32, (size.1 * scale).ceil() as u32, &px)?;
+            }
+        }
+    }
+    Ok(())
+}
 /// Folders that every PC has, and one that is made here.
 fn real(gfx: &Rc<Gfx>, scratch: &Path, to: &Path) -> Result<()> {
     let own = scratch.join("Harbour");
@@ -270,7 +461,7 @@ fn real(gfx: &Rc<Gfx>, scratch: &Path, to: &Path) -> Result<()> {
     ] {
         let icons = Arc::new(pictures::Real::new(Arc::new(|| {})));
         let from = icons.clone();
-        let shared = Shared::new(None, |_| Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(Fixed::some()), pictures: Box::new(move |_| from.clone()) });
+        let shared = Shared::new(None, |_| Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(Fixed::some()), pictures: Box::new(move |_| from.clone()), work: Arc::new(Works::default()) });
         shared.keep(|k| k.grid = grid);
         let mut page = Page::new(shared, Arc::default(), Arc::new(Hands::default()), Place::Folder(at.into()));
         let (mut st, t, size) = (State::default(), Tokens::new(dark, rgb(0x8b7cff)), keep::SIZE);

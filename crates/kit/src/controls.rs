@@ -349,17 +349,21 @@ impl<A: Clone> Ui<'_, '_, A> {
             self.paint(|p| {
                 p.clip(a);
                 let whole = rect(a.x - shift, a.y, if focus { all + 4.0 } else { a.w }, a.h);
-                p.text(&shown, whole, style);
-                if let Some((from, to)) = select {
+                let marked = select.map(|(from, to)| {
                     let (x0, x1) = (end(from.min(to)), end(from.max(to)));
-                    let r = rect(whole.x + x0, a.cy() - line / 2.0, x1 - x0, line);
+                    rect(whole.x + x0, a.cy() - line / 2.0, x1 - x0, line)
+                });
+                // Under the letters, which are as easy to read on it as beside it.
+                if let Some(r) = marked.filter(|_| contrast.is_none()) {
+                    p.fill(r, 3.0, mark);
+                }
+                p.text(&shown, whole, style);
+                if let (Some(r), Some(c)) = (marked, contrast) {
                     p.fill(r, 3.0, mark);
                     // The marked letters once more, in the colour that belongs on the mark.
-                    if let Some(c) = contrast {
-                        p.clip(r);
-                        p.text(&shown, whole, TextStyle { color: c.on_highlight, ..style });
-                        p.unclip();
-                    }
+                    p.clip(r);
+                    p.text(&shown, whole, TextStyle { color: c.on_highlight, ..style });
+                    p.unclip();
                 }
                 p.unclip();
             });
@@ -489,6 +493,18 @@ impl<A: Clone> Ui<'_, '_, A> {
             for i in cells.near(from, to) {
                 ui.member(id, i, |ui| cell(ui, i, of(i), cells.place(i)));
             }
+            // What is being drawn with the mouse lies over the cells.
+            if let Some((_, r)) = ui.st.band().filter(|b| b.0 == id) {
+                let (t, col) = (ui.t, ui.t.fill(Fill::Accent));
+                ui.paint(|p| match t.contrast {
+                    None => {
+                        p.fill(r, 3.0, col.alpha(0.16));
+                        p.stroke(r, 3.0, 1.0, col.alpha(0.9));
+                    }
+                    // What is chosen has the other colour already.
+                    Some(c) => p.stroke(r, 3.0, 1.0, c.text),
+                });
+            }
             cells.total
         });
     }
@@ -571,18 +587,30 @@ impl<A: Clone> Ui<'_, '_, A> {
 
     /// Something to know, with a glyph for its tone. Cut off the top of `area`.
     pub fn note(&mut self, area: &mut Rect, tone: Tone, s: &str) {
+        let id = self.unnamed(s);
+        self.note_with(id, area, tone, s, 0.0);
+    }
+    /// How high a note in this width is. `end` as in [`Ui::note_with`].
+    pub fn note_height(&self, s: &str, w: f32, end: f32) -> f32 {
+        let (t, pad) = (self.t, self.t.space(Space::Gap));
+        let aside = if end > 0.0 { end + pad } else { 0.0 };
+        self.lines(s, Type::Body, w - 3.0 * pad - t.glyph() - aside).max(t.line(Type::Body)) + 2.0 * pad - 4.0
+    }
+    /// The same with room for buttons at its end, which it gives back.
+    pub fn note_with(&mut self, id: impl Into<Id>, area: &mut Rect, tone: Tone, s: &str, end: f32) -> Rect {
         let t = self.t;
         let (glyph, ink) = tone.look();
         let (pad, size) = (t.space(Space::Gap), t.glyph());
         let lead = size + pad;
-        let h = self.lines(s, Type::Body, area.w - 2.0 * pad - lead).max(t.line(Type::Body));
-        let r = area.cut_top(h + 2.0 * pad - 4.0);
+        let aside = if end > 0.0 { end + pad } else { 0.0 };
+        let r = area.cut_top(self.note_height(s, area.w, end));
         let tint = if t.contrast.is_some() || tone == Tone::Neutral { t.fill(Fill::Card) } else { t.ink(ink).alpha(0.14) };
         self.surface_as(r, Corner::Control, tint, t.edge(Fill::Card));
         let a = r.inset(pad, pad - 2.0);
         self.draw_glyph(glyph, self.beside(rect(a.x, a.y, size, t.line(Type::Body))), size, t.ink(ink));
-        self.draw_text(s, rect(a.x + lead, a.y, a.w - lead, h + 1.0), TextStyle { wrap: true, ..t.style(Type::Body, Ink::Text) });
-        self.spot(self.unnamed(s), r, Role::Note, s);
+        self.draw_text(s, rect(a.x + lead, a.y, a.w - lead - aside, a.h + 1.0), TextStyle { wrap: true, ..t.style(Type::Body, Ink::Text) });
+        self.spot(id.into(), r, Role::Note, s);
+        rect(r.right() - pad + 4.0 - end, r.y, end, r.h)
     }
 
     /// `id` lets the bar glide on when its level changes.

@@ -444,6 +444,7 @@ name = "mantel-files"
 version = "0.1.0"
 dependencies = [
  "mantel-check",
+ "mantel-hub",
  "mantel-kit",
  "mantel-protocol",
  "serde_json",

@@ -12,7 +12,7 @@ use std::ffi::{c_void, OsString};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 use windows::core::{Result, HSTRING};
@@ -22,12 +22,14 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Ioctl::*;
-use windows::Win32::System::Threading::INFINITE;
+use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, INFINITE, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::System::IO::{CreateIoCompletionPort, DeviceIoControl, GetQueuedCompletionStatus, PostQueuedCompletionStatus, OVERLAPPED};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Room for some hundred changes. If it is not enough, the folder is read again, which would then be the quicker way anyway.
 const ROOM: usize = 16 << 10;
+/// So many changes wake us for the oplock between two looks at the folder.
+const MOST: u32 = 100;
 
 pub struct Change {
     pub name: OsString,
@@ -51,8 +53,8 @@ pub struct Watch {
     /// Windows tells us of the next change.
     armed: AtomicBool,
     guarded: AtomicBool,
-    /// The oplock has been renewed since the last look at the folder.
-    renewed: AtomicBool,
+    /// So many times the oplock was renewed since the last look at the folder.
+    renewed: AtomicU32,
     /// So many milliseconds pass before the oplock is answered for.
     #[cfg(test)]
     pub slow: std::sync::atomic::AtomicU64,
@@ -63,7 +65,6 @@ enum What {
     Changes,
     /// Somebody wants what the oplock is about.
     Guard,
-    GivenUp,
 }
 /// What Windows is at, and writes to. It holds the watch for as long as that lasts.
 #[repr(C)]
@@ -126,6 +127,10 @@ impl Watcher {
         Ok(())
     }
     fn run(&'static self) {
+        // Until a change is answered for, nothing above the folder can be renamed. That is never to wait for others on a busy PC, and there is
+        // not much to do here.
+        // SAFETY: this thread.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
         super::hands::prepare_thread();
         loop {
             let (ending, due, wait) = {
@@ -204,7 +209,7 @@ pub fn begin(path: &Path, whose: Weak<Open>, far: bool, may_go: bool) -> Option<
         far,
         armed: AtomicBool::new(false),
         guarded: AtomicBool::new(false),
-        renewed: AtomicBool::new(false),
+        renewed: AtomicU32::new(0),
         #[cfg(test)]
         slow: Default::default(),
     });
@@ -242,10 +247,10 @@ impl Watch {
                 return false;
             }
         }
-        self.renewed.store(false, Ordering::Release);
+        self.renewed.store(0, Ordering::Release);
         if !self.far && !self.guarded.load(Ordering::Acquire) {
             // Not every file system knows this. Then only what is above the folder cannot be renamed.
-            self.guard(h, REQUEST_OPLOCK_INPUT_FLAG_REQUEST, OPLOCK_LEVEL_CACHE_READ | OPLOCK_LEVEL_CACHE_HANDLE);
+            self.guard(h, REQUEST_OPLOCK_INPUT_FLAG_REQUEST);
         }
         true
     }
@@ -253,18 +258,18 @@ impl Watch {
         Box::new(Op { ov: Default::default(), what, watch: self.clone(), room, input: Default::default(), output: Default::default() })
     }
     /// The caller holds the lock of the handle.
-    fn guard(self: &Arc<Self>, h: HANDLE, flags: u32, level: u32) -> bool {
+    fn guard(self: &Arc<Self>, h: HANDLE, flags: u32) -> bool {
         let Some(w) = watcher() else { return false };
-        let mut op = self.op(if level == 0 { What::GivenUp } else { What::Guard }, vec![]);
+        let mut op = self.op(What::Guard, vec![]);
         op.input = REQUEST_OPLOCK_INPUT_BUFFER {
             StructureVersion: REQUEST_OPLOCK_CURRENT_VERSION as u16,
             StructureLength: size_of::<REQUEST_OPLOCK_INPUT_BUFFER>() as u16,
-            RequestedOplockLevel: level,
+            RequestedOplockLevel: OPLOCK_LEVEL_CACHE_READ | OPLOCK_LEVEL_CACHE_HANDLE,
             Flags: flags,
         };
         op.output.StructureVersion = REQUEST_OPLOCK_CURRENT_VERSION as u16;
         op.output.StructureLength = size_of::<REQUEST_OPLOCK_OUTPUT_BUFFER>() as u16;
-        self.guarded.store(level != 0, Ordering::Release);
+        self.guarded.store(true, Ordering::Release);
         // SAFETY: input and output are in the op, which lives until it comes back, and the handle is open.
         let asked = w.begin(op, |op| unsafe {
             let (input, output) = (&raw const (*op).input, &raw mut (*op).output);
@@ -398,8 +403,7 @@ impl Op {
                     }
                 }
             }
-            What::GivenUp if result == ERROR_SUCCESS => {}
-            What::Guard | What::GivenUp => {
+            What::Guard => {
                 #[cfg(test)]
                 std::thread::sleep(std::time::Duration::from_millis(watch.slow.load(Ordering::Acquire)));
                 watch.guarded.store(false, Ordering::Release);
@@ -410,12 +414,9 @@ impl Op {
                 // folder before we had answered for a change in it. They wait until it is let go of, for ever if it is not.
                 let only_changed = result == ERROR_SUCCESS && self.output.NewOplockLevel == 0;
                 // Something in the folder has changed, for which nobody waits. But they would for the next step, a deletion of all of it,
-                // until this is answered. It is renewed once, and after that only with the next look: a folder in which much happens
-                // should not wake us for all of it.
-                let answered = only_changed && {
-                    let again = !watch.renewed.swap(true, Ordering::AcqRel);
-                    watch.guard(h, REQUEST_OPLOCK_INPUT_FLAG_ACK, if again { OPLOCK_LEVEL_CACHE_READ | OPLOCK_LEVEL_CACHE_HANDLE } else { 0 })
-                };
+                // until this is answered. A folder in which very much happens should not wake us for all of it. Then it is let go of until
+                // the next look: open and without an oplock it would keep everything above it from being renamed.
+                let answered = only_changed && watch.renewed.fetch_add(1, Ordering::AcqRel) < MOST && watch.guard(h, REQUEST_OPLOCK_INPUT_FLAG_ACK);
                 drop(handle);
                 if !answered {
                     // Somebody deletes the folder, or renames it or one above, and waits for us.

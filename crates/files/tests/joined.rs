@@ -41,7 +41,12 @@ impl Desk {
         let drawing = system::prepare_thread().unwrap();
         let pictures = Arc::new(Real::with(env!("CARGO_BIN_EXE_mantel-files").into(), vec![], Limits::default(), Arc::new(|| {})));
         let p = pictures.clone();
-        let shared = Shared::new(None, |_| Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(Fixed::some()), pictures: Box::new(move |_| p.clone()) });
+        let shared = Shared::new(None, |_| Parts {
+            disk: Arc::new(disk::Real::new()),
+            places: Arc::new(Fixed::some()),
+            pictures: Box::new(move |_| p.clone()),
+            work: Arc::new(mantel_files::made::Works::default()),
+        });
         let page = Page::new(shared, Arc::default(), Arc::new(Hands::default()), Place::Folder(at.into()));
         Desk { gfx: Gfx::new().unwrap(), st: State::default(), page, pictures, _drawing: drawing }
     }
@@ -116,7 +121,12 @@ fn icons_of_windows_come_into_the_window() {
 #[test]
 fn the_places_of_this_pc_are_a_start_page() {
     let drawing = system::prepare_thread().unwrap();
-    let shared = Shared::new(None, |told| Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(places::Real::new(told)), pictures: Box::new(|_| Arc::new(mantel_files::made::Blind)) });
+    let shared = Shared::new(None, |told| Parts {
+        disk: Arc::new(disk::Real::new()),
+        places: Arc::new(places::Real::new(told)),
+        pictures: Box::new(|_| Arc::new(mantel_files::made::Blind)),
+        work: Arc::new(mantel_files::made::Works::default()),
+    });
     let page = Page::new(shared.clone(), Arc::default(), Arc::new(Hands::default()), Place::Start);
     let mut d = Desk { gfx: Gfx::new().unwrap(), st: State::default(), page, pictures: Arc::new(Real::new(Arc::new(|| {}))), _drawing: drawing };
     let end = Instant::now() + Duration::from_secs(20);

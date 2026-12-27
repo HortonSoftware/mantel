@@ -3,6 +3,7 @@
 //! The window procedure only writes down what happened and posts one message. Its handling comes later, in one place, so nothing
 //! re-enters the program halfway through a change. That message is also delivered while Windows runs a loop of its own, as it does
 //! as long as somebody resizes the window.
+use crate::dropped::{self, Answer, Held};
 use crate::record::*;
 use crate::stage::Stage;
 use crate::state::*;
@@ -14,14 +15,15 @@ use mantel_protocol::look::{Accent, Look, Theme};
 use smooth_compose::Gfx;
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, OnceCell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::DataExchange::{AddClipboardFormatListener, CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
@@ -66,6 +68,25 @@ pub trait App: 'static {
     fn menu(&mut self, _id: Id, _action: Self::Action, _x: f32, _y: f32) {}
     /// Something is being pulled out of the window. Whoever wants to give it to other programs does all of it here, until it is let go.
     fn drag(&mut self, _id: Id, _action: Self::Action, _st: &mut State, _window: Handle) {}
+    /// Asked for after each batch of input: something that runs a loop of its own, such as pulling files out. While it does, the window
+    /// goes on as always, which it does not inside of any other call.
+    fn late(&mut self) -> Option<Box<dyn FnOnce()>> {
+        None
+    }
+    /// The middle button of the mouse was pressed and let go on something.
+    fn middle(&mut self, _action: Self::Action, _st: &mut State, _window: Handle) {}
+    /// Files are held over the window, and `over` is what lies there. Asked again and again until they leave or are let go, also while the
+    /// pointer rests. Only after [`Window::take_files`].
+    fn held(&mut self, _files: &Held, _over: Option<Self::Action>, _st: &mut State) -> Answer {
+        Answer::default()
+    }
+    /// They have left, or it was called off.
+    fn unheld(&mut self, _st: &mut State) {}
+    /// They were let go. It must be quick. Some programs take their files away again once this is over; with something to wait for, such a
+    /// one is kept waiting until that is true.
+    fn let_go(&mut self, _files: &Held, _over: Option<Self::Action>, _st: &mut State, _window: Handle) -> Option<Arc<AtomicBool>> {
+        None
+    }
     /// Colours and sizes, if they are not to be taken from Windows.
     fn tokens(&self, from_windows: Tokens) -> Tokens {
         from_windows
@@ -90,10 +111,21 @@ pub struct Options {
     pub look: Option<Look>,
     /// Keys that the program wants when Alt is held. The others stay with Windows.
     pub alts: Vec<Key>,
+    /// Paint again when somebody has copied something, in whatever program.
+    pub clipboard: bool,
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { title: String::new(), size: (760.0, 560.0), least: (360.0, 240.0), resizable: true, words: ["Minimise", "Maximise", "Restore", "Close"].map(Into::into), look: None, alts: vec![] }
+        Self {
+            title: String::new(),
+            size: (760.0, 560.0),
+            least: (360.0, 240.0),
+            resizable: true,
+            words: ["Minimise", "Maximise", "Restore", "Close"].map(Into::into),
+            look: None,
+            alts: vec![],
+            clipboard: false,
+        }
     }
 }
 
@@ -101,6 +133,10 @@ impl Default for Options {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Handle(isize);
 impl Handle {
+    /// Of a window that was not made here.
+    pub fn of(window: HWND) -> Handle {
+        Handle(window.0 as isize)
+    }
     pub fn hwnd(&self) -> HWND {
         HWND(self.0 as _)
     }
@@ -186,6 +222,8 @@ enum Event {
     Down(f32, f32, Mods),
     Up(f32, f32),
     Context(f32, f32),
+    /// Where the middle button went down, and where up.
+    Middle((f32, f32), (f32, f32)),
     /// The last: it was turned sideways.
     Wheel(f32, f32, f32, Mods, bool),
     /// `None`: a key we have no name for. What it types still follows.
@@ -222,6 +260,9 @@ struct Shell<P: App> {
     posted: Cell<bool>,
     inside: Cell<bool>,
     high: Cell<Option<u16>>,
+    middle: Cell<Option<(f32, f32)>>,
+    /// Goes before the window does.
+    takes: RefCell<Option<dropped::Place>>,
     least: (f32, f32),
     alts: Vec<Key>,
     /// Outside of the host, because screen readers also ask while that is busy, and "nothing here" would be remembered.
@@ -275,6 +316,8 @@ impl<P: App> Window<P> {
                 posted: Default::default(),
                 inside: Default::default(),
                 high: Default::default(),
+                middle: Default::default(),
+                takes: Default::default(),
                 least: options.least,
                 alts: options.alts.clone(),
                 uia: OnceCell::new(),
@@ -340,11 +383,21 @@ impl<P: App> Window<P> {
             // Only now is the frame gone, because it is asked about anew.
             SetWindowPos(hwnd, None, 0, 0, (w * scale) as i32, (h * scale) as i32, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
             shell.put(hwnd, Event::Size);
+            if shell.host.borrow().as_ref().is_some_and(|h| h.options.clipboard) {
+                // Windows forgets it together with the window.
+                let _ = AddClipboardFormatListener(hwnd);
+            }
             Ok(window)
         }
     }
     pub fn handle(&self) -> Handle {
         self.handle
+    }
+    /// From now on files can be let go over it, see [`App::held`].
+    pub fn take_files(&self) -> Result<()> {
+        let door = Door { shell: Rc::downgrade(&self.shell), window: self.handle };
+        *self.shell.takes.borrow_mut() = Some(dropped::Place::onto(self.handle, Box::new(door), true)?);
+        Ok(())
     }
     /// Bring it up, in front if Windows allows it.
     pub fn show(&self) {
@@ -368,6 +421,41 @@ impl<P: App> Drop for Window<P> {
                 let _ = DestroyWindow(self.handle.hwnd());
             }
         }
+    }
+}
+
+/// Between the program that holds the files and ours.
+struct Door<P: App> {
+    shell: Weak<Shell<P>>,
+    window: Handle,
+}
+impl<P: App> Door<P> {
+    fn with<T: Default>(&self, held: Option<&Held>, f: impl FnOnce(&mut Host<P>, &Held, Option<P::Action>) -> T) -> T {
+        let Some(shell) = self.shell.upgrade() else { return T::default() };
+        // In the middle of something else nothing can be said.
+        let Ok(mut slot) = shell.host.try_borrow_mut() else { return T::default() };
+        let Some(host) = slot.as_mut() else { return T::default() };
+        let mut held = held.cloned().unwrap_or_default();
+        let mut p = POINT { x: held.at.0 as i32, y: held.at.1 as i32 };
+        // SAFETY: only counts from another corner.
+        let _ = unsafe { ScreenToClient(self.window.hwnd(), &mut p) };
+        held.at = (p.x as f32 / host.scale, p.y as f32 / host.scale);
+        let over = host.rec.hit(held.at.0, held.at.1, &host.state).filter(|s| s.can_act()).and_then(|s| s.action.clone());
+        let out = f(host, &held, over);
+        drop(slot);
+        shell.put(self.window.hwnd(), Event::Paint);
+        out
+    }
+}
+impl<P: App> dropped::Taker for Door<P> {
+    fn over(&self, held: &Held) -> Answer {
+        self.with(Some(held), |h, held, over| h.app.held(held, over, &mut h.state))
+    }
+    fn left(&self) {
+        self.with(None, |h, _, _| h.app.unheld(&mut h.state))
+    }
+    fn dropped(&self, held: &Held) -> Option<Arc<AtomicBool>> {
+        self.with(Some(held), |h, held, over| h.app.let_go(held, over, &mut h.state, h.window))
     }
 }
 
@@ -540,6 +628,14 @@ impl<P: App> Host<P> {
                     return if step.act.is_some() { Ok(()) } else { self.after(step) };
                 }
                 step
+            }
+            Event::Middle(from, to) => {
+                let at = |p: (f32, f32)| rec.hit(p.0, p.1, st).filter(|s| s.can_act());
+                if let Some(a) = at(from).zip(at(to)).filter(|(a, b)| a.id == b.id).and_then(|(a, _)| a.action.clone()) {
+                    self.app.middle(a, st, self.window);
+                    self.dirty = true;
+                }
+                return Ok(());
             }
             Event::Wheel(x, y, by, m, across) => match wheel(&mut self.app, st, rec, (x, y, by), m, across) {
                 Some(step) => step,
@@ -737,6 +833,10 @@ impl<P: App> Shell<P> {
             let _ = host.settle();
         }
         self.inside.set(false);
+        let late = self.host.try_borrow_mut().ok().and_then(|mut h| h.as_mut()?.app.late());
+        if let Some(f) = late {
+            f();
+        }
     }
     /// A quick question about what is on the window. `None` while it is busy.
     fn ask<T>(&self, f: impl FnOnce(&Host<P>) -> T) -> Option<T> {
@@ -921,6 +1021,19 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
                 done
             }
             WM_CAPTURECHANGED => put(Event::Lost),
+            WM_MBUTTONDOWN => {
+                sh.middle.set(Some(here));
+                done
+            }
+            WM_MBUTTONUP => match sh.middle.take() {
+                Some(from) => put(Event::Middle(from, here)),
+                None => done,
+            },
+            WM_CLIPBOARDUPDATE => put(Event::Paint),
+            WM_DESTROY => {
+                sh.takes.take();
+                None
+            }
             // Said to be handled, or Windows would turn it into a command for the program once more.
             WM_XBUTTONUP | WM_NCXBUTTONUP => {
                 put(Event::Key(Some(if (wp.0 >> 16) as u16 == XBUTTON1 { Key::Back } else { Key::Forward }), mods()));
@@ -1015,6 +1128,51 @@ fn wheel<T: App>(app: &mut T, st: &mut State, rec: &Record<T::Action>, (x, y, by
 mod tests {
     use super::*;
 
+    /// The window is made and never shown.
+    #[test]
+    fn files_held_over_a_window_find_what_is_under_them() {
+        use crate::dropped::{Effect, May, Taker};
+        struct Target(Vec<String>);
+        impl App for Target {
+            type Action = &'static str;
+            fn view(&mut self, ui: &mut Ui<&'static str>, _: Rect) {
+                ui.button("in", rect(20.0, 60.0, 100.0, 30.0), crate::Button { label: "In here", ..Default::default() }, "in");
+            }
+            fn act(&mut self, _: Act<&'static str>, _: &mut State, _: Handle) {}
+            fn held(&mut self, h: &Held, over: Option<&'static str>, _: &mut State) -> Answer {
+                self.0.push(format!("over {over:?} {}", h.files.len()));
+                Answer { effect: if over.is_some() { Effect::Copy } else { Effect::None }, words: None }
+            }
+            fn let_go(&mut self, h: &Held, over: Option<&'static str>, _: &mut State, _: Handle) -> Option<Arc<AtomicBool>> {
+                self.0.push(format!("let go {over:?} {}", h.files.len()));
+                None
+            }
+        }
+        let _drawing = crate::system::prepare_thread().unwrap();
+        let w = Window::new(&Gfx::new().unwrap(), Options { size: (300.0, 200.0), clipboard: true, ..Options::default() }, Target(vec![])).unwrap();
+        w.take_files().unwrap();
+        let scale = {
+            let mut h = w.shell.host.borrow_mut();
+            let h = h.as_mut().unwrap();
+            h.measure().and_then(|_| h.paint()).unwrap();
+            h.scale
+        };
+        let door = Door { shell: Rc::downgrade(&w.shell), window: w.handle };
+        let held = |x: f32, y: f32| {
+            let mut p = POINT { x: (x * scale) as i32, y: (y * scale) as i32 };
+            // SAFETY: only counts from another corner.
+            let _ = unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(w.handle.hwnd(), &mut p) };
+            Held { files: Rc::new(vec!["a".into()]), at: (p.x as f32, p.y as f32), mods: Mods::default(), may: May { copy: true, moves: true } }
+        };
+        assert_eq!((door.over(&held(70.0, 75.0)).effect, door.over(&held(200.0, 150.0)).effect), (Effect::Copy, Effect::None));
+        assert!(door.dropped(&held(70.0, 75.0)).is_none());
+        assert_eq!(w.shell.host.borrow().as_ref().unwrap().app.0, ["over Some(\"in\") 1", "over None 1", "let go Some(\"in\") 1"]);
+        // Windows lets go of it together with the window.
+        let shell = w.shell.clone();
+        drop(w);
+        assert!(shell.takes.borrow().is_none());
+        assert_eq!(door.over(&Held::default()), Answer::default());
+    }
     #[test]
     fn shift_with_the_wheel_scrolls_unless_the_program_wants_it() {
         use crate::{Row, Rows};

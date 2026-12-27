@@ -23,6 +23,10 @@ pub fn plain(name: &OsStr) -> String {
         s.into_owned()
     }
 }
+/// In a sentence.
+pub fn called(name: &OsStr) -> String {
+    format!("\u{201c}{}\u{201d}", plain(name))
+}
 /// The same for as long as something is called the same, whatever comes and goes around it. Another one every time the program runs: with
 /// a number that anybody can work out, somebody could name two files so that they are taken for one.
 pub fn key(name: &OsStr) -> u64 {
