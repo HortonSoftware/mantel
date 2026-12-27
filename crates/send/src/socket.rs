@@ -132,6 +132,10 @@ impl Socket {
     fn raw(&self) -> Result<*mut c_void, Lost> {
         lock(&self.line).as_ref().map(|l| l.socket.0).ok_or(Lost)
     }
+    #[cfg(test)]
+    pub fn stands(&self) -> bool {
+        self.raw().is_ok()
+    }
     /// Waits for the next message. For one thread only.
     pub fn read(&self) -> Result<Vec<u8>, Lost> {
         let socket = self.raw()?;

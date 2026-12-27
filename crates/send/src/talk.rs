@@ -9,6 +9,7 @@ use crate::transit::Link;
 use crate::why::{clean, Why};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,6 +23,9 @@ const FIRST_PAUSE: Duration = Duration::from_secs(1);
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// More than any two programs say to each other.
 const MOST: usize = 1000;
+const MOST_BYTES: usize = 1024 * 1024;
+/// So much may lie in the box unread. Nobody looks into it while the files are on their way.
+const BOX: usize = 4 * 1024 * 1024;
 
 /// What lands in the box.
 pub enum Note {
@@ -35,8 +39,26 @@ pub enum Note {
 }
 pub enum Word {
     Open,
-    Text(Vec<u8>),
+    Text(Text),
     Gone,
+}
+/// A message, counted for as long as it is there.
+pub struct Text(Vec<u8>, Arc<AtomicUsize>);
+impl Text {
+    fn new(bytes: Vec<u8>, count: &Arc<AtomicUsize>) -> Text {
+        let t = Text(bytes, count.clone());
+        count.fetch_add(t.weight(), SeqCst);
+        t
+    }
+    /// With what the note around it takes, or many empty ones would weigh nothing.
+    fn weight(&self) -> usize {
+        self.0.capacity() + 128
+    }
+}
+impl Drop for Text {
+    fn drop(&mut self) {
+        self.1.fetch_sub(self.weight(), SeqCst);
+    }
 }
 
 pub enum Event {
@@ -72,6 +94,8 @@ pub struct Talk {
     side: String,
     notes: Receiver<Note>,
     post: Sender<Note>,
+    /// How much lies in the box.
+    unread: Arc<AtomicUsize>,
     socket: Arc<Socket>,
     number: u32,
     state: State,
@@ -85,6 +109,8 @@ pub struct Talk {
     released: bool,
     mine: Vec<Mine>,
     seen: HashSet<String>,
+    /// How much the other side has said in all.
+    said: usize,
     /// Who the other one is. A third would be a guesser.
     peer: Option<String>,
 
@@ -111,6 +137,7 @@ impl Talk {
             side: hex(&random::<5>()),
             notes,
             post,
+            unread: Arc::default(),
             socket: Arc::default(),
             number: 0,
             state: State::Up,
@@ -122,6 +149,7 @@ impl Talk {
             released: false,
             mine: vec![],
             seen: HashSet::new(),
+            said: 0,
             peer: None,
             code: None,
             pake: None,
@@ -177,10 +205,17 @@ impl Talk {
         self.socket = Arc::default();
         self.state = State::Opening(Instant::now() + HELLO);
         let (socket, url, post, n) = (self.socket.clone(), self.url.clone(), self.post.clone(), self.number);
+        let unread = self.unread.clone();
         std::thread::spawn(move || {
             if socket.open(&url).is_ok() {
                 let _ = post.send(Note::Socket(n, Word::Open));
                 while let Ok(text) = socket.read() {
+                    let text = Text::new(text, &unread);
+                    // Nobody has so much to say. The files are on another line, which goes on.
+                    if unread.load(SeqCst) > BOX {
+                        socket.cut();
+                        break;
+                    }
                     if post.send(Note::Socket(n, Word::Text(text))).is_err() {
                         break;
                     }
@@ -264,7 +299,7 @@ impl Talk {
                     Word::Gone if matches!(self.state, State::Down(_)) => {}
                     Word::Gone => self.gone()?,
                     Word::Text(t) => {
-                        if let Some(e) = self.heard(&t)? {
+                        if let Some(e) = self.heard(&t.0)? {
                             return Ok(e);
                         }
                     }
@@ -321,6 +356,11 @@ impl Talk {
                 }
                 if self.peer.get_or_insert_with(|| side.into()) != side || self.seen.len() >= MOST || !self.seen.insert(phase.into()) {
                     return Ok(None);
+                }
+                // What comes too early is kept, so there has to be an end to it.
+                self.said += phase.len() + str("body").len() / 2;
+                if self.said > MOST_BYTES {
+                    return Err(Why::Strange);
                 }
                 if !self.released {
                     self.released = true;
@@ -414,7 +454,7 @@ impl Talk {
                 let until = Instant::now() + BYE;
                 while let Ok(note) = self.notes.recv_timeout(until.saturating_duration_since(Instant::now())) {
                     match note {
-                        Note::Socket(n, Word::Text(t)) if n == self.number && serde_json::from_slice::<Value>(&t).is_ok_and(|v| v["type"] == "closed") => break,
+                        Note::Socket(n, Word::Text(t)) if n == self.number && serde_json::from_slice::<Value>(&t.0).is_ok_and(|v| v["type"] == "closed") => break,
                         Note::Socket(n, Word::Gone) if n == self.number => break,
                         _ => {}
                     }
@@ -437,5 +477,63 @@ pub fn refusal(said: &Value) -> Why {
 impl Drop for Talk {
     fn drop(&mut self) {
         self.socket.cut();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::Mailbox;
+
+    /// Two that have met.
+    fn two(m: &Mailbox, stop: &Stop) -> (Talk, Talk) {
+        let (mut a, mut b) = (Talk::new(&m.url, Some("9-made-up"), stop), Talk::new(&m.url, Some("9-made-up"), stop));
+        let soon = || Some(Instant::now() + Duration::from_millis(20));
+        let until = Instant::now() + Duration::from_secs(20);
+        while !(a.met() && b.met()) {
+            assert!(Instant::now() < until, "they do not meet");
+            for t in [&mut a, &mut b] {
+                t.next(soon()).unwrap();
+            }
+        }
+        (a, b)
+    }
+    #[test]
+    fn a_flood_while_nobody_reads_is_cut_off() {
+        let (m, stop) = (Mailbox::new(), Stop::default());
+        let (a, mut b) = two(&m, &stop);
+        let long = json!({ "x": "x".repeat(7_000) });
+        let mut most = 0;
+        for _ in 0..1500 {
+            b.say(&long);
+            // The server says everything to both, and only one of them does not read.
+            b.notes.try_iter().for_each(drop);
+            most = most.max(a.unread.load(SeqCst));
+        }
+        // Until the server has passed it all on.
+        let until = Instant::now() + Duration::from_secs(20);
+        while a.socket.stands() {
+            assert!(Instant::now() < until, "it is never cut off, with {} in the box", a.unread.load(SeqCst));
+            most = most.max(a.unread.load(SeqCst));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(most <= BOX + 1024 * 1024, "{most}");
+        let unread = a.unread.clone();
+        drop(a);
+        while unread.load(SeqCst) > 0 {
+            assert!(Instant::now() < until, "not all of it is counted back");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    #[test]
+    fn a_flood_that_is_read_ends_it() {
+        let (m, stop) = (Mailbox::new(), Stop::default());
+        let (mut a, mut b) = two(&m, &stop);
+        // The first one is missing, so all others would have to be kept.
+        b.next_mine = 1;
+        let long = json!({ "x": "x".repeat(20_000) });
+        (0..60).for_each(|_| b.say(&long));
+        let r = a.next(Some(Instant::now() + Duration::from_secs(20)));
+        assert!(matches!(r, Err(Why::Strange)));
     }
 }
