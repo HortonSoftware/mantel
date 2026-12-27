@@ -21,7 +21,10 @@ use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::Accessibility::{UiaReturnRawElementProvider, UiaRootObjectId};
 use windows::Win32::UI::Controls::{MARGINS, WM_MOUSELEAVE};
@@ -43,6 +46,8 @@ pub trait App: 'static {
     }
     /// A context menu is wanted for something, at this point. Show it with [`Ui::popup`].
     fn menu(&mut self, _id: Id, _action: Self::Action, _x: f32, _y: f32) {}
+    /// Something is being pulled out of the window. Whoever wants to give it to other programs does all of it here, until it is let go.
+    fn drag(&mut self, _id: Id, _action: Self::Action, _st: &mut State, _window: Handle) {}
     /// Colours and sizes, if they are not to be taken from Windows.
     fn tokens(&self, from_windows: Tokens) -> Tokens {
         from_windows
@@ -97,6 +102,28 @@ impl Handle {
     }
     pub fn close(&self) {
         self.post(WM_CLOSE)
+    }
+    /// What was copied, if it is text. Only for when the person pastes.
+    pub fn copied(&self) -> Option<String> {
+        // SAFETY: the memory belongs to the clipboard and stays while it is open; what is read stays within its size.
+        unsafe {
+            OpenClipboard(Some(self.hwnd())).ok()?;
+            let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
+                let h = HGLOBAL(h.0);
+                let p = GlobalLock(h) as *const u16;
+                if p.is_null() {
+                    return None;
+                }
+                // Nothing longer is meant for a line.
+                let all = std::slice::from_raw_parts(p, (GlobalSize(h) / 2).min(16 * 1024));
+                let end = all.iter().position(|c| *c == 0).unwrap_or(all.len());
+                let text = String::from_utf16_lossy(&all[..end]);
+                let _ = GlobalUnlock(h);
+                Some(text)
+            });
+            let _ = CloseClipboard();
+            text
+        }
     }
 }
 
@@ -519,6 +546,12 @@ impl<P: App> Host<P> {
         }
         if let Some(a) = step.act {
             self.app.act(a, &mut self.state, self.window);
+        }
+        if let Some((id, a)) = step.drag {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            self.app.drag(id, a, &mut self.state, self.window);
         }
         if let Some(f) = step.frame {
             unsafe {

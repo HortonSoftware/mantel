@@ -1,4 +1,5 @@
 //! The controls. Each is one function that paints and records in the same breath.
+use crate::cells::Cells;
 use crate::glyph::Glyph;
 use crate::record::*;
 use crate::tokens::*;
@@ -6,6 +7,7 @@ use crate::ui::Ui;
 use smooth_compose::{Align, Bitmap, TextStyle};
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
@@ -267,7 +269,7 @@ impl<A: Clone> Ui<'_, '_, A> {
         self.surface_as(r, Corner::Control, well, self.t.edge(Fill::Well));
         let (radius, count) = (self.t.corner(Corner::Inner), options.len());
         self.spot(id, r, Role::Choice, name);
-        self.rec.groups.push(Group { id, kind: GroupKind::Choice, count, step: 0.0, current: None });
+        self.rec.groups.push(Group { id, kind: GroupKind::Choice, count, step: 0.0, current: None, cells: None });
         let cells = r.inset(3.0, 3.0).columns(count.max(1), 0.0);
         if let Some(c) = cells.get(chosen).filter(|_| chosen < count) {
             self.mover(id, *c, self.t.fill(Fill::Raised), Shape::Slab { radius, under: true });
@@ -414,7 +416,7 @@ impl<A: Clone> Ui<'_, '_, A> {
         // The row with the focus may have moved. It is only looked for if it is not where it was.
         let current = self.st.current(id).and_then(|(i, k)| if i < rows.count && key(i) == k { Some(i) } else { (0..rows.count).find(|i| key(*i) == k) }.map(|i| (i, k)));
         self.spot(id, view, Role::List, name);
-        self.rec.groups.push(Group { id, kind: GroupKind::List, count: rows.count, step, current });
+        self.rec.groups.push(Group { id, kind: GroupKind::List, count: rows.count, step, current, cells: None });
         self.strip(id, view, Some(total), |ui, (from, to)| {
             let first = (from / step).floor().max(0.0) as usize;
             for i in (first..rows.count).take_while(|i| (*i as f32) * step < to) {
@@ -422,6 +424,44 @@ impl<A: Clone> Ui<'_, '_, A> {
             }
             total
         });
+    }
+
+    /// Cells that scroll, with headings between them. Only what is near the view is asked for: `head` draws the heading of a part, and
+    /// `cell` gets the place of a cell, the id for it and its area. `key` is that of [`Rows`]. Without a value, `action` is a click
+    /// beside the cells; [`Value::Span`](crate::Value::Span) comes when the Shift key and an arrow mark them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn grid(
+        &mut self,
+        id: impl Into<Id>,
+        view: Rect,
+        name: &str,
+        cells: &Rc<Cells>,
+        key: &dyn Fn(usize) -> u64,
+        action: A,
+        mut head: impl FnMut(&mut Ui<A>, usize, Rect),
+        mut cell: impl FnMut(&mut Ui<A>, usize, Id, Rect),
+    ) {
+        let id = id.into();
+        let count = cells.count();
+        let of = |i: usize| id.with(key(i));
+        let current = self.st.current(id).and_then(|(i, k)| if i < count && of(i) == k { Some(i) } else { (0..count).find(|i| of(*i) == k) }.map(|i| (i, k)));
+        self.spot(id, view, Role::List, name).action = Some(action);
+        self.rec.groups.push(Group { id, kind: GroupKind::Grid, count, step: 0.0, current, cells: Some(cells.clone()) });
+        self.strip(id, view, Some(cells.total), |ui, (from, to)| {
+            for (i, r) in cells.heads(from, to) {
+                head(ui, i, r);
+            }
+            for i in cells.near(from, to) {
+                ui.member(id, i, |ui| cell(ui, i, of(i), cells.place(i)));
+            }
+            cells.total
+        });
+    }
+    /// One of the cells of a grid. What is drawn there is up to the program.
+    pub fn cell(&mut self, id: Id, r: Rect, radius: f32, name: &str, more: &str, chosen: bool, action: A) {
+        let s = self.spot(id, r, Role::Row, name);
+        (s.action, s.radius, s.on, s.drags) = (Some(action), radius, Some(chosen), true);
+        s.value = (!more.is_empty()).then(|| more.into());
     }
 
     pub fn menu_size(&self, lines: &[MenuLine]) -> (f32, f32) {
@@ -436,7 +476,7 @@ impl<A: Clone> Ui<'_, '_, A> {
         let id = id.into();
         let t = self.t;
         self.spot(id, r, Role::Menu, name);
-        self.rec.groups.push(Group { id, kind: GroupKind::Menu, count: lines.len(), step: 0.0, current: self.st.current(id) });
+        self.rec.groups.push(Group { id, kind: GroupKind::Menu, count: lines.len(), step: 0.0, current: self.st.current(id), cells: None });
         let mut a = r.inset(MENU_PAD, MENU_PAD);
         for (i, l) in lines.iter().enumerate() {
             if l.apart && i > 0 {

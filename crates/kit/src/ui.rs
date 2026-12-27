@@ -154,6 +154,7 @@ impl<A> Ui<'_, '_, A> {
             on: None,
             disabled: false,
             secret: false,
+            drags: false,
             group: at.group.map(|g| g.0),
             index: at.group.map_or(0, |g| g.1),
             within: at.within,

@@ -7,79 +7,14 @@ use crate::sign::Client;
 use mantel_kit::compose::Gfx;
 use mantel_kit::shapes::{rect, Rect};
 use mantel_kit::window::{prepare_process, run, App, Handle, Options, Window};
-use mantel_kit::{system, Act, Button, Field, Height, Id, Key, Mods, Space, State, Tokens, Tone, Ui, Value};
+use mantel_kit::{system, Act, Button, Field, Height, Id, Key, Line, Mods, Space, State, Tokens, Tone, Ui, Value};
 use mantel_protocol::Look;
 use std::sync::{Arc, Mutex};
-use windows::Win32::Foundation::{HGLOBAL, LPARAM, WPARAM};
-use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PostQuitMessage, SetForegroundWindow, WM_THEMECHANGED};
 
 /// Where Google sets up a project for one person in one step.
 const PAGE: &str = "https://console.cloud.google.com/auth/overview/personal";
-/// Longer than any of the two.
-const MOST: usize = 512;
-
-/// A line of text being written. Places count letters.
-#[derive(Clone, Default)]
-pub struct Line {
-    text: Vec<char>,
-    caret: usize,
-    /// The other end of what is marked.
-    anchor: usize,
-}
-
-impl Line {
-    pub fn new(text: &str) -> Self {
-        let text: Vec<char> = text.chars().filter(|c| !c.is_control()).take(MOST).collect();
-        Self { caret: text.len(), anchor: text.len(), text }
-    }
-    pub fn text(&self) -> String {
-        self.text.iter().collect()
-    }
-    fn marked(&self) -> (usize, usize) {
-        (self.caret.min(self.anchor), self.caret.max(self.anchor))
-    }
-    pub fn insert(&mut self, text: &str) {
-        let (from, to) = self.marked();
-        let room = MOST - (self.text.len() - (to - from));
-        let new: Vec<char> = text.chars().filter(|c| !c.is_control()).take(room).collect();
-        self.caret = from + new.len();
-        self.anchor = self.caret;
-        self.text.splice(from..to, new);
-    }
-    fn go(&mut self, to: usize, mark: bool) {
-        self.caret = to.min(self.text.len());
-        if !mark {
-            self.anchor = self.caret;
-        }
-    }
-    /// True if the key was one for writing.
-    pub fn key(&mut self, key: Key, m: Mods) -> bool {
-        let (from, to) = self.marked();
-        let some = from != to;
-        match key {
-            Key::Char('a') if m.ctrl => (self.anchor, self.caret) = (0, self.text.len()),
-            Key::Char(c) if !m.ctrl => self.insert(&c.to_string()),
-            Key::Left if some && !m.shift => self.go(from, false),
-            Key::Right if some && !m.shift => self.go(to, false),
-            Key::Left => self.go(self.caret.saturating_sub(1), m.shift),
-            Key::Right => self.go(self.caret + 1, m.shift),
-            Key::Home => self.go(0, m.shift),
-            Key::End => self.go(usize::MAX, m.shift),
-            Key::Backspace | Key::Delete => {
-                if !some {
-                    self.anchor = if key == Key::Delete { (self.caret + 1).min(self.text.len()) } else { self.caret.saturating_sub(1) };
-                }
-                self.insert("");
-            }
-            _ => return false,
-        }
-        true
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     Id,
@@ -114,7 +49,7 @@ impl Form {
         let h = t.height(Height::Field);
         for (name, label, line, action) in [("id", "Client ID", &self.id, Do::Id), ("secret", "Client secret", &self.secret, Do::Secret)] {
             let text = line.text();
-            let field = Field { label, text: &text, caret: line.caret, select: Some(line.marked()), secret: action == Do::Secret, disabled: away, ..Field::default() };
+            let field = Field { label, text: &text, caret: line.caret(), select: Some(line.marked()), secret: action == Do::Secret, disabled: away, ..Field::default() };
             ui.field(name, a.cut_top(h), field, action);
             a.cut_top(gap);
         }
@@ -187,7 +122,7 @@ impl App for Page {
         match key {
             Key::Enter => self.go(st, window),
             Key::Char('v') if m.ctrl => {
-                let Some(text) = copied(window) else { return false };
+                let Some(text) = window.copied() else { return false };
                 lock(&self.form).paste(&which, &text);
             }
             _ => return lock(&self.form).line(&which).key(key, m),
@@ -236,29 +171,6 @@ impl Page {
                 window.repaint();
             }
         });
-    }
-}
-
-/// What was copied, if it is text. Only when the person pastes.
-fn copied(window: Handle) -> Option<String> {
-    // SAFETY: the memory belongs to the clipboard and stays while it is open; what is read stays within its size.
-    unsafe {
-        OpenClipboard(Some(window.hwnd())).ok()?;
-        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
-            let h = HGLOBAL(h.0);
-            let p = GlobalLock(h) as *const u16;
-            if p.is_null() {
-                return None;
-            }
-            // More than a file with a client ever has is not one.
-            let all = std::slice::from_raw_parts(p, (GlobalSize(h) / 2).min(16 * 1024));
-            let end = all.iter().position(|c| *c == 0).unwrap_or(all.len());
-            let text = String::from_utf16_lossy(&all[..end]);
-            let _ = GlobalUnlock(h);
-            Some(text)
-        });
-        let _ = CloseClipboard();
-        text
     }
 }
 
@@ -326,26 +238,6 @@ fn show(engine: Arc<Engine>, shared: &Arc<Shared>) -> windows::core::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_line_is_written_and_marked() {
-        let (none, shift, ctrl) = (Mods::default(), Mods { shift: true, ..Mods::default() }, Mods { ctrl: true, ..Mods::default() });
-        let mut l = Line::new("bo\u{e4}t\n");
-        assert_eq!(l.text(), "bo\u{e4}t");
-        l.key(Key::Left, none);
-        l.key(Key::Left, shift);
-        assert_eq!(l.marked(), (2, 3));
-        l.key(Key::Char('a'), none);
-        assert_eq!(l.text(), "boat");
-        l.key(Key::Delete, none);
-        l.key(Key::Delete, none);
-        l.key(Key::Backspace, none);
-        assert_eq!((l.text().as_str(), l.caret), ("bo", 2));
-        l.key(Key::Char('a'), ctrl);
-        l.insert(&"x".repeat(600));
-        assert_eq!(l.text().len(), MOST);
-        assert!(!l.key(Key::Char('z'), ctrl) && !l.key(Key::Tab, none));
-    }
 
     #[test]
     fn the_file_of_google_fills_both_fields() {
