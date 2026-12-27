@@ -1,0 +1,82 @@
+{
+  "id": "tiling",
+  "name": "Window arranging",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-tiling.exe",
+  "data_version": 1,
+  "commands": [
+    {
+      "name": "toggle",
+      "about": "Lets the windows of a screen share it, or puts them back. Without a screen: the one that is in use.",
+      "input": { "type": "object", "properties": { "screen": { "type": "string" }, "value": { "type": "boolean" } } }
+    },
+    {
+      "name": "layout",
+      "about": "Changes the layout of a screen. Without a value: the next one.",
+      "input": { "type": "object", "properties": { "screen": { "type": "string" }, "value": { "enum": ["columns", "main", "middle", "grid", "spiral"] } } }
+    },
+    { "name": "focus", "about": "Goes to the next window on that side.", "input": { "type": "object", "required": ["to"], "properties": { "to": { "enum": ["left", "right", "up", "down"] } } } },
+    { "name": "swap", "about": "The active window changes places with the next one on that side.", "input": { "type": "object", "required": ["to"], "properties": { "to": { "enum": ["left", "right", "up", "down"] } } } },
+    { "name": "main", "about": "Puts the active window into the main place.", "input": { "type": "object" } },
+    { "name": "size", "about": "Changes the size of the active window.", "input": { "type": "object", "required": ["to"], "properties": { "to": { "enum": ["wider", "narrower", "higher", "lower"] } } } },
+    { "name": "even", "about": "Gives the windows of a screen the sizes of the layout again.", "input": { "type": "object", "properties": { "screen": { "type": "string" } } } },
+    {
+      "name": "float",
+      "about": "Whether the active window floats: no, yes, or always, for every window of its program. Without a value: the other way round.",
+      "input": { "type": "object", "properties": { "value": { "enum": ["no", "yes", "always"] } } }
+    },
+    {
+      "name": "hold",
+      "about": "Moves nothing until release is called with the id that it answers, or for so many seconds. For modules that place windows themselves.",
+      "input": { "type": "object", "properties": { "seconds": { "type": "integer", "minimum": 1, "maximum": 60, "default": 10 } } }
+    },
+    { "name": "release", "about": "Ends a hold.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "state", "about": "How each screen is arranged, with the shares that the person has dragged.", "input": { "type": "object" } },
+    {
+      "name": "set",
+      "about": "Sets how a screen is arranged, all of it or a part, as state answers it. Windows that are named go first.",
+      "input": {
+        "type": "object",
+        "required": ["screen"],
+        "additionalProperties": false,
+        "properties": {
+          "screen": { "type": "string" },
+          "on": { "type": "boolean" },
+          "layout": { "enum": ["columns", "main", "middle", "grid", "spiral"] },
+          "windows": { "type": "array", "maxItems": 200, "items": { "type": "integer" } },
+          "sizes": { "type": "object" }
+        }
+      }
+    }
+  ],
+  "events": [
+    { "name": "items", "about": "The button with the screens." },
+    { "name": "state", "about": "How each screen is arranged." }
+  ],
+  "settings": [
+    { "key": "gap", "title": "Gap between windows", "value": { "enum": ["0", "4", "8", "12", "16", "24"] }, "default": "8" },
+    { "key": "layout", "title": "First layout of a screen", "value": { "enum": ["columns", "main", "middle", "grid", "spiral"] }, "default": "columns" },
+    { "key": "float", "title": "Programs that always float", "about": "Names with commas, such as calc, paint.", "value": { "type": "string", "maxLength": 2000 }, "default": "" }
+  ],
+  "shortcuts": [
+    { "id": "toggle", "title": "Arrange the windows of this screen", "command": "toggle", "keys": "Ctrl+Alt+G" },
+    { "id": "layout", "title": "Next layout", "command": "layout", "keys": "Ctrl+Alt+Shift+G" },
+    { "id": "focus-left", "title": "Go to the window on the left", "command": "focus", "input": { "to": "left" }, "keys": "Ctrl+Alt+Shift+Left" },
+    { "id": "focus-right", "title": "Go to the window on the right", "command": "focus", "input": { "to": "right" }, "keys": "Ctrl+Alt+Shift+Right" },
+    { "id": "focus-up", "title": "Go to the window above", "command": "focus", "input": { "to": "up" }, "keys": "Ctrl+Alt+Shift+Up" },
+    { "id": "focus-down", "title": "Go to the window below", "command": "focus", "input": { "to": "down" }, "keys": "Ctrl+Alt+Shift+Down" },
+    { "id": "main", "title": "Put the window into the main place", "command": "main", "keys": "Ctrl+Alt+Shift+Enter" },
+    { "id": "wider", "title": "Make the window wider", "command": "size", "input": { "to": "wider" }, "keys": "Ctrl+Alt+Shift+PageUp" },
+    { "id": "narrower", "title": "Make the window narrower", "command": "size", "input": { "to": "narrower" }, "keys": "Ctrl+Alt+Shift+PageDown" },
+    { "id": "higher", "title": "Make the window higher", "command": "size", "input": { "to": "higher" } },
+    { "id": "lower", "title": "Make the window lower", "command": "size", "input": { "to": "lower" } },
+    { "id": "swap-left", "title": "Swap with the window on the left", "command": "swap", "input": { "to": "left" } },
+    { "id": "swap-right", "title": "Swap with the window on the right", "command": "swap", "input": { "to": "right" } },
+    { "id": "swap-up", "title": "Swap with the window above", "command": "swap", "input": { "to": "up" } },
+    { "id": "swap-down", "title": "Swap with the window below", "command": "swap", "input": { "to": "down" } },
+    { "id": "even", "title": "Make the windows even again", "command": "even" },
+    { "id": "float", "title": "Let the window float", "command": "float" }
+  ],
+  "needs": [{ "what": "windows", "why": "To move them and to change their size, only on screens where it is switched on." }]
+}

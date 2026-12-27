@@ -1,0 +1,379 @@
+//! The module of Core: the button with the screens, the commands, and the topic that says how the screens are arranged.
+use crate::desk::{Desk, Door};
+use crate::engine::{names as names_of, Engine, Id, Wants};
+use crate::geom::Way;
+use crate::kind::programs;
+use crate::layout::{Layout, Sizes, LAYOUTS};
+use crate::store::Store;
+use crate::world::{dry, Dry, Real, World};
+use mantel_protocol::item::*;
+use mantel_protocol::message::{code, ItemRef, Stop};
+use mantel_protocol::pipe::{connect, PipeName};
+use mantel_protocol::*;
+use std::error::Error;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+const SHORT: Duration = Duration::from_secs(5);
+const ITEMS: &str = "tiling/items";
+const STATE: &str = "tiling/state";
+/// The manifest, for the checks.
+pub const MANIFEST: &str = include_str!("../module.json");
+
+/// The window that the keys mean, as the bar shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub program: String,
+    pub floats: bool,
+    /// Its program is on the list.
+    pub always: bool,
+}
+
+/// What the bar gets to see.
+pub fn items(e: &Engine, window: Option<&Shown>) -> Items {
+    let choice = |label: &str, options: Vec<(&str, &str)>, chosen: &str, action: Action| Part::Choice {
+        label: label.into(),
+        options: options.iter().map(|o| ChoiceOption { id: o.0.into(), label: o.1.into() }).collect(),
+        chosen: chosen.into(),
+        action,
+    };
+    let mut parts = vec![];
+    let called = names_of(e.screens());
+    let mut by: Vec<usize> = (0..called.len()).collect();
+    by.sort_by_key(|i| e.screens()[*i].area.centre());
+    for i in by {
+        let s = &e.screens()[i];
+        let (on, what) = (e.on(&s.key), json!({ "screen": s.name }));
+        let mut end = vec![];
+        if on {
+            end.push(choice("Layout", LAYOUTS.iter().map(|l| (l.1, l.2)).collect(), e.layout(&s.key).id(), Action::with("layout", what.clone())));
+        }
+        end.push(Part::Switch { label: "Arrange windows".into(), on, action: Action::with("toggle", what) });
+        let detail = (on && e.full(&s.key)).then(|| "Waits for the full screen program".to_string());
+        parts.push(Part::Row(Row { id: s.name.clone(), title: called[i].clone(), detail, icon: Some(Mark::Glyph("screen".into())), parts: end, action: None }));
+    }
+    if let Some(w) = window {
+        let now = match (w.floats, w.always) {
+            (false, _) => "no",
+            (true, false) => "yes",
+            (true, true) => "always",
+        };
+        let end = vec![choice("This window", vec![("no", "Arranged"), ("yes", "Floats"), ("always", "Always floats")], now, Action::new("float"))];
+        parts.push(Part::Row(Row { id: "window".into(), title: w.program.clone(), detail: None, icon: Some(Mark::Glyph("window".into())), parts: end, action: None }));
+    }
+    let island =
+        Island { label: "Window arranging".into(), parts: vec![Part::Icon { mark: Mark::Glyph("tiles".into()), label: Some("Window arranging".into()) }], open: Some("panel".into()), action: None };
+    Items::from([("island".into(), Item::Island(island)), ("panel".into(), Item::Panel(Panel { title: "Window arranging".into(), parts }))])
+}
+
+/// By what Windows calls the screens. The windows are named by their handles, in the order of the layout.
+pub fn state(e: &Engine, sizes: bool) -> Value {
+    let screens: Map<String, Value> = e
+        .screens()
+        .iter()
+        .map(|s| {
+            let r = |r: crate::geom::Rect| json!([r.x, r.y, r.w, r.h]);
+            let mut v = json!({ "on": e.on(&s.key), "layout": e.layout(&s.key).id(), "area": r(s.area), "work": r(s.work), "windows": e.windows(&s.key), "waits": e.full(&s.key) });
+            if sizes {
+                v["sizes"] = json!(e.sizes(&s.key));
+            }
+            (s.name.clone(), v)
+        })
+        .collect();
+    json!({ "held": e.held(), "screens": screens })
+}
+
+fn show(hub: &Hub, d: &mut Desk) {
+    let window = if d.engine.any_on() { d.engine.active() } else { None }.and_then(|id| {
+        let (floats, always) = (d.engine.floats(id)?, d.engine.listed(id));
+        Some(Shown { program: d.world.program(id), floats, always }).filter(|s| !s.program.is_empty())
+    });
+    let _ = hub.set(ITEMS, serde_json::to_value(items(&d.engine, window.as_ref())).unwrap_or_default());
+    let _ = hub.set(STATE, state(&d.engine, false));
+}
+
+/// What the settings say. What cannot be read is as if it were not set.
+pub fn settings(v: &Value) -> (Wants, Vec<String>) {
+    let (d, text) = (Wants::default(), |k: &str| v[k].as_str().unwrap_or_default());
+    let gap = text("gap").parse().ok().filter(|g| (0..=64).contains(g)).unwrap_or(d.gap);
+    (Wants { gap, layout: Layout::read(text("layout")).unwrap_or(d.layout) }, programs(text("float")))
+}
+
+fn failed(why: &str) -> Outcome {
+    Outcome::failed("failed", why)
+}
+const OFF: &str = "The windows are not arranged here.";
+const GONE: &str = "There is no such screen.";
+
+/// Everything but what needs Core. None: there is no such command.
+pub fn command(d: &mut Desk, name: &str, input: &Value) -> Option<Outcome> {
+    let word = |k: &str| input[k].as_str().unwrap_or_default().to_string();
+    let named = input["screen"].as_str().map(String::from);
+    let screen = move |e: &Engine| match &named {
+        Some(n) => e.screen(n),
+        None => e.current(),
+    };
+    // For what only makes sense where windows are arranged.
+    let there = |d: &mut Desk, f: &dyn Fn(&mut Engine)| {
+        d.change(|e| {
+            if !e.any_on() {
+                return failed(OFF);
+            }
+            f(e);
+            Outcome::ok(Value::Null)
+        })
+    };
+    let way = Way::read(&word("to"));
+    Some(match name {
+        "toggle" => d.change(|e| {
+            let Some(key) = screen(e) else { return failed(GONE) };
+            let on = input["value"].as_bool().unwrap_or(!e.on(&key));
+            e.set_on(&key, on);
+            Outcome::ok(json!({ "on": on }))
+        }),
+        "layout" => d.change(|e| {
+            let Some(key) = screen(e) else { return failed(GONE) };
+            if !e.on(&key) {
+                return failed(OFF);
+            }
+            let l = Layout::read(&word("value")).unwrap_or(e.layout(&key).next());
+            e.set_layout(&key, l);
+            Outcome::ok(json!({ "layout": l.id() }))
+        }),
+        "even" => d.change(|e| {
+            let Some(key) = screen(e) else { return failed(GONE) };
+            e.even(&key);
+            Outcome::ok(Value::Null)
+        }),
+        "focus" => there(d, &|e| way.into_iter().for_each(|w| e.focus(w))),
+        "swap" => there(d, &|e| way.into_iter().for_each(|w| e.swap(w))),
+        "main" => there(d, &|e| e.main()),
+        "size" => {
+            let (across, more) = match word("to").as_str() {
+                "wider" => (true, true),
+                "narrower" => (true, false),
+                "higher" => (false, true),
+                _ => (false, false),
+            };
+            there(d, &|e| e.size(across, more))
+        }
+        "hold" => {
+            let seconds = input["seconds"].as_u64().unwrap_or(10);
+            let id = d.change(|e| e.hold(crate::desk::now(), seconds));
+            Outcome::ok(json!({ "id": id }))
+        }
+        "release" => {
+            // Not an error when it is too late: then it was over by itself.
+            let id = input["id"].as_u64().unwrap_or_default();
+            // Let go before the look, so that where the windows are now counts.
+            d.engine.release(id);
+            d.change(|_| ());
+            Outcome::ok(Value::Null)
+        }
+        "state" => {
+            d.change(|_| ());
+            Outcome::ok(state(&d.engine, true))
+        }
+        "set" => d.change(|e| {
+            let Some(key) = screen(e) else { return failed(GONE) };
+            let sizes = match input.get("sizes").map(|s| serde_json::from_value::<Sizes>(s.clone())) {
+                Some(Err(_)) => return Outcome::failed(code::BAD_INPUT, "The sizes are not as state has them."),
+                Some(Ok(s)) => Some(s),
+                None => None,
+            };
+            if let Some(on) = input["on"].as_bool() {
+                e.set_on(&key, on);
+            }
+            if let Some(l) = Layout::read(&word("layout")) {
+                e.set_layout(&key, l);
+            }
+            if let Some(s) = sizes {
+                e.set_sizes(&key, s);
+            }
+            if let Some(w) = input["windows"].as_array() {
+                e.set_order(&key, &w.iter().filter_map(|v| v.as_i64().map(|v| v as Id)).collect::<Vec<_>>());
+            }
+            Outcome::ok(Value::Null)
+        }),
+        _ => return None,
+    })
+}
+
+/// The list as it should be, if it has to be another one.
+fn float(d: &mut Desk, input: &Value) -> Result<Option<String>, Outcome> {
+    let floats = d.floats.clone();
+    let Some(id) = d.change(|e| e.active().filter(|_| e.any_on())) else { return Err(failed("There is no window that could be arranged.")) };
+    let (now, listed) = (d.engine.floats(id).unwrap_or(false), d.engine.listed(id));
+    let Some(to) = input["value"].as_str() else {
+        // The key is about this window only, and leaves the list alone.
+        d.change(|e| e.set_float(id, !now));
+        return Ok(None);
+    };
+    let name = d.world.stem(id);
+    let mut list: Vec<String> = floats.into_iter().filter(|p| *p != name).collect();
+    if to == "always" {
+        list.push(name);
+    }
+    if listed == (to == "always") {
+        d.change(|e| e.set_float(id, to != "no"));
+        return Ok(None);
+    }
+    // Counts from here on, before the setting has made its way through Core.
+    d.floats = list.clone();
+    d.change(|e| e.set_float(id, to != "no"));
+    Ok(Some(list.join(", ")))
+}
+
+struct Side {
+    hub: Hub,
+    door: Door,
+    /// How Core calls us.
+    module: String,
+}
+impl Handler for Side {
+    fn started(&self, conn: &Connection) {
+        conn.subscribe(&names::settings_topic(&self.module));
+    }
+    fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+        if topic == names::settings_topic(&self.module) {
+            let (wants, floats) = settings(data);
+            self.door.ask(move |d| {
+                (d.engine.wants, d.floats) = (wants, floats);
+                d.settle();
+            });
+        }
+    }
+    fn call(&self, conn: &Connection, call: Call, reply: Reply) {
+        let (conn, module) = (conn.clone(), self.module.clone());
+        self.door.ask(move |d| {
+            if call.command != "float" {
+                let none = || Outcome::failed(code::UNKNOWN_COMMAND, "There is no such command.");
+                return reply.finish(command(d, &call.command, &call.input).unwrap_or_else(none));
+            }
+            match float(d, &call.input) {
+                Err(o) => reply.finish(o),
+                Ok(None) => reply.finish(Outcome::ok(Value::Null)),
+                Ok(Some(list)) => {
+                    let mut reply = Some(reply);
+                    conn.call_then(Call::new(names::CORE, names::SETTINGS_SET, json!({ "module": module, "key": "float", "value": list })), move |u| {
+                        if let (Update::Done(o), Some(r)) = (u, reply.take()) {
+                            r.finish(o);
+                        }
+                    });
+                }
+            }
+        });
+    }
+    fn subscribe(&self, conn: &Connection, topic: &str) {
+        if self.hub.subscribe(topic, conn).is_none() {
+            conn.closed_topic(topic, code::UNKNOWN_TOPIC, "There is no such topic here.");
+        }
+    }
+    fn unsubscribe(&self, conn: &Connection, topic: &str) {
+        self.hub.unsubscribe(topic, conn);
+    }
+    fn visible(&self, _: &Connection, _: Vec<ItemRef>) {}
+    /// The windows stay where they are, and can be used as any others.
+    fn stop(&self, conn: &Connection, _: Stop) {
+        conn.close();
+    }
+    fn ended(&self, _: &Connection, _: Ended) {
+        self.door.quit();
+    }
+}
+
+/// Started by Core: who we are is on standard input.
+pub fn run() -> Result<(), Box<dyn Error>> {
+    let launch = Launch::read(std::io::stdin())?;
+    let world: Box<dyn World> = if dry() { Box::new(Dry) } else { Box::<Real>::default() };
+    let (store, saved) = Store::open(Path::new(&launch.data))?;
+    let (mut desk, door) = Desk::new(world, store, saved)?;
+    let hub = Hub::new();
+    let h = hub.clone();
+    desk.on_change(move |d| show(&h, d));
+    let side = Side { hub, door, module: launch.module.clone() };
+    let stream = connect(&PipeName::named(&launch.pipe)?, SHORT)?;
+    let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };
+    let conn = Connection::open(stream.ends()?, &Hello::new("Window arranging", env!("CARGO_PKG_VERSION"), role), Arc::new(side), SHORT)?;
+    desk.run();
+    conn.close();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::View;
+    use mantel_protocol::manifest::Keys;
+
+    fn desk() -> Desk {
+        let folder = std::env::temp_dir().join(format!("mantel-tiling-module-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let (store, _) = Store::open(&folder).unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        Desk::new(Box::new(Dry), store, Default::default()).unwrap().0
+    }
+    fn answer(o: Option<Outcome>) -> Value {
+        serde_json::to_value(o.expect("there is such a command")).unwrap()
+    }
+
+    #[test]
+    fn the_items_fit_the_manifest() {
+        let (manifest, found) = Manifest::read(MANIFEST).unwrap();
+        assert!(found.is_empty(), "{found:?}");
+        let mut e = Engine::default();
+        e.see(1, View { screens: Dry.screens(), ..View::default() });
+        e.set_on("made-up-1", true);
+        for w in [None, Some(Shown { program: "Notes".into(), floats: true, always: false })] {
+            let all = items(&e, w.as_ref());
+            let found = check(&all, &manifest);
+            assert!(found.is_empty(), "{found:?}");
+            let line = serde_json::to_string(&all).unwrap();
+            assert_eq!((line.matches("Arrange windows").count(), line.matches(r#""label":"Layout""#).count()), (3, 1));
+        }
+        for l in LAYOUTS {
+            assert_eq!((Layout::read(l.1), l.0.id()), (Some(l.0), l.1));
+            for list in [&manifest.command("layout").unwrap().input.properties["value"], &manifest.settings[1].value] {
+                assert!(list.options.as_ref().unwrap().contains(&json!(l.1)));
+            }
+        }
+    }
+    #[test]
+    fn the_keys_are_allowed_and_no_two_are_the_same() {
+        let (manifest, _) = Manifest::read(MANIFEST).unwrap();
+        let mut all: Vec<Keys> = manifest.shortcuts.iter().filter_map(|s| s.keys.as_deref()).map(|k| Keys::parse(k).unwrap()).collect();
+        assert!(all.iter().all(|k| k.free().is_ok()));
+        let n = all.len();
+        all.dedup();
+        assert_eq!((n, all.len()), (9, 9));
+    }
+    #[test]
+    fn the_settings_of_the_manifest_are_the_ones_that_are_read() {
+        let (m, _) = Manifest::read(MANIFEST).unwrap();
+        let all: Map<String, Value> = m.settings.iter().map(|s| (s.key.clone(), s.default.clone())).collect();
+        assert_eq!((all.len(), settings(&Value::Object(all))), (3, (Wants::default(), vec![])));
+        assert_eq!(settings(&json!({ "gap": "16", "layout": "grid", "float": "Calc" })), (Wants { gap: 16, layout: Layout::Grid }, vec!["calc".into()]));
+        assert_eq!(settings(&json!({ "gap": "-4", "layout": "" })).0, Wants::default());
+    }
+    #[test]
+    fn another_module_can_hold_ask_and_set() {
+        let mut d = desk();
+        let held = answer(command(&mut d, "hold", &json!({ "seconds": 5 })));
+        assert_eq!(answer(command(&mut d, "state", &Value::Null))["value"]["held"], true);
+        let sizes = json!({ "grid/2": [0.3, 0.7] });
+        let set = json!({ "screen": "DISPLAY2", "on": true, "layout": "grid", "windows": [1, 2], "sizes": sizes });
+        assert_eq!(answer(command(&mut d, "set", &set))["status"], "ok");
+        assert_eq!(answer(command(&mut d, "release", &json!({ "id": held["value"]["id"] })))["status"], "ok");
+        let s = answer(command(&mut d, "state", &Value::Null))["value"].clone();
+        let two = &s["screens"]["DISPLAY2"];
+        assert_eq!((&s["held"], &two["on"], &two["layout"], &two["sizes"]), (&json!(false), &json!(true), &json!("grid"), &sizes));
+        assert_eq!((&two["work"], &two["windows"], &s["screens"]["DISPLAY1"]["on"]), (&json!([3440, 48, 3440, 1392]), &json!([]), &json!(false)));
+        // Without a screen it is the one with the pointer, and that is at 0, 0 here.
+        assert_eq!(answer(command(&mut d, "layout", &Value::Null))["status"], "failed", "off");
+        assert_eq!(answer(command(&mut d, "toggle", &Value::Null))["value"]["on"], true);
+        assert_eq!(answer(command(&mut d, "layout", &Value::Null))["value"]["layout"], "main");
+        assert_eq!(answer(command(&mut d, "toggle", &json!({ "screen": "DISPLAY9" })))["status"], "failed");
+        assert_eq!(answer(command(&mut d, "set", &json!({ "screen": "DISPLAY1", "sizes": { "grid/2": "x" } })))["code"], "bad_input");
+        assert!(command(&mut d, "nothing", &Value::Null).is_none());
+    }
+}
