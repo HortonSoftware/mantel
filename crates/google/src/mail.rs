@@ -101,12 +101,43 @@ fn read(v: &Value) -> Option<Mail> {
         from: or(sender(header("From").unwrap_or("")), "Unknown sender"),
         subject: or(plain(header("Subject").unwrap_or(""), 200), "No subject"),
         text: plain(&unescape(v["snippet"].as_str().unwrap_or("")), 300),
-        time: v["internalDate"].as_str().and_then(|t| t.parse().ok()).or(v["internalDate"].as_u64()).unwrap_or(0),
+        time: time(v),
     })
 }
 
 pub fn labels(v: &Value) -> Vec<&str> {
     v["labelIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+}
+
+/// How far the history goes at this moment.
+pub fn history(api: &Api) -> Result<String, Fail> {
+    Ok(api.get(&format!("{}/users/me/profile", api.places.mail))?["historyId"].as_str().ok_or(Fail::Odd)?.to_string())
+}
+
+/// Whether one of these mails has got this label since then, or has lost it. `Missing`: that is too long ago for Gmail.
+pub fn labelled(api: &Api, since: &str, ids: &[String], label: &str, added: bool) -> Result<bool, Fail> {
+    let (kind, field) = if added { ("labelAdded", "labelsAdded") } else { ("labelRemoved", "labelsRemoved") };
+    let mut found = false;
+    api.pages(&format!("{}/users/me/history?startHistoryId={}&maxResults=500&historyTypes={kind}", api.places.mail, escape(since)), |v| {
+        for c in v["history"].as_array().into_iter().flatten().flat_map(|h| h[field].as_array().into_iter().flatten()) {
+            found |= labels(c).contains(&label) && ids.iter().any(|id| c["message"]["id"].as_str() == Some(id));
+        }
+    })?;
+    Ok(found)
+}
+
+/// The mails of a conversation. None: it is gone.
+pub fn thread(api: &Api, id: &str) -> Result<Option<Vec<Value>>, Fail> {
+    // Without the first words, which nobody needs here.
+    match api.get(&format!("{}/users/me/threads/{}?format=minimal&fields=messages(id,labelIds,internalDate)", api.places.mail, escape(id))) {
+        Err(Fail::Missing | Fail::Gone) => Ok(None),
+        r => Ok(Some(r?["messages"].as_array().cloned().unwrap_or_default())),
+    }
+}
+
+/// When Gmail got it.
+pub fn time(v: &Value) -> u64 {
+    v["internalDate"].as_str().and_then(|t| t.parse().ok()).or(v["internalDate"].as_u64()).unwrap_or(0)
 }
 
 /// Takes over what is different, and says which of the unread ones have come since the last time.
@@ -127,8 +158,7 @@ pub fn sync(api: &Api, inbox: &mut Inbox) -> Result<Vec<String>, Fail> {
         Some((history, came)) => (history, Some(came.unwrap_or_default())),
         None => {
             // Asked for before the list: what comes in between is heard of twice rather than never.
-            let v = api.get(&format!("{base}/users/me/profile"))?;
-            (v["historyId"].as_str().ok_or(Fail::Odd)?.to_string(), None)
+            (self::history(api)?, None)
         }
     };
 

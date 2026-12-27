@@ -173,3 +173,30 @@ fn without_a_network_the_sign_in_stays() {
     assert_eq!(files(&t), ["client.dat"]);
     assert_eq!(t.sign_in(), Err(Refusal::Unreachable));
 }
+
+#[test]
+fn a_file_that_stays_does_not_keep_google_from_being_told() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Test::signed_in("held");
+    t.engine.turn();
+    // Another program reads it and lets nobody delete it.
+    let hold = || std::fs::OpenOptions::new().read(true).share_mode(3).open(t.folder.join("state.dat")).unwrap();
+    let held = hold();
+    assert_eq!(t.engine.sign_out(false).unwrap_err().0, "disk");
+    assert!(t.g().refresh.is_empty(), "Google was told all the same");
+    drop(held);
+    assert_eq!((t.engine.sign_out(false), files(&t)), (Ok(true), vec!["client.dat".to_string()]));
+
+    // Google cannot be told either. The next try must not say that it was.
+    t.sign_in().unwrap();
+    t.engine.turn();
+    let held = hold();
+    t.g().fault("POST", "/revoke", How::Lose);
+    assert_eq!(t.engine.sign_out(false).unwrap_err().0, "disk");
+    drop(held);
+    t.g().fault("POST", "/revoke", How::Lose);
+    assert_eq!(t.engine.sign_out(false), Ok(false));
+    assert_eq!(t.g().refresh.len(), 1);
+    assert_eq!(t.engine.sign_out(false), Ok(true));
+    assert!(t.g().refresh.is_empty());
+}

@@ -5,10 +5,10 @@
 use crate::api::{pause, plain, Api, Auth, Fail};
 use crate::calendar::{self, Calendars, Event};
 use crate::http::Web;
-use crate::keep::{random, File, Folder};
+use crate::keep::{random, File, Folder, Secret};
 use crate::lock;
 use crate::mail::{self, Inbox, Mail};
-use crate::outbox::{self, unclear, Change, Done, Due, Part, Seen, Stage, What, MOST_TRIES, PARTS};
+use crate::outbox::{self, unclear, Change, Done, Due, Part, Seen, Stage, What, GUESTS, MOST_TRIES, PARTS};
 use crate::sign::{self, Account, Allowed, Ask, Cancel, Client, Places, Refusal};
 use crate::tasks::{self, Lists, Task};
 use crate::when::*;
@@ -37,6 +37,8 @@ pub struct World {
     pub open: Open,
     /// There is something to do before the time that the last turn named.
     pub wake: Box<dyn Fn() + Send + Sync>,
+    /// The next reminder may be another one now, see [`Engine::tick`].
+    pub wound: Box<dyn Fn() + Send + Sync>,
 }
 
 pub fn chance() -> f64 {
@@ -175,6 +177,8 @@ pub struct State {
     /// Another one means that whatever was asked for the old one counts no more.
     age: u64,
     outs: u64,
+    /// Signed out here, but Google could not be told yet. Only in memory.
+    untold: Vec<Secret>,
 }
 
 /// An event with what is still on its way.
@@ -234,8 +238,8 @@ impl State {
     pub fn mails(&self) -> (Vec<&Mail>, u64) {
         let gone = |m: &Mail| {
             self.changes().any(|c| match c {
-                What::Read { id, read } => *read && *id == m.id,
-                What::Archive { thread, .. } => *thread == m.thread,
+                What::Read { id, read, .. } => *read && *id == m.id,
+                What::Archive { thread, until, .. } => *thread == m.thread && m.time <= *until,
                 _ => false,
             })
         };
@@ -289,7 +293,7 @@ impl State {
                     let place = self.lists.get(list).map_or(0, |l| l.place);
                     all.push((place, Todo { list: list.clone(), id: id.clone(), task: Task { title: title.clone(), due: *due, link: None }, done: false }));
                 }
-                What::SetTask { list, id, done, title, due } => {
+                What::SetTask { list, id, done, title, due, .. } => {
                     for (_, t) in all.iter_mut().filter(|t| (&t.1.list, &t.1.id) == (list, id)) {
                         done.iter().for_each(|d| t.done = *d);
                         title.iter().for_each(|n| t.task.title = n.clone());
@@ -361,8 +365,8 @@ impl State {
         self.met.retain(|id, _| up.iter().any(|u| u.0 == *id));
     }
 
-    /// When there is something to do again, or something to show changes by itself.
-    fn next(&self, now: u64, zone: Zone) -> Option<u64> {
+    /// When there is something to ask or to send again.
+    fn next(&self, now: u64) -> Option<u64> {
         let mut times = Vec::new();
         if self.phase == Phase::In && self.line {
             if !self.kept.sure {
@@ -379,6 +383,12 @@ impl State {
             // Nothing goes without a way.
             times.iter_mut().for_each(|t| *t = (*t).max(self.again));
         }
+        // Never at once: a mistake in here must not become a loop.
+        times.into_iter().min().map(|t| t.max(now + 500))
+    }
+    /// When something to show changes by itself.
+    fn next_shown(&self, now: u64, zone: Zone) -> Option<u64> {
+        let mut times = Vec::new();
         let all = self.events(zone);
         if !all.is_empty() || self.lists.values().any(|l| !l.tasks.is_empty()) {
             times.push(zone.midnight(zone.day(now) + 1));
@@ -388,15 +398,14 @@ impl State {
             times.extend(calendar::reminds(e, &a.usual, now, zone));
             times.extend([e.start.begins(zone), e.end.begins(zone)].into_iter().filter(|t| *t > now));
         }
-        // Never at once: a mistake in here must not become a loop.
         times.into_iter().min().map(|t| t.max(now + 500))
     }
-    /// No earlier change is about the same thing.
+    /// No earlier change is about the same thing, or could be taken for it.
     fn first(&self, i: usize) -> bool {
         let c = &self.kept.changes;
-        !c[..i].iter().any(|e| (e.what.part(), e.what.id()) == (c[i].what.part(), c[i].what.id()))
+        !c[..i].iter().any(|e| (e.what.part(), e.what.id()) == (c[i].what.part(), c[i].what.id()) || e.what.alike(&c[i].what))
     }
-    /// What there is of the same name has to be known before a task is added.
+    /// Whether its list is still there has to be known before a task is added.
     fn ready(&self, c: &Change) -> bool {
         match &c.what {
             What::AddTask { .. } => c.stage == Stage::Sent || self.pace(Part::Tasks).ok > 0,
@@ -465,6 +474,7 @@ impl Engine {
             met: HashMap::new(),
             age: 0,
             outs: 0,
+            untold: Vec::new(),
         };
         let engine = Engine { world, folder, state: Mutex::new(state), turn: Mutex::new(()) };
         engine.publish(&lock(&engine.state));
@@ -597,13 +607,15 @@ impl Engine {
         lock(&self.state).asking.iter().for_each(Cancel::cancel);
     }
 
-    /// Everything here is gone when this returns, whatever Google says. True if Google has forgotten the sign-in, too.
+    /// Everything here is gone when this returns, whatever Google says. True if Google has forgotten the sign-in, too. If not,
+    /// signing out once more tells it again, as long as the program runs.
     pub fn sign_out(&self, client_too: bool) -> Result<bool, No> {
-        let refresh = {
+        let (tokens, gone) = {
             let mut s = lock(&self.state);
             s.outs += 1;
             s.asking.take().iter().for_each(Cancel::cancel);
-            let refresh = s.auth.as_ref().map(|a| lock(&a.refresh).clone());
+            let mut tokens = std::mem::take(&mut s.untold);
+            tokens.extend(s.auth.as_ref().map(|a| lock(&a.refresh).clone()));
             s.forget();
             s.kept = Kept::default();
             s.said.clear();
@@ -614,11 +626,18 @@ impl Engine {
             }
             s.phase = if s.client.is_some() { Phase::Out } else { Phase::NoClient };
             self.publish(&s);
-            gone.map_err(|_| No("disk", "Signed out, but a file could not be deleted. Sign out once more."))?;
-            refresh
+            (tokens, gone)
         };
         (self.world.wake)();
-        Ok(refresh.is_none_or(|r| sign::revoke(&*self.world.web, &self.world.places, &r)))
+        // Also if a file stayed: this is the only copy that is sure to be right, and with it Google makes the file worthless.
+        let left: Vec<Secret> = tokens.into_iter().filter(|t| !sign::revoke(&*self.world.web, &self.world.places, t)).collect();
+        let told = left.is_empty();
+        lock(&self.state).untold.extend(left);
+        gone.map_err(|_| match told {
+            true => No("disk", "Signed out, but a file could not be deleted. Sign out once more."),
+            false => No("disk", "Signed out here, but a file could not be deleted, and Google could not be told. Sign out once more."),
+        })?;
+        Ok(told)
     }
 
     /// Google has ended the sign-in. What is on its way waits for the next one.
@@ -661,12 +680,14 @@ impl Engine {
     }
 
     pub fn read_mail(&self, id: &str, read: bool) -> Result<(), No> {
-        self.change(|_| Ok(vec![What::Read { id: id.into(), read }]))
+        self.change(|_| Ok(vec![What::Read { id: id.into(), read, since: String::new() }]))
     }
     pub fn archive(&self, id: &str) -> Result<(), No> {
+        let at = self.now();
         self.change(|s| {
-            let m = s.inbox.mails.iter().find(|m| m.id == id).ok_or(NOT_THERE)?;
-            Ok(vec![What::Archive { id: id.into(), thread: m.thread.clone() }])
+            let thread = s.inbox.mails.iter().find(|m| m.id == id).ok_or(NOT_THERE)?.thread.clone();
+            let until = s.inbox.mails.iter().filter(|m| m.thread == thread).map(|m| m.time).max().unwrap_or(0);
+            Ok(vec![What::Archive { id: id.into(), thread, until, at, ids: Vec::new(), since: String::new() }])
         })
     }
 
@@ -688,7 +709,7 @@ impl Engine {
             if done == Some(true) && s.sight == Sight::Panel {
                 s.ticked.insert(id.into(), (list.into(), t.task));
             }
-            Ok(vec![What::SetTask { list: list.into(), id: id.into(), done, title: title.map(name).transpose()?, due }])
+            Ok(vec![What::SetTask { list: list.into(), id: id.into(), done, title: title.map(name).transpose()?, due, updated: String::new() }])
         })
     }
     pub fn delete_task(&self, list: &str, id: &str) -> Result<(), No> {
@@ -820,17 +841,28 @@ impl Engine {
             // Some had to wait until the tasks were here.
             self.send_changes();
         }
-        let (now, zone) = (self.now(), self.world.zone);
         let mut s = lock(&self.state);
         self.keep_token(&mut s);
+        let shown = self.show(&mut s);
+        s.next(self.now()).into_iter().chain(shown).min()
+    }
+
+    /// Brings out the reminders whose time has come, and says when to come again. It asks nobody, so it needs a thread of its
+    /// own: a turn can take minutes when no answers come.
+    pub fn tick(&self) -> Option<u64> {
+        self.show(&mut lock(&self.state))
+    }
+
+    fn show(&self, s: &mut State) -> Option<u64> {
+        let (now, zone) = (self.now(), self.world.zone);
         let before = s.kept.clone();
         s.tidy(now, zone);
         if s.kept != before {
             // If it fails, a notice comes back after a restart. Nothing worse.
-            let _ = self.save(&s);
+            let _ = self.save(s);
         }
-        self.publish(&s);
-        s.next(now, zone)
+        self.publish(s);
+        s.next_shown(now, zone)
     }
 
     /// Google may hand out another token for the time after this hour.
@@ -926,6 +958,10 @@ impl Engine {
                 }
             }
         }
+        drop(s);
+        if part == Part::Calendar {
+            (self.world.wound)();
+        }
     }
 
     fn new_mail(&self, s: &mut State, new: Vec<String>, before: u64, now: u64) {
@@ -955,7 +991,7 @@ impl Engine {
     /// False: there is none to send now.
     fn send_one(&self, session: &Session) -> bool {
         let now = session.now;
-        let (n, stage, what) = {
+        let (n, stage, mut what) = {
             let Some(mut s) = self.still(session) else { return true };
             let due = |s: &State, i: usize| {
                 let c = &s.kept.changes[i];
@@ -963,33 +999,50 @@ impl Engine {
                 c.after.max(s.pace(p).hold) <= now && s.first(i) && allows(session.allowed, p) && s.ready(c)
             };
             let Some(i) = (0..s.kept.changes.len()).find(|i| due(&s, *i)) else { return false };
-            let stage = s.kept.changes[i].stage;
-            if stage == Stage::Waiting {
-                let mut what = s.kept.changes[i].what.clone();
-                if let What::AddTask { list, title, before, .. } = &mut what {
-                    let Some(l) = s.lists.get(list) else {
-                        self.give_up(&mut s, i, "The list is not there any more.");
-                        return true;
-                    };
-                    *before = l.tasks.iter().filter(|t| t.1.title == *title).map(|t| t.0.clone()).collect();
-                }
-                s.kept.changes[i].what = what;
-                // Before it goes out, or nobody would know after a crash.
-                s.kept.changes[i].stage = Stage::Sent;
-                if self.save(&s).is_err() {
-                    let c = &mut s.kept.changes[i];
-                    (c.stage, c.after) = (Stage::Waiting, now + MINUTE);
-                    return true;
-                }
+            let Change { n, stage, what, .. } = s.kept.changes[i].clone();
+            if matches!(&what, What::AddTask { list, .. } if stage == Stage::Waiting && !s.lists.contains_key(list)) {
+                self.give_up(&mut s, i, "The list is not there any more.");
+                return true;
             }
-            (s.kept.changes[i].n, stage, s.kept.changes[i].what.clone())
+            (n, stage, what)
         };
         let api = self.api(session);
-        let result = if stage == Stage::Waiting { outbox::send(&api, &what) } else { outbox::look(&api, &what) };
+        let result = if stage == Stage::Sent {
+            outbox::look(&api, &what)
+        } else {
+            let asked = what.clone();
+            let ready = outbox::prepare(&api, &mut what);
+            {
+                let Some(mut s) = self.still(session) else { return true };
+                let Some(i) = s.kept.changes.iter().position(|c| c.n == n) else { return true };
+                // The person has changed it once more while Google was asked. Then it starts anew.
+                if s.kept.changes[i].what != asked {
+                    return true;
+                }
+                if ready == Ok(None) {
+                    // Before it goes out, or nobody would know after a crash.
+                    (s.kept.changes[i].what, s.kept.changes[i].stage) = (what.clone(), Stage::Sent);
+                    if self.save(&s).is_err() {
+                        let c = &mut s.kept.changes[i];
+                        (c.stage, c.after) = (Stage::Waiting, now + MINUTE);
+                        return true;
+                    }
+                }
+            }
+            match ready {
+                Ok(None) => outbox::send(&api, &what),
+                Ok(Some(done)) => Ok(done),
+                Err(f) => Err(f),
+            }
+        };
         let Some(mut s) = self.still(session) else { return true };
         let Some(i) = s.kept.changes.iter().position(|c| c.n == n) else { return true };
         match result {
             Ok(Done::Yes(v)) => self.settle(&mut s, i, &v),
+            Ok(Done::Undone(v)) => {
+                s.paces[index(what.part())].last = 0;
+                self.settle(&mut s, i, &v);
+            }
             Ok(Done::Gone) => match what {
                 What::DeleteTask { .. } | What::DeleteEvent { .. } | What::Read { .. } | What::Archive { .. } => self.settle(&mut s, i, &Value::Null),
                 _ => {
@@ -1007,9 +1060,9 @@ impl Engine {
                     self.give_up(&mut s, i, "Google did not take it.");
                 }
             }
-            Ok(Done::Clash) => {
-                s.paces[index(Part::Calendar)].last = 0;
-                self.give_up(&mut s, i, "It was changed elsewhere in the meantime, and that was kept.");
+            Ok(Done::Kept(why)) => {
+                s.paces[index(what.part())].last = 0;
+                self.give_up(&mut s, i, why);
             }
             Err(f) => {
                 // Surely not done, if it was only now that it should be.
@@ -1049,10 +1102,10 @@ impl Engine {
         let what = s.kept.changes.remove(i).what;
         let old = what.id().to_string();
         match &what {
-            What::Read { id, read: true } => s.inbox.drop_where(|m| m.id == *id),
+            What::Read { id, read: true, .. } => s.inbox.drop_where(|m| m.id == *id),
             // It belongs into the list again, and only Gmail knows how it looks.
             What::Read { read: false, .. } => s.paces[index(Part::Mail)].last = 0,
-            What::Archive { thread, .. } => s.inbox.drop_where(|m| m.thread == *thread),
+            What::Archive { thread, until, .. } => s.inbox.drop_where(|m| m.thread == *thread && m.time <= *until),
             What::AddTask { list, .. } | What::SetTask { list, .. } if !v.is_null() => {
                 s.lists.entry(list.clone()).or_default().put(v);
             }
@@ -1072,6 +1125,12 @@ impl Engine {
             s.ticked.insert(new.into(), t);
         }
         s.kept.changes.iter_mut().filter(|c| c.what.part() == what.part()).for_each(|c| c.what.follow(&old, new, version));
+        // What was still to follow would be sent for this version, and by now that is one with guests.
+        if what.part() == Part::Calendar && calendar::read(v).is_some_and(|e| e.guests) {
+            while let Some(i) = s.kept.changes.iter().position(|c| (c.what.part(), c.what.id()) == (Part::Calendar, &old)) {
+                self.give_up(s, i, GUESTS);
+            }
+        }
     }
 }
 

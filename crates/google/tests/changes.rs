@@ -204,3 +204,141 @@ fn a_change_that_never_works_is_given_up_and_told() {
     }
     assert_eq!((waiting(&t), t.count("PATCH"), t.notices().len()), (0, 6, 1));
 }
+
+fn not_changed(t: &Test) -> Vec<String> {
+    t.notices().into_values().filter(|n| n.title == "Not changed").map(|n| n.text.unwrap()).collect()
+}
+
+#[test]
+fn a_new_task_is_not_taken_for_an_old_one_that_is_done() {
+    let t = Test::signed_in("errand");
+    t.g().put_task("old", json!({ "title": "Buy milk", "status": "completed", "hidden": true }));
+    t.engine.turn();
+    t.g().fault("POST", "/lists/list-1/tasks", How::Lose);
+    t.ok("add_task", json!({ "title": "Buy milk" }));
+    t.engine.turn();
+    assert_eq!(waiting(&t), 1);
+    t.later(60);
+    assert_eq!(waiting(&t), 0);
+    assert_eq!(t.g().tasks.values().filter(|x| x["title"] == "Buy milk" && x["status"] == "needsAction").count(), 1);
+    assert_eq!(t.titles(), ["Buy milk"]);
+}
+
+#[test]
+fn two_equal_new_tasks_become_two() {
+    for (name, how) in [("equal-lost", How::Lose), ("equal-done", How::DoAndLose)] {
+        let t = Test::signed_in(name);
+        t.engine.turn();
+        t.g().fault("POST", "/lists/list-1/tasks", how);
+        t.ok("add_task", json!({ "title": "Buy milk" }));
+        t.ok("add_task", json!({ "title": "Buy milk" }));
+        for _ in 0..4 {
+            t.later(60);
+        }
+        assert_eq!((waiting(&t), t.g().tasks.len(), t.titles().len()), (0, 2, 2), "{name}");
+    }
+}
+
+#[test]
+fn an_event_that_has_got_guests_is_left_alone() {
+    let t = Test::signed_in("invited");
+    for id in ["event1", "event2", "event3"] {
+        t.g().event(id, "Tea", "19:00", "20:00");
+    }
+    t.engine.turn();
+    let invite = |id: &str| t.g().put_event(id, json!({ "attendees": [{ "email": "kim@example.com" }, { "self": true }] }));
+    invite("event1");
+    invite("event2");
+    t.ok("delete_event", json!({ "calendar": OWNER, "id": "event1" }));
+    t.ok("change_event", json!({ "calendar": OWNER, "id": "event2", "start": "2026-12-27T21:00" }));
+    // This one is done, but nobody hears of it. Then come guests, and only then would the second change go out.
+    t.g().fault("PATCH", "/events/event3", How::DoAndLose);
+    t.ok("change_event", json!({ "calendar": OWNER, "id": "event3", "title": "Late tea" }));
+    t.engine.turn();
+    t.ok("delete_event", json!({ "calendar": OWNER, "id": "event3" }));
+    invite("event3");
+    t.later(60);
+    let g = t.g();
+    assert!(["event1", "event2", "event3"].iter().all(|e| g.events[*e].1["status"] == "confirmed"));
+    assert!(g.events["event2"].1["start"]["dateTime"].as_str().unwrap().contains("19:00"));
+    drop(g);
+    let said = not_changed(&t);
+    assert_eq!((waiting(&t), said.len()), (0, 3), "{said:?}");
+    assert!(said.iter().all(|s| s.contains("invited")), "{said:?}");
+}
+
+#[test]
+fn archiving_leaves_a_reply_that_nobody_has_seen() {
+    let t = Test::signed_in("reply");
+    t.g().reply("m0", "t-1", "Harbour plan");
+    t.g().label("m0", &[], &["UNREAD"]);
+    t.pass(60);
+    t.g().reply("m1", "t-1", "Harbour plan");
+    t.engine.turn();
+    t.engine.line(false);
+    t.ok("archive", json!({ "id": "m1" }));
+    assert!(t.titles().is_empty());
+    t.pass(60);
+    t.g().reply("m2", "t-1", "Harbour plan");
+    t.engine.line(true);
+    t.engine.turn();
+    let inbox = |id: &str| t.g().mails[id].labels.contains("INBOX");
+    // What was read before belongs to the conversation as well.
+    assert_eq!((inbox("m0"), inbox("m1"), inbox("m2")), (false, false, true));
+    t.later(900);
+    assert_eq!((waiting(&t), t.titles().len()), (0, 1));
+    assert_eq!(t.notices().into_keys().collect::<Vec<_>>(), ["mail-m2"]);
+}
+
+#[test]
+fn a_newer_decision_from_elsewhere_stays() {
+    let t = Test::signed_in("newer");
+    t.g().mail("m1", "Harbour plan");
+    t.g().mail("m2", "Tides");
+    t.g().put_task("a", json!({ "title": "Paint the boat" }));
+    t.g().event("event1", "Tea", "19:00", "20:00");
+    t.engine.turn();
+    for (method, path) in [("POST", "/m1/modify"), ("POST", "/batchModify"), ("PATCH", "/tasks/a"), ("PATCH", "/events/event1")] {
+        t.g().fault(method, path, How::DoAndLose);
+    }
+    t.ok("mark_read", json!({ "id": "m1" }));
+    t.ok("archive", json!({ "id": "m2" }));
+    t.ok("tick_task", json!({ "list": "list-1", "id": "a", "value": true }));
+    t.ok("change_event", json!({ "calendar": OWNER, "id": "event1", "title": "Late tea" }));
+    t.engine.turn();
+    assert_eq!((waiting(&t), t.unread("m1"), t.task("a", "status")), (4, false, json!("completed")));
+    t.engine.line(false);
+    t.pass(3600);
+    // All of it taken back on the phone.
+    t.g().label("m1", &["UNREAD"], &[]);
+    t.g().label("m2", &["INBOX"], &[]);
+    t.g().put_task("a", json!({ "status": "needsAction" }));
+    t.g().put_event("event1", json!({ "summary": "Tea" }));
+    t.engine.line(true);
+    t.engine.turn();
+    t.later(60);
+    assert_eq!(waiting(&t), 0);
+    assert!(t.unread("m1") && t.g().mails["m2"].labels.contains("INBOX"));
+    assert_eq!((t.task("a", "status"), t.g().events["event1"].1["summary"].clone()), (json!("needsAction"), json!("Tea")));
+    assert_eq!((t.count("POST /gmail"), t.count("PATCH")), (2, 2), "nothing was sent again");
+    assert_eq!(t.titles(), ["Tea", "Paint the boat", "Sam Reed", "Sam Reed"]);
+    // Gmail says that both were done. Of the other two nobody knows, so it is told.
+    assert_eq!(not_changed(&t).len(), 2);
+}
+
+#[test]
+fn a_lost_mail_change_is_sent_again() {
+    let t = Test::signed_in("mail-again");
+    t.g().mail("m1", "Harbour plan");
+    t.g().mail("m2", "Tides");
+    t.engine.turn();
+    t.g().fault("POST", "/m1/modify", How::Lose);
+    t.g().fault("POST", "/batchModify", How::Lose);
+    t.ok("mark_read", json!({ "id": "m1" }));
+    t.ok("archive", json!({ "id": "m2" }));
+    t.engine.turn();
+    assert!(waiting(&t) == 2 && t.unread("m1"));
+    t.later(60);
+    assert!(waiting(&t) == 0 && !t.unread("m1") && !t.g().mails["m2"].labels.contains("INBOX"));
+    assert_eq!(t.count("POST /gmail"), 4);
+}

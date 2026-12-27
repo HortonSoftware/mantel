@@ -2,10 +2,12 @@
 //! set, so nothing waits for a clock.
 #![allow(dead_code)]
 
+use mantel_google::alarm::Alarm;
 use mantel_google::engine::{Engine, World};
 use mantel_google::http::{read_query, Method, Request, Web, WinHttp};
+use mantel_google::module::run_by;
 use mantel_google::sign::{challenge, Places};
-use mantel_google::when::{read_time, write_time, Zone};
+use mantel_google::when::{now, read_time, write_time, Zone};
 use mantel_protocol::item::{self, Item, Items, Notice, Part, Row};
 use mantel_protocol::{json, Hub, Manifest, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -28,6 +30,8 @@ pub enum How {
     DoAndLose,
     /// The request is lost.
     Lose,
+    /// Does it, and answers so many milliseconds later.
+    Slow(u64),
 }
 pub struct Fault {
     pub method: &'static str,
@@ -65,6 +69,8 @@ pub struct Google {
     pub faults: VecDeque<Fault>,
     /// "GET /path?query" of everything that was asked.
     pub log: Vec<String>,
+    /// Slow answers that are under way.
+    pub slow: usize,
 }
 
 type Reply = (u16, Value);
@@ -100,10 +106,14 @@ impl Google {
         t["etag"] = json!(format!("\"{v}\""));
     }
     pub fn mail(&mut self, id: &str, subject: &str) {
+        self.reply(id, &format!("t-{id}"), subject);
+    }
+    /// A mail in a conversation.
+    pub fn reply(&mut self, id: &str, thread: &str, subject: &str) {
         let v = self.next();
         let labels = ["INBOX", "UNREAD"].map(String::from).into();
-        self.mails.insert(id.into(), Mail { thread: format!("t-{id}"), labels, subject: subject.into(), time: self.now.load(Ordering::SeqCst) });
-        self.history.push((v, json!({ "id": v.to_string(), "messagesAdded": [{ "message": { "id": id, "threadId": format!("t-{id}") } }] })));
+        self.mails.insert(id.into(), Mail { thread: thread.into(), labels, subject: subject.into(), time: self.now.load(Ordering::SeqCst) });
+        self.history.push((v, json!({ "id": v.to_string(), "messagesAdded": [{ "message": { "id": id, "threadId": thread } }] })));
     }
     pub fn label(&mut self, id: &str, add: &[&str], remove: &[&str]) {
         let v = self.next();
@@ -184,6 +194,18 @@ impl Google {
                     (200, v)
                 }
             },
+            ("GET", ["gmail", "v1", "users", "me", "threads", id]) => {
+                let all: Vec<Value> = self.mails.iter().filter(|m| m.1.thread == *id).map(|m| json!({ "id": m.0, "labelIds": m.1.labels, "internalDate": m.1.time.to_string() })).collect();
+                if all.is_empty() {
+                    return error(404, "notFound");
+                }
+                (200, json!({ "id": id, "messages": all }))
+            }
+            ("POST", ["gmail", "v1", "users", "me", "messages", "batchModify"]) => {
+                let list = |k: &str| body[k].as_array().into_iter().flatten().map(|v| v.as_str().unwrap()).collect::<Vec<_>>();
+                list("ids").iter().for_each(|i| self.label(i, &list("addLabelIds"), &list("removeLabelIds")));
+                (204, Value::Null)
+            }
             ("POST", ["gmail", "v1", "users", "me", kind @ ("messages" | "threads"), id, "modify"]) => {
                 let ids: Vec<String> = self.mails.iter().filter(|m| if *kind == "messages" { m.0 == id } else { m.1.thread == *id }).map(|m| m.0.clone()).collect();
                 if ids.is_empty() {
@@ -350,8 +372,16 @@ fn serve(google: &Mutex<Google>, mut stream: TcpStream) {
         Some(How::Say(s, h, v)) => (s, h, v),
         how => {
             let (s, v) = g.answer(&method, &path, &read_query(q), &head, &body);
-            if how.is_some() {
-                return;
+            match how {
+                Some(How::Slow(ms)) => {
+                    g.slow += 1;
+                    drop(g);
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    g = google.lock().unwrap();
+                    g.slow -= 1;
+                }
+                Some(_) => return,
+                None => {}
             }
             (s, vec![], v)
         }
@@ -430,6 +460,7 @@ impl Test {
             page: 100,
             faults: VecDeque::new(),
             log: Vec::new(),
+            slow: 0,
         };
         let google = Arc::new(Mutex::new(google));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -447,7 +478,7 @@ impl Test {
         std::fs::create_dir_all(&folder).unwrap();
         let person = Arc::new(Mutex::new(Person::Agrees));
         let opened = Arc::default();
-        let engine = engine(&google, &places, &now, &folder, &person, &opened);
+        let engine = Arc::new(Engine::new(world(&google, &places, &now, &folder, &person, &opened)));
         Test { google, places, now, engine, folder, person, opened }
     }
     /// Signed in, and everything looked at once.
@@ -462,7 +493,22 @@ impl Test {
     }
     /// The program ends without a word and is started again.
     pub fn restart(&mut self) {
-        self.engine = engine(&self.google, &self.places, &self.now, &self.folder, &self.person, &self.opened);
+        self.engine = Arc::new(Engine::new(self.world()));
+    }
+    fn world(&self) -> World {
+        world(&self.google, &self.places, &self.now, &self.folder, &self.person, &self.opened)
+    }
+    /// Started again by the real clock and with the threads of the program, which end with the test program.
+    pub fn live(&mut self) {
+        self.now.store(now(), Ordering::SeqCst);
+        let (alarm, clock) = (Arc::new(Alarm::new().unwrap()), Arc::new(Alarm::new().unwrap()));
+        let (bell, both, wound) = (alarm.clone(), clock.clone(), clock.clone());
+        let wake = move || {
+            bell.ring();
+            both.ring();
+        };
+        self.engine = Arc::new(Engine::new(World { now: Box::new(now), wake: Box::new(wake), wound: Box::new(move || wound.ring()), ..self.world() }));
+        run_by(self.engine.clone(), alarm, clock);
     }
     /// Started again where nobody answers.
     pub fn unplugged(&mut self) {
@@ -553,9 +599,9 @@ impl Drop for Test {
     }
 }
 
-fn engine(google: &Arc<Mutex<Google>>, places: &Places, now: &Arc<AtomicU64>, folder: &std::path::Path, person: &Arc<Mutex<Person>>, opened: &Arc<Mutex<Vec<String>>>) -> Arc<Engine> {
+fn world(google: &Arc<Mutex<Google>>, places: &Places, now: &Arc<AtomicU64>, folder: &std::path::Path, person: &Arc<Mutex<Person>>, opened: &Arc<Mutex<Vec<String>>>) -> World {
     let (n, g, p, o) = (now.clone(), google.clone(), person.clone(), opened.clone());
-    Arc::new(Engine::new(World {
+    World {
         web: Box::new(WinHttp::default()),
         places: places.clone(),
         folder: folder.into(),
@@ -573,5 +619,6 @@ fn engine(google: &Arc<Mutex<Google>>, places: &Places, now: &Arc<AtomicU64>, fo
             Ok(())
         }),
         wake: Box::new(|| ()),
-    }))
+        wound: Box::new(|| ()),
+    }
 }

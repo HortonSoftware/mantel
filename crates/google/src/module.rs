@@ -160,11 +160,25 @@ impl Handler for Side {
     }
 }
 
+/// One thread asks Google, and one looks after the reminders. So these are in time also while Google does not answer.
+pub fn run_by(engine: Arc<Engine>, alarm: Arc<Alarm>, clock: Arc<Alarm>) {
+    let e = engine.clone();
+    std::thread::spawn(move || loop {
+        let next = e.tick();
+        clock.sleep(next);
+    });
+    std::thread::spawn(move || loop {
+        let next = engine.turn();
+        alarm.sleep(next);
+    });
+}
+
 /// The program.
 pub fn run() -> Result<(), Box<dyn Error>> {
     let launch = Launch::read(std::io::stdin())?;
     let alarm = Arc::new(Alarm::new()?);
-    let bell = alarm.clone();
+    let clock = Arc::new(Alarm::new()?);
+    let (bell, both, wound) = (alarm.clone(), clock.clone(), clock.clone());
     let engine = Arc::new(Engine::new(World {
         web: Box::new(WinHttp::default()),
         places: Places::google(),
@@ -174,7 +188,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         now: Box::new(now),
         chance: Box::new(chance),
         open: Box::new(browse),
-        wake: Box::new(move || bell.ring()),
+        wake: Box::new(move || {
+            bell.ring();
+            both.ring();
+        }),
+        wound: Box::new(move || wound.ring()),
     }));
     let told = engine.clone();
     // Without it a request that fails says the same.
@@ -187,10 +205,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let side = Side { engine: engine.clone(), window, over: Mutex::new(over) };
     Connection::open(stream.ends()?, &Hello::new("Google", env!("CARGO_PKG_VERSION"), role), Arc::new(side), SHORT)?;
 
-    std::thread::spawn(move || loop {
-        let next = engine.turn();
-        alarm.sleep(next);
-    });
+    run_by(engine, alarm, clock);
     // The end of the program ends whatever is still being asked.
     let _ = wait.recv();
     Ok(())

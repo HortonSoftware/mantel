@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use mantel_google::engine::Sight;
+use mantel_google::when::{now, write_time};
 use mantel_protocol::item::Show;
 use mantel_protocol::json;
 
@@ -202,4 +203,21 @@ fn a_reminder_comes_at_its_time_and_goes_with_the_event() {
     assert_eq!(t.notices().len(), 1);
     t.later(3600);
     assert!(t.notices().is_empty(), "it is over");
+}
+
+#[test]
+fn a_reminder_does_not_wait_for_google() {
+    let mut t = Test::signed_in("in-time");
+    // By the real clock: it comes up in three seconds, and by then Google takes eight for an answer.
+    let at = |ms: u64| json!({ "dateTime": write_time(now() + ms) });
+    t.g().put_event("boat1", json!({ "summary": "Boat trip", "start": at(603_000), "end": at(3_600_000), "status": "confirmed", "reminders": { "useDefault": true } }));
+    t.g().fault("GET", "/tasks/v1/users", How::Slow(8000));
+    t.live();
+    let start = std::time::Instant::now();
+    while t.notices().is_empty() && start.elapsed().as_secs() < 15 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(t.g().slow, 1, "Google has not answered yet");
+    let n = t.notices().into_values().next().unwrap();
+    assert_eq!((n.title.as_str(), n.show), ("Boat trip", Show::Card));
 }

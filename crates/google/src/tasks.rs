@@ -116,12 +116,12 @@ fn changes(api: &Api, id: &str, l: &mut List) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Every open task with its name, for telling a new one from those that were there.
-pub fn named(api: &Api, list: &str, title: &str, day: Option<i64>) -> Result<Vec<(String, Value)>, Fail> {
+/// Every task with this name, for telling a new one from those that were there. Also those that are done or deleted.
+pub fn named(api: &Api, list: &str, title: &str) -> Result<Vec<(String, Value)>, Fail> {
     let mut found = Vec::new();
-    api.pages(&format!("{}?maxResults=100&showCompleted=true&showHidden=true", tasks_url(&api.places.tasks, list)), |v| {
+    api.pages(&format!("{}?maxResults=100&showCompleted=true&showHidden=true&showDeleted=true", tasks_url(&api.places.tasks, list)), |v| {
         for t in v["items"].as_array().into_iter().flatten() {
-            if let (Some(id), true) = (t["id"].as_str(), t["title"].as_str() == Some(title) && due(t) == day) {
+            if let (Some(id), true) = (t["id"].as_str(), t["title"].as_str() == Some(title)) {
                 found.push((id.to_string(), t.clone()));
             }
         }
