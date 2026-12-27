@@ -3,7 +3,7 @@
 use crate::date::countdown;
 use crate::i18n::{percent, tr};
 use mantel_protocol::item::*;
-use mantel_protocol::manifest::{Command, Setting};
+use mantel_protocol::manifest::{Command, Manifest, Setting, Shortcut};
 use mantel_protocol::message::{ItemRef, Outcome};
 use mantel_protocol::names::{self, ModuleState, ModuleStatus, ShortcutStatus};
 use mantel_protocol::schema::{Schema, Type};
@@ -248,6 +248,14 @@ impl Changed {
     }
 }
 
+/// What Core itself is asked for. `label` stands before the reason if it does not work.
+pub fn core(label: &str, command: &str, input: Value) -> Ask {
+    Ask { module: names::CORE.into(), label: label.into(), command: command.into(), input }
+}
+pub fn set(module: &str, title: &str, key: &str, value: Value) -> Ask {
+    core(title, names::SETTINGS_SET, mantel_protocol::json!({ "module": module, "key": key, "value": value }))
+}
+
 /// What the connection has to tell the bar.
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -261,8 +269,28 @@ pub enum News {
     Settings(String, Vec<Setting>),
     Values(String, Value),
     Shortcuts(names::Shortcuts),
+    /// By what it can be found in Start.
+    Listed(String, Listed),
     /// Core has gone, and everything with it.
     Gone,
+}
+
+/// What a manifest says that is of use for finding things: see [`crate::offers`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listed {
+    pub words: Vec<String>,
+    /// Only those that have words of their own.
+    pub commands: Vec<Command>,
+    pub shortcuts: Vec<Shortcut>,
+    /// What the manifest says about the commands of these.
+    pub about: BTreeMap<String, String>,
+}
+impl Listed {
+    pub fn of(m: &Manifest) -> Listed {
+        let commands = m.commands.iter().filter(|c| !c.words.is_empty()).cloned().collect();
+        let about = m.shortcuts.iter().filter_map(|s| Some((s.command.clone(), m.command(&s.command)?.about.clone()))).collect();
+        Listed { words: m.words.clone(), commands, shortcuts: m.shortcuts.clone(), about }
+    }
 }
 
 /// A module as the settings show it.
@@ -274,6 +302,7 @@ pub struct Installed {
     settings: Vec<Setting>,
     values: Value,
     pub shortcuts: BTreeMap<String, ShortcutStatus>,
+    pub listed: Listed,
 }
 impl Installed {
     /// What the switch says: whether the person wants it. A held one waits to be switched on again.
@@ -297,6 +326,12 @@ impl Installed {
     }
     pub fn setting(&self, key: &str) -> Option<(&Setting, &Value, Control)> {
         self.settings().find(|s| s.0.key == key)
+    }
+    /// The switch without which it does nothing, and whether that is on. `None` also while that is not known yet.
+    pub fn main(&self) -> Option<(&Setting, bool)> {
+        let s = self.settings.iter().find(|s| s.main)?;
+        let now = self.values.as_object()?.get(&s.key).unwrap_or(&s.default);
+        Some((s, now.as_bool()?))
     }
 }
 
@@ -407,12 +442,22 @@ impl Modules {
                         name = id.clone();
                     }
                     let why = m.why.and_then(|mut w| line(&mut w).then_some(w));
-                    let (settings, values) = old.remove(&id).map_or((vec![], Value::Null), |o| (o.settings, o.values));
+                    let (settings, values, listed) = old.remove(&id).map_or_else(|| (vec![], Value::Null, Listed::default()), |o| (o.settings, o.values, o.listed));
                     let shortcuts = known.shortcuts.get(&id).cloned().unwrap_or_default();
-                    known.installed.insert(id, Installed { name, state: m.state, why, settings, values, shortcuts });
+                    known.installed.insert(id, Installed { name, state: m.state, why, settings, values, shortcuts, listed });
                 }
                 known.core = true;
                 Changed { settings: true, ..Changed::default() }
+            }
+            News::Listed(id, mut listed) => {
+                listed.shortcuts.retain_mut(|s| line(&mut s.title));
+                listed.shortcuts.truncate(MAX_ITEMS);
+                listed.commands.truncate(MAX_ITEMS);
+                // Nothing on the screen depends on it.
+                if let Some(m) = self.1.installed.get_mut(&id) {
+                    m.listed = listed;
+                }
+                Changed::default()
             }
             News::Settings(id, mut settings) => {
                 settings.truncate(MAX_ITEMS);
@@ -488,6 +533,15 @@ impl Modules {
     }
     pub fn lines(&self) -> impl Iterator<Item = (ItemRef, &MenuLine)> {
         self.all().filter_map(|(r, i)| if let Item::MenuLine(m) = i { Some((r, m)) } else { None }).take(LINES)
+    }
+    /// What has to be done once before this module can do its thing.
+    pub fn setup(&self, module: &str) -> Option<&MenuLine> {
+        self.0.get(module)?.items.values().find_map(|i| if let Item::MenuLine(l) = i { l.setup.then_some(l) } else { None })
+    }
+    /// Modules that are on and still do nothing, because their main switch is off.
+    pub fn idle(&self) -> impl Iterator<Item = (&str, &Installed, &Setting)> {
+        let all = self.1.installed.iter().filter(|(_, m)| m.state == ModuleState::On);
+        all.filter_map(|(id, m)| m.main().filter(|(_, on)| !on).map(|(s, _)| (id.as_str(), m, s)))
     }
     /// All of them, dismissed or not; see [`crate::notices`].
     pub fn notices(&self) -> impl Iterator<Item = (ItemRef, &Notice)> {

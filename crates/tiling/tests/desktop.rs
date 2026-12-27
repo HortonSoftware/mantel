@@ -206,8 +206,11 @@ fn hidden_what_was_shown_is_what_happens() {
     l.pointer.go(left(b));
     l.pointer.button(true);
     let c = p.window("torn", 600, 300, 800, 600);
+    // It goes on moving, as a hand does.
+    let mut more = 0..;
     wait("it is followed", || {
-        c.put(over(left(b)));
+        let r = over(left(b));
+        c.put(Rect { x: r.x + more.next().unwrap(), ..r });
         l.shown().is_some()
     });
     std::thread::sleep(Duration::from_millis(100));

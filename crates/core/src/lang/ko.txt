@@ -550,3 +550,6 @@ Look for new versions = 새 버전 확인
 Mantel is now {} = Mantel가 {} 버전으로 업데이트되었습니다
 Mantel {} did not start = Mantel {} 버전을 시작하지 못했습니다
 So this is {} again = {} 버전으로 돌아왔습니다
+New: {} = 새 기능: {}
+Turn on = 켜기
+Set up = 설정하기

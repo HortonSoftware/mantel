@@ -1,6 +1,6 @@
 # Right-click menu
 
-A module with a menu of our own for files, folders, the background of a folder and the desktop. The entries are those of Windows and of the programs that are installed, in one clean menu in the look of the bar. It is off until *In Explorer and on the desktop* is switched on in its settings.
+A module with a menu of our own for files, folders, the background of a folder and the desktop. The entries are those of Windows and of the programs that are installed, in one clean menu in the look of the bar. It is off until *In Explorer and on the desktop* is switched on in its settings. The bar says so once, on a card with *Turn on*, and Start finds the switch by "right click" and "context menu".
 
 If anything fails or takes too long, the menu of Windows opens instead. *More options* at the end always opens it, too.
 

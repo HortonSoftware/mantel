@@ -223,12 +223,17 @@ impl Desk {
         match w {
             What::Grab(id) => {
                 if let Some(r) = self.world.place(id) {
-                    if self.engine.floats(id).is_none() && self.ready && self.watching() && now() >= self.quiet {
+                    let new = self.engine.floats(id).is_none();
+                    if new && self.ready && self.watching() && now() >= self.quiet {
                         // Pulled out of another window it is in hand before anybody has looked at it.
                         let v = self.view();
                         self.engine.see(now(), v);
                     }
-                    self.engine.grab(id, r);
+                    if new {
+                        self.engine.grab_new(id, r);
+                    } else {
+                        self.engine.grab(id, r);
+                    }
                     (self.by_mouse, self.follows) = (self.world.pressed(), false);
                     self.follow();
                 }

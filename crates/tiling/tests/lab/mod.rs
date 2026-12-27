@@ -86,7 +86,7 @@ pub fn hidden(test: &str) -> bool {
     false
 }
 
-pub fn wait(what: &str, f: impl Fn() -> bool) {
+pub fn wait(what: &str, mut f: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(8);
     while !f() {
         assert!(Instant::now() < until, "waited too long: {what}");

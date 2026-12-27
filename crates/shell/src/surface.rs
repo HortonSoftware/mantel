@@ -746,9 +746,9 @@ impl Page {
         }
     }
 
-    /// What is chosen, or the field that somebody types in, with what is said right below it.
+    /// What is chosen, or the field that somebody types in, with what is said right below it, or what somebody was led to.
     pub fn reveal(&mut self, cx: &Cx, w: &What) -> Result<()> {
-        match self.body.as_mut().and_then(|b| Some((b.out.ring.map(|r| r.0).or(b.out.caret.map(|r| r.inset(0.0, -18.0)))?, b))) {
+        match self.body.as_mut().and_then(|b| Some((b.out.ring.map(|r| r.0).or(b.out.caret.map(|r| r.inset(0.0, -18.0))).or(b.out.goal)?, b))) {
             Some((r, b)) => b.show(cx, w, r),
             None => Ok(()),
         }

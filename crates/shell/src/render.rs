@@ -160,7 +160,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Home
         }
-        "card" | "card-notice" | "card-plain" | "card-long" | "card-own" => What::Card(card(st, name.strip_prefix("card-").unwrap_or(""))?),
+        "card" | "card-notice" | "card-plain" | "card-long" | "card-own" | "card-new" => What::Card(card(st, name.strip_prefix("card-").unwrap_or(""))?),
         "card-clear" => What::ClearCards,
         "start" => What::Start,
         "search" => {
@@ -246,6 +246,27 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             } else {
                 What::Settings(Page::Modules)
             }
+        }
+        "settings-found" => {
+            found(st);
+            st.at = Some(("menu".into(), Some("on".into())));
+            What::Settings(Page::Modules)
+        }
+        "home-setup" => {
+            found(st);
+            if let Some(t) = &mut st.track {
+                t.app = "Chrome".into();
+            }
+            What::Home
+        }
+        _ if name.starts_with("found-") => {
+            found(st);
+            let q = name["found-".len()..].replace('-', " ");
+            st.drafts.insert(Field::Search, TextBox::new(&q));
+            st.field = Some(Field::Search);
+            st.results = crate::search::results(st, &q);
+            st.selected = 0;
+            What::Start
         }
         "about" => What::Settings(Page::About),
         "about-newer" | "bar-menu-newer" => {
@@ -369,6 +390,10 @@ fn card(st: &mut State, which: &str) -> Option<u64> {
         "own" => {
             let n = os::notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: "Time is up".into(), body: "25:00".into(), at: 0, face: None, link: None };
             Some(st.show_card(n, To::Sender))
+        }
+        "new" => {
+            found(st);
+            st.meet("menu")
         }
         "" => st.notes.first().cloned().map(|n| st.show_card(n, To::Sender)),
         _ => None,
@@ -580,6 +605,32 @@ fn installed(st: &mut State, few: bool) {
         "window": { "title": "Take a picture of a window", "keys": "Ctrl+Alt+W", "state": "taken", "by": "Library" }
     } });
     st.ext.hear(News::Shortcuts(serde_json::from_value(shortcuts).unwrap_or_default()));
+}
+
+/// Some of the modules as they are when somebody meets them.
+fn found(st: &mut State) {
+    use mantel_protocol::json;
+    use smooth_core::ext::{installed as read, Listed, News};
+    let texts = [
+        include_str!("../../menu/module.json"),
+        include_str!("../../miniplayer/module.json"),
+        include_str!("../../pointers/module.json"),
+        include_str!("../../recording/module.json"),
+        include_str!("../../tiling/module.json"),
+    ];
+    let all: Vec<_> = texts.iter().filter_map(|t| mantel_protocol::Manifest::read(t).ok()).map(|m| m.0).collect();
+    st.ext.hear(News::On(all.iter().map(|m| (m.id.clone(), m.name.clone())).collect()));
+    let states: serde_json::Map<_, _> = all.iter().map(|m| (m.id.clone(), json!({ "state": "on", "name": m.name, "version": m.version }))).collect();
+    st.ext.hear(News::Installed(read(&states.into())));
+    for m in all {
+        st.ext.hear(News::Listed(m.id.clone(), Listed::of(&m)));
+        st.ext.hear(News::Settings(m.id.clone(), m.settings));
+        st.ext.hear(News::Values(m.id, json!({})));
+    }
+    let pointers = json!({ "menu": { "item": "menu_line", "title": "Mouse pointers", "icon": { "glyph": "cursor" }, "action": { "command": "open" } } });
+    st.ext.hear(News::Items("pointers".into(), smooth_core::ext::read(&pointers)));
+    let line = json!({ "setup": { "item": "menu_line", "title": "Set up the mini player", "icon": { "glyph": "video" }, "action": { "command": "open" }, "setup": true } });
+    st.ext.hear(News::Items("miniplayer".into(), smooth_core::ext::read(&line)));
 }
 
 /// Made-up notices of two modules among those of Windows. One of them Windows has as well.

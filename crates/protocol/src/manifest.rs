@@ -35,6 +35,9 @@ pub struct Manifest {
     /// Shown to the person. Information, not protection: nothing holds a module to it.
     #[serde(default)]
     pub needs: Vec<Need>,
+    /// What else people may type in Start to find it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +56,9 @@ pub struct Command {
     /// Asked for results while the person types in Start; see [`names::SearchInput`].
     #[serde(default)]
     pub search: bool,
+    /// With these Start offers it under the name of the module, and calls it without any input. For what has no shortcut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
 }
 
 impl Command {
@@ -82,6 +88,12 @@ pub struct Setting {
     /// What it takes: a text, a number, a yes or no, one of several, or a list of those.
     pub value: Schema,
     pub default: Value,
+    /// Without it the module does nothing that can be noticed. While it is off, the bar tells the person once that it is there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
+    /// What else people may type in Start to find it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,6 +106,9 @@ pub struct Shortcut {
     /// Such as "Ctrl+Shift+S". Without it the person has to choose one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<String>,
+    /// What else people may type in Start to find it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub words: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -133,12 +148,12 @@ impl std::fmt::Display for Finding {
     }
 }
 
-const TOP: &[&str] = &["id", "name", "version", "protocol", "program", "data_version", "commands", "events", "settings", "shortcuts", "needs"];
+const TOP: &[&str] = &["id", "name", "version", "protocol", "program", "data_version", "commands", "events", "settings", "shortcuts", "needs", "words"];
 const LISTS: [(&str, &[&str]); 5] = [
-    ("commands", &["name", "about", "input", "destructive", "sensitive", "search"]),
+    ("commands", &["name", "about", "input", "destructive", "sensitive", "search", "words"]),
     ("events", &["name", "about"]),
-    ("settings", &["key", "title", "about", "value", "default"]),
-    ("shortcuts", &["id", "title", "command", "input", "keys"]),
+    ("settings", &["key", "title", "about", "value", "default", "main", "words"]),
+    ("shortcuts", &["id", "title", "command", "input", "keys", "words"]),
     ("needs", &["what", "why"]),
 ];
 
@@ -219,6 +234,11 @@ impl Manifest {
                     out.push(Finding::error(&at, format!("a search gets a query: {why}")));
                 }
             }
+            if !c.words.is_empty() {
+                if let Err(why) = c.check_input(&Value::Null) {
+                    out.push(Finding::error(&at, format!("Start calls it without any: {why}")));
+                }
+            }
         }
         unique(&mut out, "events", self.events.iter().map(|e| e.name.as_str()));
 
@@ -236,6 +256,12 @@ impl Manifest {
             check_schema(&mut out, &format!("{at}.value"), &s.value);
             if let Err(why) = s.value.check(&s.default) {
                 out.push(Finding::error(&format!("{at}.default"), why));
+            }
+            if s.main && s.value.kind != Some(Type::Boolean) {
+                out.push(Finding::error(&format!("{at}.main"), "only a yes or no can be the main switch"));
+            }
+            if s.main && self.settings[..i].iter().any(|o| o.main) {
+                out.push(Finding::error(&format!("{at}.main"), "there is one main switch at most"));
             }
         }
 
@@ -481,6 +507,32 @@ mod tests {
             assert!(found.iter().any(|f| f.error && f.at == at), "{list}[{i}].{field} = {value}: {found:?}");
         }
         assert!(Manifest::read("{").is_err() && Manifest::read("{}").is_err());
+    }
+
+    #[test]
+    fn manifest_with_words_and_a_main_switch() {
+        // Those from before have neither, and are written as they were.
+        let old = serde_json::to_string(&Manifest::read(&good().to_string()).unwrap().0).unwrap();
+        assert!(!old.contains("words") && !old.contains("main"));
+        let mut m = good();
+        m["words"] = json!(["trial"]);
+        m["commands"][0]["words"] = json!(["begin"]);
+        m["shortcuts"][0]["words"] = json!(["go"]);
+        m["settings"] = json!([{ "key": "on", "title": "On", "value": { "type": "boolean" }, "default": false, "main": true, "words": ["switch"] }]);
+        let (read, found) = Manifest::read(&m.to_string()).unwrap();
+        assert_eq!(found, []);
+        assert!(read.settings[0].main && read.commands[0].words == ["begin"] && read.shortcuts[0].words == ["go"] && read.words == ["trial"]);
+
+        let two = json!({ "key": "too", "title": "Too", "value": { "type": "boolean" }, "default": false, "main": true });
+        m["settings"].as_array_mut().unwrap().push(two);
+        assert!(errors(&m).iter().any(|f| f.at == "settings[1].main"));
+        let mut m = good();
+        m["settings"][0]["main"] = json!(true);
+        assert!(errors(&m).iter().any(|f| f.at == "settings[0].main"));
+        let mut m = good();
+        m["commands"][0]["words"] = json!(["begin"]);
+        m["commands"][0]["input"]["required"] = json!(["delay"]);
+        assert!(errors(&m).iter().any(|f| f.at == "commands[0].input"));
     }
 
     #[test]

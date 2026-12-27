@@ -85,6 +85,35 @@ pub fn wait(what: &str, f: impl Fn() -> bool) {
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+/// Puts the extension of Mantel into `folder`, made for a test: with other names for the hosts, pages from this computer, and
+/// whatever else is to be changed, as file, text and new text.
+pub fn extension(folder: &Path, changes: &[(&str, &str, &str)]) {
+    let extension = folder.join("extension");
+    std::fs::create_dir_all(&extension).unwrap();
+    let test = test_host().unwrap();
+    let (mini, down) = (format!("'{test}.miniplayer'"), format!("'{test}.downloads'"));
+    let own = [
+        ("manifest.json", "\"https://*.youtube.com/*\"", "\"https://*.youtube.com/*\", \"http://127.0.0.1/*\", \"http://localhost/*\""),
+        ("back.js", "'mantel.miniplayer'", mini.as_str()),
+        ("downloads.js", "'mantel.downloads'", down.as_str()),
+    ];
+    for f in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("extension")).unwrap().flatten() {
+        let mut s = std::fs::read_to_string(f.path()).unwrap();
+        for (file, a, b) in own.iter().chain(changes) {
+            if f.file_name() == *file {
+                assert_eq!(s.matches(a).count(), 1, "{a}");
+                s = s.replace(a, b);
+            }
+        }
+        std::fs::write(extension.join(f.file_name()), s).unwrap();
+    }
+}
+/// A new profile in `folder`. `developer`: its developer mode is on.
+pub fn prepare(folder: &Path, developer: bool) {
+    let profile = folder.join("profile");
+    std::fs::create_dir_all(profile.join("Default")).unwrap();
+    std::fs::write(profile.join("Default").join("Preferences"), json!({ "extensions": { "ui": { "developer_mode": developer } }, "download": { "default_directory": folder.join("saved"), "prompt_for_download": false }, "profile": { "default_content_setting_values": { "automatic_downloads": 1 } } }).to_string()).unwrap();
+}
 /// The DevTools protocol over two pipes.
 pub struct Browser {
     child: Child,
@@ -94,31 +123,15 @@ pub struct Browser {
     sessions: HashMap<String, String>,
 }
 impl Browser {
-    /// Puts the extension of Mantel into `folder`, made for a test: with other names for the hosts, pages from this computer, and
-    /// whatever else is to be changed, as file, text and new text. Then it starts a silent browser that has it.
+    /// Makes the extension, see [`extension`], and starts a silent browser that has it.
     pub fn start(folder: &Path, changes: &[(&str, &str, &str)]) -> Browser {
-        let extension = folder.join("extension");
-        std::fs::create_dir_all(&extension).unwrap();
-        let test = test_host().unwrap();
-        let (mini, down) = (format!("'{test}.miniplayer'"), format!("'{test}.downloads'"));
-        let own = [
-            ("manifest.json", "\"https://*.youtube.com/*\"", "\"https://*.youtube.com/*\", \"http://127.0.0.1/*\", \"http://localhost/*\""),
-            ("back.js", "'mantel.miniplayer'", mini.as_str()),
-            ("downloads.js", "'mantel.downloads'", down.as_str()),
-        ];
-        for f in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("extension")).unwrap().flatten() {
-            let mut s = std::fs::read_to_string(f.path()).unwrap();
-            for (file, a, b) in own.iter().chain(changes) {
-                if f.file_name() == *file {
-                    assert_eq!(s.matches(a).count(), 1, "{a}");
-                    s = s.replace(a, b);
-                }
-            }
-            std::fs::write(extension.join(f.file_name()), s).unwrap();
-        }
+        extension(folder, changes);
+        prepare(folder, true);
+        Browser::open(folder, true)
+    }
+    /// The browser with the profile in `folder`. `load`: it is told where the extension is. Otherwise it knows that from before, or not at all.
+    pub fn open(folder: &Path, load: bool) -> Browser {
         let profile = folder.join("profile");
-        std::fs::create_dir_all(profile.join("Default")).unwrap();
-        std::fs::write(profile.join("Default").join("Preferences"), json!({ "extensions": { "ui": { "developer_mode": true } }, "download": { "default_directory": folder.join("saved"), "prompt_for_download": false }, "profile": { "default_content_setting_values": { "automatic_downloads": 1 } } }).to_string()).unwrap();
         // SAFETY: the ends for the browser are handed down, ours are not.
         let ((their_read, write), (read, their_write)) = unsafe {
             let pipe = |ours_writes: bool| {
@@ -132,7 +145,9 @@ impl Browser {
         };
         let child = Command::new(std::env::var("MANTEL_TEST_CHROME").unwrap())
             .arg(format!("--user-data-dir={}", profile.display()))
-            .arg(format!("--load-extension={}", extension.display()))
+            .args(load.then(|| format!("--load-extension={}", folder.join("extension").display())))
+            // Only for `load`.
+            .args((!load).then_some("--enable-unsafe-extension-debugging"))
             .arg("--remote-debugging-pipe")
             .arg(format!("--remote-debugging-io-pipes={},{}", their_read.as_raw_handle() as usize, their_write.as_raw_handle() as usize))
             .args([
@@ -151,6 +166,24 @@ impl Browser {
             .spawn()
             .unwrap();
         Browser { child, write: write.into(), read: BufReader::new(read.into()), next: 0, sessions: HashMap::new() }
+    }
+    /// As a person closes it, with everything written down.
+    pub fn quit(&mut self) {
+        self.next += 1;
+        let _ = self.write.write_all(format!("{}\0", json!({ "id": self.next, "method": "Browser.close" })).as_bytes());
+        let until = Instant::now() + Duration::from_secs(10);
+        while self.child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "it does not close");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    pub fn has(&mut self, kind: &str, part: &str) -> bool {
+        let all = self.call("Target.getTargets", None, json!({}));
+        all["targetInfos"].as_array().unwrap().iter().any(|t| t["type"] == kind && t["url"].as_str().unwrap().contains(part))
+    }
+    /// What "Load unpacked" does once a folder is chosen.
+    pub fn load(&mut self, folder: &Path) {
+        self.call("Extensions.loadUnpacked", None, json!({ "path": folder.join("extension") }));
     }
     pub fn end(&mut self) {
         let _ = self.child.kill();

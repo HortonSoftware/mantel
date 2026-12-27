@@ -548,3 +548,6 @@ Look for new versions = Проверять обновления
 Mantel is now {} = Mantel обновлён до {}
 Mantel {} did not start = Mantel {} не запустился
 So this is {} again = Восстановлена версия {}
+New: {} = Новое: {}
+Turn on = Включить
+Set up = Настроить

@@ -58,6 +58,7 @@
     { "id": "mark", "title": "Add marker", "command": "mark", "keys": "Ctrl+Alt+F10" },
     { "id": "timeline", "title": "Open timeline", "command": "timeline" }
   ],
+  "words": ["video", "screen recorder", "clip"],
   "needs": [
     { "what": "screen", "why": "To record it." },
     { "what": "sound", "why": "To record what the computer plays." },

@@ -552,3 +552,6 @@ Look for new versions = Tìm kiếm phiên bản mới
 Mantel is now {} = Mantel đã cập nhật lên {}
 Mantel {} did not start = Mantel {} không khởi động được
 So this is {} again = Vì vậy Mantel trở lại {}
+New: {} = Mới: {}
+Turn on = Bật
+Set up = Thiết lập

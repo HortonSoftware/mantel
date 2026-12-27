@@ -101,6 +101,9 @@ pub struct MenuLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Mark>,
     pub action: Action,
+    /// The module still has to be set up, and this does it. The bar offers it in more places than the menu until it is gone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub setup: bool,
 }
 
 /// Its id is that of the item, and stays the same for as long as it is about the same thing.

@@ -69,7 +69,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
     let h = {
-        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true };
+        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, aimed: false };
         rows(&mut l, p);
         1e5 - l.a.h
     };
@@ -78,13 +78,14 @@ pub fn draw(ui: &mut Ui, p: Page) {
 
 pub fn body(ui: &mut Ui, p: Page) {
     let a = ui.p.area();
-    rows(&mut List { ui, a, dry: false }, p);
+    rows(&mut List { ui, a, dry: false, aimed: false }, p);
 }
 
 struct List<'u, 'a, 'p> {
     ui: &'u mut Ui<'a, 'p>,
     a: Rect,
     dry: bool,
+    aimed: bool,
 }
 
 type Pick<'x> = (&'x str, bool, Change);
@@ -97,17 +98,28 @@ impl List<'_, '_, '_> {
             self.ui.text(s, r.inset(4.0, 0.0), 12.5, 600, self.ui.c.dim);
         }
     }
+    /// The next row is what the page was opened for, if this is it.
+    fn aim(&mut self, module: &str, key: Option<&str>) {
+        if self.ui.st.at.as_ref().is_some_and(|(m, k)| m == module && k.as_deref() == key) {
+            self.aimed = true;
+        }
+    }
     /// Inline controls use the padded content area. A switch uses the entire card.
     fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
         let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
+        let aimed = std::mem::take(&mut self.aimed);
         if self.dry {
             return None;
         }
         let c = self.ui.c;
         self.ui.p.fill(r, ROW_RADIUS, c.card);
+        if aimed {
+            self.ui.out.goal = Some(r);
+            self.ui.p.fill(r, ROW_RADIUS, c.accent.alpha(0.26));
+        }
         let q = r.inset(ROW_PAD, 0.0);
         let w = q.w - ctl - 14.0;
         if sub.is_empty() {
@@ -519,7 +531,13 @@ fn modules(l: &mut List) {
             Some(why) => format!("{}: {why}", m.state()),
             None => m.state().into(),
         };
+        // What it was opened for is only there while the module is on.
+        let key = st.at.as_ref().filter(|a| a.0 == *id).and_then(|a| a.1.as_deref());
+        l.aim(id, key.filter(|k| !m.wanted() || m.setting(k).is_none()));
         l.switch(&m.name, &state, m.wanted(), Act::Ask(acts::core(&m.name, command, json!({ "module": id }))));
+        if let Some(s) = st.ext.setup(id) {
+            l.button(&s.title, "", tr("Set up"), Act::Ask(ext::Ask::new(id, &s.title, &s.action)));
+        }
     }
     for (id, m) in all.iter().filter(|(_, m)| m.wanted()) {
         if m.settings().next().is_none() && m.shortcuts.is_empty() {
@@ -527,6 +545,7 @@ fn modules(l: &mut List) {
         }
         l.section(&m.name);
         for (s, now, control) in m.settings() {
+            l.aim(id, Some(&s.key));
             setting(l, id, s, now, control);
         }
         for (key, s) in &m.shortcuts {

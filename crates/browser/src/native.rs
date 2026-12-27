@@ -6,13 +6,16 @@
 //! and is written down only for Chromium, which the Chrome of a person does not read.
 use mantel_protocol::pipe::{connect, PipeName};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows::core::*;
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, FILETIME};
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 /// Follows from the "key" in the manifest of the extension, wherever its folder lies.
 pub const EXTENSION: &str = "gmnoibiigojhjablieiojlmmjkmlkbjh";
@@ -49,6 +52,77 @@ fn exists(key: &str) -> bool {
     let mut k = HKEY::default();
     // SAFETY: the name lives through the call, and what was opened is closed.
     unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(key), None, KEY_READ, &mut k) == ERROR_SUCCESS && RegCloseKey(k) == ERROR_SUCCESS }
+}
+
+/// A browser that can have the extension.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Browser {
+    pub name: &'static str,
+    /// Where its extensions are.
+    pub page: &'static str,
+    pub program: Option<PathBuf>,
+}
+const BROWSERS: [(&str, &str, &str); 2] = [("Chrome", "chrome://extensions", "chrome.exe"), ("Edge", "edge://extensions", "msedge.exe")];
+/// The one that is wanted, such as "msedge", else the one that Windows opens pages with, else Chrome, else Edge: whichever is here.
+pub fn browser(wanted: Option<&str>) -> Browser {
+    let https = w!(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice");
+    let usual = text(HKEY_CURRENT_USER, https, w!("ProgId")).unwrap_or_default();
+    let mut all = BROWSERS;
+    all.sort_by_key(|b| rank(b.2, wanted, &usual));
+    let mut here = all.iter().map(|&(name, page, exe)| Browser { name, page, program: program(exe) });
+    here.find(|b| b.program.is_some()).unwrap_or(Browser { name: BROWSERS[0].0, page: BROWSERS[0].1, program: None })
+}
+/// `usual` is what Windows calls its choice: ChromeHTML, MSEdgeHTM.
+fn rank(exe: &str, wanted: Option<&str>, usual: &str) -> u8 {
+    let stem = exe.trim_end_matches(".exe");
+    match () {
+        () if wanted == Some(stem) => 0,
+        () if usual.to_lowercase().starts_with(stem) => 1,
+        () => 2,
+    }
+}
+fn text(root: HKEY, key: PCWSTR, value: PCWSTR) -> Option<String> {
+    let (mut b, mut n) = ([0u16; 1024], 2048u32);
+    // SAFETY: the buffer is as large as said, and the callers keep the names.
+    let read = unsafe { RegGetValueW(root, key, value, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr().cast()), Some(&mut n)) };
+    (read == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&b[..(n as usize / 2).saturating_sub(1).min(b.len())]))
+}
+/// Where Windows itself looks for it when somebody types its name.
+fn program(exe: &str) -> Option<PathBuf> {
+    let key = HSTRING::from(format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"));
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| {
+        let path = PathBuf::from(text(root, PCWSTR(key.as_ptr()), PCWSTR::null())?.trim_matches('"'));
+        path.is_file().then_some(path)
+    })
+}
+/// How long this browser has been running. Without a name: any of them. None: it does not run.
+pub fn runs(exe: Option<&str>) -> Option<Duration> {
+    let ours = |name: &str| exe.map_or_else(|| BROWSERS.iter().any(|b| b.2 == name), |e| e == name);
+    let all = processes()?;
+    // One that may not be asked is taken for old. A browser has many processes, and the first one is the browser.
+    all.iter().filter(|(_, (_, name))| ours(name)).map(|(id, _)| age(*id).unwrap_or(Duration::MAX)).max()
+}
+fn age(process: u32) -> Option<Duration> {
+    let (mut born, mut other) = (FILETIME::default(), [FILETIME::default(); 3]);
+    let [a, b, c] = &mut other;
+    // SAFETY: the times live through the call, and the handle is closed.
+    let now = unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).ok()?;
+        let asked = GetProcessTimes(p, &mut born, a, b, c);
+        let _ = CloseHandle(p);
+        asked.ok()?;
+        GetSystemTimeAsFileTime()
+    };
+    let of = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
+    Some(Duration::from_micros(of(now).saturating_sub(of(born)) / 10))
+}
+/// The program of a process, in small letters.
+pub fn name_of(process: u32) -> Option<String> {
+    processes()?.remove(&process).map(|p| p.1)
+}
+/// What people call it.
+pub fn called(exe: &str) -> &'static str {
+    BROWSERS.iter().find(|b| b.2 == exe).map_or("the browser", |b| b.0)
 }
 
 /// From now on browsers start `program` for our extension.
@@ -114,9 +188,9 @@ pub fn relay(host: &Host) -> io::Result<()> {
     }
 }
 
-/// The browser that has started this process. There can be a command shell in between.
-pub fn browser_of(process: u32) -> Option<u32> {
-    let mut all = std::collections::HashMap::new();
+/// Every process with its parent and its name in small letters.
+fn processes() -> Option<HashMap<u32, (u32, String)>> {
+    let mut all = HashMap::new();
     // SAFETY: the size is set, and the snapshot is closed.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
@@ -129,6 +203,11 @@ pub fn browser_of(process: u32) -> Option<u32> {
         }
         let _ = CloseHandle(snap);
     }
+    Some(all)
+}
+/// The browser that has started this process. There can be a command shell in between.
+pub fn browser_of(process: u32) -> Option<u32> {
+    let all = processes()?;
     let mut at = all.get(&process)?.0;
     for _ in 0..4 {
         let (parent, name) = all.get(&at)?;
@@ -144,6 +223,26 @@ pub fn browser_of(process: u32) -> Option<u32> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_browser_is_known_by_its_name_and_its_age() {
+        let me = std::env::current_exe().unwrap().file_name().unwrap().to_string_lossy().to_lowercase();
+        assert_eq!(name_of(std::process::id()), Some(me.clone()));
+        std::thread::sleep(Duration::from_millis(30));
+        let old = runs(Some(&me)).unwrap();
+        assert!(old >= Duration::from_millis(30) && old < Duration::from_secs(3600), "{old:?}");
+        assert_eq!(runs(Some("nobody has this.exe")), None);
+        assert_eq!((called("msedge.exe"), called("chrome.exe")), ("Edge", "Chrome"));
+    }
+    #[test]
+    fn the_browser_that_plays_goes_before_the_usual_one() {
+        let first = |wanted, usual: &str| {
+            let mut all = BROWSERS;
+            all.sort_by_key(|b| rank(b.2, wanted, usual));
+            all[0].0
+        };
+        assert_eq!((first(Some("msedge"), "ChromeHTML"), first(Some("chrome"), "MSEdgeHTM")), ("Edge", "Chrome"));
+        assert_eq!((first(None, "MSEdgeHTM"), first(None, "FirefoxURL-1"), first(None, "")), ("Edge", "Chrome", "Chrome"));
+    }
     #[test]
     fn what_is_said_arrives_in_whole_pieces() {
         let mut b = vec![];

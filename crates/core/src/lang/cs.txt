@@ -549,3 +549,6 @@ Look for new versions = Hledat nové verze
 Mantel is now {} = Mantel je nyní {}
 Mantel {} did not start = Mantel {} se nespustil
 So this is {} again = Proto znovu běží {}
+New: {} = Novinka: {}
+Turn on = Zapnout
+Set up = Nastavit

@@ -112,7 +112,7 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW | EXT_MENU | ICONS,
         What::Tip(_) | What::ClearCards => 0,
         What::Card(_) => ICONS,
-        What::Settings(Page::Modules) => VIEW | EDIT | EXT_SETTINGS,
+        What::Settings(Page::Modules) => VIEW | EDIT | EXT_SETTINGS | EXT_MENU,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS,
     }
 }

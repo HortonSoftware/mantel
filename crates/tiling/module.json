@@ -77,8 +77,9 @@
     { "id": "swap-up", "title": "Swap with the window above", "command": "swap", "input": { "to": "up" } },
     { "id": "swap-down", "title": "Swap with the window below", "command": "swap", "input": { "to": "down" } },
     { "id": "even", "title": "Make the windows even again", "command": "even" },
-    { "id": "float", "title": "Float or arrange the window", "command": "float", "keys": "Ctrl+Alt+Shift+F" }
+    { "id": "float", "title": "Float or arrange the window", "words": ["arrange again", "stop arranging", "floating window"], "command": "float", "keys": "Ctrl+Alt+Shift+F" }
   ],
+  "words": ["tiling", "tiles", "snap"],
   "needs": [
     { "what": "windows", "why": "To move them and to change their size, only on screens where it is switched on." },
     { "what": "keys", "why": "To see Win and the arrows over an arranged window, only while there is one." }

@@ -20,6 +20,8 @@ const STEP: f32 = 0.04;
 const ASTRAY: u64 = 700;
 /// After this, what Windows does to a window is not the end of what we have done.
 const DONE: u64 = 1_000;
+/// A window in hand gets no further before we hear of it, in pixels, unless the PC is busy.
+const LATE: i32 = 40;
 /// So quickly only a program puts one window in the place of another.
 const SWAP: u64 = 400;
 /// Nobody may hold everything still for longer, in seconds.
@@ -940,8 +942,19 @@ impl Engine {
     /// The person has got hold of a window.
     pub fn grab(&mut self, id: Id, place: Rect) {
         let seen = self.seen(id);
-        let was = self.wins.get(&id).filter(|_| seen.is_some_and(|s| s.shape == Shape::Normal)).and_then(|w| w.asked).unwrap_or(place);
-        self.dragging = Some(Grip { id, was, still: [was, place, seen.map_or(place, |s| s.place)], hand: None, blind: !self.wins.contains_key(&id) });
+        let own = self.wins.get(&id).filter(|_| seen.is_some_and(|s| s.shape == Shape::Normal)).and_then(|w| w.asked);
+        let was = own.unwrap_or(place);
+        let mut still = [was, place, seen.map_or(place, |s| s.place)];
+        if own.is_some() && !still.iter().enumerate().any(|(i, r)| i != 1 && (r.x - place.x).abs().max((r.y - place.y).abs()) <= LATE) {
+            // We hear of it late. It has moved for real already.
+            still[1] = was;
+        }
+        self.dragging = Some(Grip { id, was, still, hand: None, blind: !self.wins.contains_key(&id) });
+    }
+    /// The same with one that nobody has looked at before, such as a tab that was pulled out. It is moving since it is there.
+    pub fn grab_new(&mut self, id: Id, place: Rect) {
+        self.grab(id, place);
+        self.dragging = self.dragging.map(|g| Grip { still: [Rect::default(); 3], ..g });
     }
     pub fn grabbed(&self) -> Option<Id> {
         self.dragging.map(|d| d.id)
@@ -1972,7 +1985,7 @@ mod tests {
             d.on("a");
             let (three, was) = (d.place(3), d.v.clone());
             d.v.seen.insert(0, win(9, 1000));
-            d.e.grab(9, d.place(9));
+            d.e.grab_new(9, d.place(9));
             let p = (three.x + 80, three.y + 300);
             let to = rect(p.0 - 200, p.1 - 10, 800, 600);
             d.put(9, to);
@@ -1992,6 +2005,35 @@ mod tests {
                 assert_eq!((d.order("a"), d.place(9), d.e.floating()), (vec![1, 2, 3, 4], to, vec![9]));
                 assert_eq!(d.place(3), was.seen[2].place);
             }
+        }
+    }
+    #[test]
+    fn a_window_that_we_hear_of_late_is_shown_its_place() {
+        for (id, new) in [(1, false), (9, true)] {
+            let mut d = Desk::new();
+            d.on("a");
+            if new {
+                d.v.seen.insert(0, win(9, 1000));
+            }
+            // It is there already when we hear that somebody has it, and is held still.
+            let (three, r) = (d.place(3), d.place(id));
+            let p = (three.x + 80, three.y + 300);
+            let to = rect(p.0 - 200, p.1 - 10, r.w, r.h);
+            if new {
+                d.put(id, to);
+                d.look();
+                d.e.grab_new(id, to);
+            } else {
+                d.look();
+                d.put(id, to);
+                d.e.grab(id, to);
+            }
+            d.v.pointer = p;
+            let shown = d.e.preview(&Hand { place: to, large: false, pointer: p, shift: false });
+            d.now += 50;
+            d.e.drop(d.now, d.v.clone());
+            d.calm();
+            assert_eq!((shown, d.order("a")), (Some(d.place(id)), if new { vec![1, 2, 9, 3, 4] } else { vec![3, 2, 1, 4] }));
         }
     }
     #[test]

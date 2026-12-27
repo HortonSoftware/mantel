@@ -73,6 +73,8 @@ pub enum Tick {
     Haul,
     /// Icons of what is being started hop again.
     Hop,
+    /// The window that was in front is there again: do what was chosen in Start.
+    Press,
     Switcher,
     Apps,
     Files,
@@ -120,6 +122,7 @@ pub struct Unsaved {
     pub stash: bool,
     pub screen: bool,
     pub cards: bool,
+    pub met: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -186,6 +189,11 @@ pub struct App {
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
+    /// Chosen in Start, and about the window that comes back to the front.
+    pub pressing: Option<(smooth_core::ext::Ask, crate::acts::At)>,
+    /// Modules that the person has been told about, or has switched on.
+    met: std::collections::BTreeSet<String>,
+    meet_at: Instant,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
@@ -258,6 +266,10 @@ pub struct App {
     /// Smooth runs beside us.
     smooth: bool,
 }
+
+/// The first card about a new module comes this long after the start, and the next this long after it.
+const MEET_FIRST: Duration = Duration::from_secs(90);
+const MEET_AGAIN: Duration = Duration::from_secs(3600);
 
 /// The topics of what changed in the modules.
 fn bits(c: smooth_core::ext::Changed) -> u32 {
@@ -338,6 +350,9 @@ impl App {
             dirty: topic::ALL,
             timers: vec![],
             unsaved: Unsaved::default(),
+            pressing: None,
+            met: store::load(&file("met.json")),
+            meet_at: Instant::now() + MEET_FIRST,
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
@@ -699,6 +714,7 @@ impl App {
             Tick::Look => {
                 self.make_way();
                 self.look_around();
+                self.meet();
                 self.after(Tick::Look, 2000);
             }
             Tick::Yield => {
@@ -723,6 +739,11 @@ impl App {
                 }
             }
             Tick::Hop => self.hop(),
+            Tick::Press => {
+                if let Some((a, at)) = self.pressing.take() {
+                    self.act(Act::Ask(a), at);
+                }
+            }
             Tick::Switcher => self.open_switcher(),
             Tick::Apps => {
                 self.apps_at = None;
@@ -1968,6 +1989,8 @@ impl App {
         self.st.hearing = None;
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
+            // However long that took, the bar comes first.
+            self.meet_at = Instant::now() + MEET_FIRST;
         }
         let _ = self.to.audio.send(audio::Cmd::Watch(false));
         self.focus = None;
@@ -2063,6 +2086,32 @@ impl App {
             if self.toast(n, To::Notice(at)) {
                 crate::uia::announce(self, &words);
             }
+        }
+    }
+    /// Something that does nothing until it is switched on would never be noticed. So the person hears of it: once, one thing at a
+    /// time, and only while there is nothing else.
+    fn meet(&mut self) {
+        let calm = self.covered.is_empty() && !self.game && self.shown.panel.is_none() && self.st.cards.is_empty() && !self.quiet();
+        if !calm || self.run.hands_off || !self.st.cfg.alerts.cards || !self.st.cfg.general.welcomed || Instant::now() < self.meet_at {
+            return;
+        }
+        let done = self.st.ext.installed().iter().filter(|(id, m)| m.main().is_some_and(|m| m.1) && !self.met.contains(*id)).map(|(id, _)| id.clone());
+        let done: Vec<String> = done.collect();
+        let next = self.st.ext.idle().map(|i| i.0.to_string()).find(|id| !self.met.contains(id));
+        // A card that nobody sees would be wasted.
+        let next = next.filter(|_| util::idle_seconds() < 60).filter(|id| self.st.meet(id).is_some());
+        if let Some(id) = &next {
+            let name = self.st.ext.name(id).to_string();
+            crate::uia::announce(self, &tr("New: {}").replace("{}", &name));
+            self.meet_at = Instant::now() + MEET_AGAIN;
+            self.dirty |= topic::NOTES;
+        }
+        for id in done.into_iter().chain(next) {
+            self.met.insert(id);
+            self.unsaved.met = true;
+        }
+        if self.unsaved.met {
+            self.after(Tick::Save, 400);
         }
     }
     pub fn quiet(&self) -> bool {
@@ -2381,6 +2430,9 @@ impl App {
         }
         if u.cards {
             ok &= store::save(&file("cards.json"), &st.notices.told).is_ok();
+        }
+        if u.met {
+            ok &= store::save(&file("met.json"), &self.met).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

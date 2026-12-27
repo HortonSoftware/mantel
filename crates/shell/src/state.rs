@@ -6,7 +6,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
-use smooth_core::ext::item::{Item, Items, Notice, NoticeButton, NoticeField, Urgency};
+use smooth_core::ext::item::{Action, Item, Items, Notice, NoticeButton, NoticeField, Urgency};
 use smooth_core::ext::{Ask, Modules};
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::i18n::tr;
@@ -279,6 +279,10 @@ pub enum Act {
     Ask(Ask),
     /// The same, after the question.
     Sure(Ask),
+    /// The same once the window that was in front is there again, because it may be about that.
+    Press(Ask),
+    /// Show where this is set: module and key, or without a key the switch of the module.
+    Find(String, Option<String>),
     /// Start Core, which is not there.
     StartCore,
     /// Type a new value for a setting of a module.
@@ -313,6 +317,8 @@ pub struct Hit {
     /// Further things to do: glyph, name, action.
     pub more: Vec<(char, &'static str, Act)>,
     pub score: i32,
+    /// A command or a setting of a module. These stand below what programs and files offer.
+    pub offer: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -363,6 +369,8 @@ pub enum To {
     Thread(String),
     /// A notice of a module.
     Notice(ItemRef),
+    /// This module is new here and still has to be switched on.
+    Meet(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -511,6 +519,8 @@ pub struct State {
     /// Module and key.
     pub editing: Option<(String, String)>,
     pub hearing: Option<Hearing>,
+    /// What the settings of the modules were opened for: module and key.
+    pub at: Option<(String, Option<String>)>,
 }
 
 impl State {
@@ -605,6 +615,7 @@ impl State {
             core_beside: false,
             editing: None,
             hearing: None,
+            at: None,
         }
     }
     pub fn today(&self) -> Date {
@@ -854,6 +865,7 @@ impl State {
             }
             To::Sender => c.note.id == 0 || self.notes.iter().any(|n| n.id == c.note.id),
             To::Thread(_) => true,
+            To::Meet(m) => self.ext.idle().any(|i| i.0 == m),
         });
         self.cards = cards;
     }
@@ -870,6 +882,32 @@ impl State {
         self.last_card = self.last_card % MOST_CARDS + 1;
         self.cards.push(Card { no: self.last_card, note, to, notice });
         self.last_card
+    }
+    /// Tell that this module is there, with the button that switches it on. `None` if there is nothing to switch.
+    pub fn meet(&mut self, module: &str) -> Option<u64> {
+        let (_, m, s) = self.ext.idle().find(|i| i.0 == module)?;
+        let ask = crate::acts::setting(module, &s.title, &s.key, true.into());
+        let n = Notice {
+            source: smooth_core::APP.into(),
+            title: tr("New: {}").replace("{}", &m.name),
+            text: Some(s.about.clone().unwrap_or_else(|| s.title.clone())),
+            icon: None,
+            time: 0,
+            group: None,
+            show: Default::default(),
+            buttons: vec![NoticeButton {
+                label: tr("Turn on").into(),
+                icon: None,
+                role: smooth_core::ext::item::ButtonRole::Primary,
+                action: Action { command: ask.command, input: ask.input },
+                field: None,
+            }],
+            action: None,
+            dismiss: Action::new(""),
+        };
+        let no = self.show_card(as_note(&n), To::Meet(module.into()));
+        self.cards.last_mut()?.notice = Some(n);
+        Some(no)
     }
     /// The stack does not have these any more.
     pub fn cards_left(&mut self, live: impl Fn(u64) -> bool) {
@@ -894,6 +932,12 @@ impl State {
             (To::Sender, _) => Act::NoteDismiss(c.note.id),
             (To::Thread(id), Tap::Open) => Act::Agent(id.clone()),
             (To::Thread(_), _) => return None,
+            (To::Meet(m), Tap::Open) => Act::Find(m.clone(), self.ext.installed().get(m).and_then(|i| i.main()).map(|(s, _)| s.key.clone())),
+            (To::Meet(_), Tap::Dismiss) => return None,
+            (To::Meet(_), Tap::Button(i)) => {
+                let b = c.buttons().get(i)?;
+                Act::Ask(Ask::new(mantel_protocol::names::CORE, &b.label, &b.action))
+            }
             (To::Notice(at), Tap::Open) => Act::Notice(at.clone(), c.notice.as_ref().and_then(|n| crate::views::module::notice_ask(at, n))),
             (To::Notice(at), Tap::Dismiss) => Act::NoticeDismiss(at.clone()),
             (To::Notice(at), Tap::Button(i)) => {
@@ -942,7 +986,7 @@ impl State {
         self.cards.retain(|c| match &c.to {
             To::Notice(a) => a != at,
             To::Sender => c.note.id == 0 || twin != Some(c.note.id),
-            To::Thread(_) => true,
+            To::Thread(_) | To::Meet(_) => true,
         });
     }
     /// Take a notice out of sight. Returns what its module has to be asked, and the time of the notice.

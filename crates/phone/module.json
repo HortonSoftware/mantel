@@ -6,7 +6,7 @@
   "program": "mantel-phone.exe",
   "data_version": 1,
   "commands": [
-    { "name": "pair", "about": "Opens the window for pairing a phone.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "pair", "about": "Opens the window for pairing a phone.", "words": ["pair", "android"], "input": { "type": "object", "additionalProperties": false } },
     { "name": "forget", "about": "Ends the pairing on this PC and, if it is there, on the phone.", "input": { "type": "object", "additionalProperties": false }, "destructive": true },
     { "name": "connect", "about": "Tries to reach the phone now.", "input": { "type": "object", "additionalProperties": false } },
     {

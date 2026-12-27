@@ -366,7 +366,10 @@ impl Inner {
 
     fn look_up_settings(&self, conn: &Connection, id: &str) {
         let (tell, id) = (self.tell.clone(), id.to_string());
-        manifest(conn, &id.clone(), move |m| tell(Told::News(News::Settings(id.clone(), m.settings))));
+        manifest(conn, &id.clone(), move |m| {
+            tell(Told::News(News::Listed(id.clone(), ext::Listed::of(&m))));
+            tell(Told::News(News::Settings(id.clone(), m.settings)));
+        });
     }
 
     /// Which commands a module has, and which of them need a question first.
@@ -455,7 +458,7 @@ mod tests {
     }
     /// A test of its own looks at these.
     fn for_the_settings(t: &Told) -> bool {
-        matches!(t, Told::News(News::Installed(_) | News::Settings(..) | News::Values(..) | News::Shortcuts(_)))
+        matches!(t, Told::News(News::Installed(_) | News::Settings(..) | News::Listed(..) | News::Values(..) | News::Shortcuts(_)))
     }
     fn text(s: &str) -> Value {
         json!({ "i": { "item": "island", "label": "Demo", "parts": [{ "part": "text", "text": s }] } })

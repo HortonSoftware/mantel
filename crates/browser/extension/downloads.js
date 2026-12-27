@@ -67,7 +67,7 @@
     asking = chrome.windows.create({ url: 'allow.html', type: 'popup', focused: true, width: 380, height: 220 }).then(w => w.id, () => 0);
   }
   async function heard(m) {
-    if (m.do === 'hello') { chrome.alarms.clear('downloads'); allowed(); }
+    if (m.do === 'hello') { chrome.alarms.clear('downloads'); allowed(); inTurn(renew); }
     if (m.do === 'look') { look = m.on; tell(); }
     if (m.do === 'ask') ask();
     if (['pause', 'resume', 'cancel'].includes(m.do) && may) {
