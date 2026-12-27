@@ -15,12 +15,12 @@ They are set with `SetSystemCursor`, which lasts until the end of the session, a
 | The helper is ended | The module starts another one. If that ends at once as well, the module puts them back |
 | Both are ended by force | The next start of the module, which finds a mark in its folder |
 
-If the helper cannot start, nothing is changed.
+If the helper cannot start, nothing is changed, and if ours are there already, they are taken back.
 
 ## When they are not used
 
 - A contrast theme is on.
-- A pointer style or colour is chosen in the accessibility settings of Windows (`CursorType` is not 0). The size alone does not count, it is followed.
+- A pointer style or colour is chosen in the accessibility settings of Windows (`CursorType` is not 0; that 0 is the plain white one is our understanding, Windows does not document it). The size alone does not count, it is followed.
 - The session is a remote one. Each step of a pointer that moves would go over the line.
 
 The window says which, and those of the person are there meanwhile. A pointer scheme from the old control panel is replaced.

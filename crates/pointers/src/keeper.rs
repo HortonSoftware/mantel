@@ -30,6 +30,10 @@ impl Keeper {
     /// Make it so. `again`: also if nothing is different, because Windows may have put its own ones back.
     pub fn settle(&mut self, desk: &dyn Desk, state: State, again: bool) -> Result<(), String> {
         let State::On(look) = state else { return self.back(desk) };
+        self.show(desk, look, again).or_else(|why| self.back(desk).and(Err(why)))
+    }
+    /// If it does not work, some of ours may be there.
+    fn show(&mut self, desk: &dyn Desk, look: Look, again: bool) -> Result<(), String> {
         if self.shown == Some(look) && !again {
             return Ok(());
         }
@@ -47,7 +51,6 @@ impl Keeper {
         if set.fold(true, |ok, (shape, all)| (desk.set(*shape, all) || shape.may_fail()) && ok) {
             return Ok(());
         }
-        self.back(desk)?;
         Err("Windows did not take the pointers.".into())
     }
     fn back(&mut self, desk: &dyn Desk) -> Result<(), String> {
@@ -181,6 +184,13 @@ mod tests {
         k.helper_lost(&d).unwrap();
         k.settle(&d, on(96), true).unwrap();
         assert_eq!(d.took()[0], "helper");
+        // Lost again, and this time there is no other: ours do not stay without one.
+        k.helper.as_mut().unwrap().1 -= MOMENT;
+        k.helper_lost(&d).unwrap();
+        d.no_helper.set(true);
+        assert!(k.settle(&d, on(96), true).is_err());
+        assert_eq!(d.took(), ["back"]);
+        assert!(!k.mark.exists());
     }
     #[test]
     fn a_set_is_whole_or_not_there() {

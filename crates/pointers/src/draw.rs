@@ -84,53 +84,69 @@ fn over(to: &mut [f32; 4], c: Rgb, a: f32) {
     }
     to[3] = a + to[3] * (1.0 - a);
 }
-/// `line` is how thick the edge is; both are in units, of which there are `k` pixels to one.
-fn paint(sheet: &mut Sheet, size: u32, hot: P, k: f32, line: f32, part: &Part, c: Colours) {
-    let color = |i: Ink| match i {
-        Ink::Body => c.body,
-        Ink::Edge => c.edge,
-        Ink::Track => [0, 1, 2].map(|i| (c.edge[i] as f32 * 0.68 + c.body[i] as f32 * 0.32) as u8),
-    };
-    // Where the middle of a pixel is, in units from the hot spot.
-    let at = |x: f32, y: f32| [(x - hot[0]) / k, (y - hot[1]) / k];
-    let pixel = 1.0 / k;
-    // How much of the pixel is within `by` of the form.
-    let covered = |f: &Form, x: u32, y: u32, d: f32, by: f32| {
-        if (d - by).abs() > 0.75 * pixel {
+/// Where the pixels lie: how many there are to a side, where the units begin, and how many pixels there are to one.
+#[derive(Clone, Copy)]
+struct Place {
+    size: u32,
+    hot: P,
+    k: f32,
+}
+impl Place {
+    fn at(&self, x: f32, y: f32) -> P {
+        [(x - self.hot[0]) / self.k, (y - self.hot[1]) / self.k]
+    }
+    /// How much of the pixel is within `by` of the form.
+    fn covered(&self, f: &Form, x: u32, y: u32, by: f32) -> f32 {
+        let d = f.distance(self.at(x as f32 + 0.5, y as f32 + 0.5));
+        if (d - by).abs() > 0.75 / self.k {
             return if d < by { 1.0 } else { 0.0 };
         }
         let sub = |i: i32| (i as f32 + 0.5) / FINE as f32;
-        let n = (0..FINE * FINE).filter(|i| f.distance(at(x as f32 + sub(i % FINE), y as f32 + sub(i / FINE))) < by).count();
+        let n = (0..FINE * FINE).filter(|i| f.distance(self.at(x as f32 + sub(i % FINE), y as f32 + sub(i / FINE))) < by).count();
         n as f32 / (FINE * FINE) as f32
-    };
-    // Most of the sheet is empty, and a look at the middle of a tile is enough to know.
-    let reach = line + 0.8 + 2.0 + TILE as f32 * 0.7072 * pixel;
-    let tiles = size.div_ceil(TILE);
-    let near: Vec<bool> = (0..tiles * tiles)
-        .map(|i| {
-            let middle = |v: u32| (v * TILE) as f32 + TILE as f32 / 2.0;
-            part.form.distance(at(middle(i % tiles), middle(i / tiles))) < reach
-        })
-        .collect();
-    for y in 0..size {
-        for x in 0..size {
-            if !near[(y / TILE * tiles + x / TILE) as usize] {
-                continue;
-            }
-            let p = at(x as f32 + 0.5, y as f32 + 0.5);
-            let d = part.form.distance(p);
-            let to = &mut sheet[(y * size + x) as usize];
-            // Falls a little down, and is gone after some units.
-            let s = part.form.distance([p[0], p[1] - 0.8]) - line;
-            let t = (1.0 - (s + 0.6) / 2.6).clamp(0.0, 1.0);
-            over(to, [0; 3], 0.28 * t * t);
-            let edge = covered(&part.form, x, y, d, line);
-            if edge > 0.0 {
-                over(to, c.edge, edge);
-                over(to, color(part.ink), covered(&part.form, x, y, d, 0.0));
-                for (f, ink) in &part.marks {
-                    over(to, color(*ink), covered(f, x, y, f.distance(p), 0.0));
-                }
+    }
+    /// The pixels that may be within `by` of the form. Most of the sheet is empty, and a look at the middle of a tile is enough to know.
+    fn near(&self, f: &Form, by: f32) -> Vec<(u32, u32)> {
+        let reach = by + (TILE as f32 * 0.7072 + 1.0) / self.k;
+        let (n, tiles) = (self.size, self.size.div_ceil(TILE));
+        let middle = |v: u32| (v * TILE) as f32 + TILE as f32 / 2.0;
+        let seen = (0..tiles * tiles).map(|i| (i % tiles, i / tiles)).filter(|t| f.distance(self.at(middle(t.0), middle(t.1))) < reach);
+        let all = |v: u32| v * TILE..((v + 1) * TILE).min(n);
+        seen.flat_map(|(a, b)| all(b).flat_map(move |y| all(a).map(move |x| (x, y)))).collect()
+    }
+    fn index(&self, x: u32, y: u32) -> usize {
+        (y * self.size + x) as usize
+    }
+}
+fn color(i: Ink, c: Colours) -> Rgb {
+    match i {
+        Ink::Body => c.body,
+        Ink::Edge => c.edge,
+        Ink::Track => [0, 1, 2].map(|i| (c.edge[i] as f32 * 0.68 + c.body[i] as f32 * 0.32) as u8),
+    }
+}
+/// The darkest that the shadow gets.
+const SHADE: f32 = 0.28;
+/// One for all parts, and under all of them: none of them darkens another. Falls a little down, and is gone after some units.
+fn shade(sheet: &mut Sheet, g: Place, line: f32, parts: &[Part]) {
+    let all = Form::Join(0.0, parts.iter().map(|p| p.form.clone()).collect());
+    for (x, y) in g.near(&all, line + 0.8 + 2.0) {
+        let p = g.at(x as f32 + 0.5, y as f32 + 0.5);
+        let s = all.distance([p[0], p[1] - 0.8]) - line;
+        let t = (1.0 - (s + 0.6) / 2.6).clamp(0.0, 1.0);
+        over(&mut sheet[g.index(x, y)], [0; 3], SHADE * t * t);
+    }
+}
+/// `line` is how thick the edge is, in units.
+fn paint(sheet: &mut Sheet, g: Place, line: f32, part: &Part, c: Colours) {
+    for (x, y) in g.near(&part.form, line) {
+        let edge = g.covered(&part.form, x, y, line);
+        if edge > 0.0 {
+            let to = &mut sheet[g.index(x, y)];
+            over(to, c.edge, edge);
+            over(to, color(part.ink, c), g.covered(&part.form, x, y, 0.0));
+            for (f, ink) in &part.marks {
+                over(to, color(*ink, c), g.covered(f, x, y, 0.0));
             }
         }
     }
@@ -152,14 +168,18 @@ pub fn draw(shape: Shape, size: u32, c: Colours, still: bool) -> Vec<Image> {
     let steps = if still { 1 } else { shape.steps(size) };
     let k = size as f32 / 32.0;
     let s = sketch(shape, k);
-    let hot = [s.origin.0, s.origin.1];
+    let g = Place { size, hot: [s.origin.0, s.origin.1], k };
     let mut under = vec![[0.0; 4]; (size * size) as usize];
-    s.parts.iter().for_each(|p| paint(&mut under, size, hot, k, s.line, p, c));
+    shade(&mut under, g, s.line, &s.parts);
+    s.parts.iter().for_each(|p| paint(&mut under, g, s.line, p, c));
     (0..steps)
         .map(|i| {
             let mut sheet = under.clone();
             if let Some(f) = &s.moving {
-                paint(&mut sheet, size, hot, k, s.line, &f(i as f32 / steps as f32), c);
+                let lit = f(i as f32 / steps as f32);
+                for (x, y) in g.near(&lit, 0.0) {
+                    over(&mut sheet[g.index(x, y)], c.body, g.covered(&lit, x, y, 0.0));
+                }
             }
             finish(&sheet, size, s.hot)
         })
@@ -248,6 +268,26 @@ mod tests {
             let i = &draw(shape, 32, Colours::WHITE, true)[0];
             let like = |v: u8| i.bgra.chunks_exact(4).filter(|p| p[3] > 230 && p[1].abs_diff(v) < 60).count();
             assert!(like(255) >= 8 && like(0x17) >= 8, "{shape:?}: {} and {}", like(255), like(0x17));
+        }
+    }
+    /// Around a part there is only the shadow, once, and nothing on a part is darkened by that of another.
+    #[test]
+    fn the_shadow_is_one_and_under_everything() {
+        for shape in ALL {
+            let k = 3.0;
+            let s = sketch(shape, k);
+            let i = &draw(shape, 96, Colours::WHITE, true)[0];
+            for (x, y) in (0..96).flat_map(|y| (0..96).map(move |x| (x, y))) {
+                let p = [(x as f32 + 0.5 - s.origin.0) / k, (y as f32 + 0.5 - s.origin.1) / k];
+                let d = |by: f32| s.parts.iter().map(|a| a.form.distance(p) - by).fold(f32::MAX, f32::min);
+                if d(s.line) > 0.75 / k {
+                    assert!(i.alpha(x, y) <= (SHADE * 255.0) as u8 + 1, "{shape:?} at {x}, {y}: {}", i.alpha(x, y));
+                }
+                if matches!(shape, Shape::Person) && d(0.0) < -0.75 / k && s.parts.iter().filter(|a| a.form.distance(p) < s.line + 0.75 / k).count() == 1 {
+                    let at = (y * 96 + x) as usize * 4;
+                    assert_eq!(i.bgra[at..at + 4], [255; 4], "{x}, {y}");
+                }
+            }
         }
     }
     #[test]

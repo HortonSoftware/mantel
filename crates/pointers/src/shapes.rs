@@ -74,8 +74,8 @@ pub struct Sketch {
     /// How thick the line around it is.
     pub line: f32,
     pub parts: Vec<Part>,
-    /// What moves, by how far it is, from 0 to 1.
-    pub moving: Option<Box<dyn Fn(f32) -> Part>>,
+    /// What moves on top of the parts, in the colour of the body, by how far it is, from 0 to 1.
+    pub moving: Option<Box<dyn Fn(f32) -> Form>>,
 }
 
 /// Sizes that come out as whole pixels.
@@ -157,19 +157,19 @@ pub fn sketch(shape: Shape, k: f32) -> Sketch {
         Shape::Arrow => with_arrow(vec![]),
         Shape::Help => {
             let (x, y, w) = (19.4, 12.6, 1.15);
-            let hook = vec![Form::Arc([x, y], 3.1, w, -0.27, 0.66), line([x + 1.55, y + 2.75], [x, y + 5.2], 2.0 * w), Form::Disc([x, y + 9.3], 1.55)];
+            let hook = vec![Form::Arc([x, y], 3.1, w, -0.27, 0.66), line([x + 1.97, y + 2.39], [x, y + 4.1], 2.0 * w), line([x, y + 4.1], [x, y + 5.7], 2.0 * w), Form::Disc([x, y + 9.9], 1.55)];
             with_arrow(vec![Part::new(Form::Join(0.0, hook))])
         }
         Shape::Starting => {
             let (track, lit) = ring([19.4, 19.4], 5.0, 1.15);
-            let mut s = with_arrow(vec![track.clone()]);
-            s.moving = Some(Box::new(move |t| Part { marks: vec![(lit(t), Ink::Body)], ..track.clone() }));
+            let mut s = with_arrow(vec![track]);
+            s.moving = Some(Box::new(lit));
             s
         }
         Shape::Wait => {
             let (track, lit) = ring([0.0, 0.0], 8.6, 1.65);
-            let mut s = centred(vec![track.clone()]);
-            s.moving = Some(Box::new(move |t| Part { marks: vec![(lit(t), Ink::Body)], ..track.clone() }));
+            let mut s = centred(vec![track]);
+            s.moving = Some(Box::new(lit));
             s
         }
         Shape::Person => {
@@ -185,7 +185,7 @@ pub fn sketch(shape: Shape, k: f32) -> Sketch {
             with_arrow(vec![Part { marks: vec![(Form::Disc([x, y], 1.75), Ink::Edge)], ..Part::new(drop) }])
         }
         Shape::Cross => {
-            let w = g.odd(1.5);
+            let w = g.odd(1.7);
             let arms = (0..4).map(|i| line([0.0, -3.6], [0.0, -11.2], w).turned(i as f32 / 4.0)).collect();
             centred(vec![Part::new(Form::Join(0.0, arms))])
         }
@@ -220,9 +220,12 @@ pub fn sketch(shape: Shape, k: f32) -> Sketch {
             let r = w / 2.0;
             let finger = |x: f32, y: f32, to: f32, r: f32| Form::Line([x, y + r], [x, to], r);
             let (left, end) = (0.2 - r, g.whole(24.4));
-            let palm = rounded(&[(left, 12.0, 0.1), (13.3, 13.0, 0.1), (13.4, 19.6, 6.5), (10.2, end, 3.4), (1.8, end, 3.4), (left, 20.0, 4.0)]);
             let thumb = Form::Line([-4.9, 14.2], [0.6, 20.6], 1.95);
-            let all = Form::Join(0.6, vec![finger(0.0, 0.0, 14.0, r), finger(4.0, 8.2, 16.0, 2.0), finger(7.9, 9.0, 16.0, 1.95), finger(11.6, 10.4, 14.0, 1.85), palm, thumb]);
+            // The palm goes on where the thumb and the last finger end, without a dent.
+            let under = |y: f32| -0.88 + (y - 21.87) * 5.5 / 6.4;
+            let palm = rounded(&[(left, 12.0, 0.1), (13.45, 13.0, 0.1), (13.45, 19.6, 6.5), (10.2, end, 3.4), (under(end), end, 3.4), (left, 21.87 + (left + 0.88) * 6.4 / 5.5, 0.5)]);
+            let fingers = vec![finger(0.0, 0.0, 14.0, r), finger(4.0, 8.2, 16.0, 2.0), finger(7.9, 9.0, 16.0, 1.95), finger(11.6, 10.4, 14.0, 1.85), thumb];
+            let all = Form::Join(0.0, vec![Form::Join(0.6, fingers), palm]);
             // Creases stand on whole pixels as well.
             let wide = g.whole(0.95);
             let half = |v: f32| if (v * k).round() as i32 % 2 != 0 { 0.5 } else { 0.0 };

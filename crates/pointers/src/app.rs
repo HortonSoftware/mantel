@@ -157,7 +157,11 @@ impl App {
                     self.again = true;
                     self.settle();
                 }
-                Err(why) => self.handle(Ask::Trouble(why)),
+                Err(why) => {
+                    // Or the next move of the mouse would try it again, and the one after that.
+                    self.watch.iter_mut().for_each(|w| w.follow(false));
+                    self.handle(Ask::Trouble(why));
+                }
             }
         }
     }

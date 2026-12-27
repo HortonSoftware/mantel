@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 pub const SIZE: (f32, f32) = (420.0, 456.0);
 const ACROSS: usize = 6;
 /// The largest they are shown here, in units.
-const MOST: f32 = 48.0;
+const MOST: f32 = 64.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Do {
