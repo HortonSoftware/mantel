@@ -2,7 +2,7 @@
 //! lost or broken it is made again from them, and a recording that was cut off is finished when the folder is opened.
 use crate::mp4::{repair, Movie};
 use crate::read::{Form, Reader};
-use crate::tape::PART;
+use crate::tape::{create, PART};
 use mantel_capture::png;
 use mantel_capture::shots::Picture;
 use mantel_capture::store::{name as capture_name, write};
@@ -58,6 +58,30 @@ pub fn place(folder: &Path, name: &str) -> PathBuf {
     let at = |n: u32| folder.join(if n == 1 { format!("{name}.mp4") } else { format!("{name} ({n}).mp4") });
     let taken = |p: &Path| p.exists() || part(p).exists();
     (1..).map(at).find(|p| !taken(p)).unwrap_or_default()
+}
+/// A place that is taken at once, with a file that is called `.part` until all is in it. Without that, two who write for a while could
+/// be given the same name, and the second would replace the first.
+pub struct Room {
+    pub to: PathBuf,
+    pub part: PathBuf,
+    pub file: fs::File,
+}
+impl Room {
+    pub fn new(folder: &Path, name: &str) -> io::Result<Room> {
+        loop {
+            let to = place(folder, name);
+            let part = part(&to);
+            match create(&part) {
+                // Somebody was quicker, and may even have finished in between.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Ok(file) if to.exists() => {
+                    drop(file);
+                    let _ = fs::remove_file(&part);
+                }
+                r => return r.map(|file| Room { to, part, file }),
+            }
+        }
+    }
 }
 fn part(p: &Path) -> PathBuf {
     let mut n = p.as_os_str().to_os_string();

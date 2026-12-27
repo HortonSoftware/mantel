@@ -2,7 +2,7 @@
 //! sleeps until somebody knocks on its [`Door`]. Recording itself happens elsewhere, see [`crate::live`].
 use crate::grab::Source;
 use crate::live::{self, add, lock, Answer, Pick};
-use crate::store::{place, Store};
+use crate::store::{Room, Store};
 use crate::tape::Hear;
 use crate::trim::trim;
 use crate::trimmer::{Page, Saving, LEAST, SIZE};
@@ -208,8 +208,11 @@ impl App {
         let save = Box::new(move |cut, brought: Arc<crate::trimmer::Brought>, window: mantel_kit::window::Handle| {
             let (store, live, from, folder, name) = (store.clone(), live.clone(), from.clone(), folder.clone(), name.clone());
             std::thread::spawn(move || {
-                let to = place(&folder, &format!("{name} cut"));
-                match trim(&from, &to, cut).map_err(|e| e.to_string()).and_then(|_| add(&store, &to)) {
+                let made = Room::new(&folder, &format!("{name} cut")).and_then(|room| {
+                    let to = room.to.clone();
+                    trim(&from, room, cut).map(|_| to)
+                });
+                match made.map_err(|e| e.to_string()).and_then(|to| add(&store, &to)) {
                     Ok(id) => {
                         let _ = live.send(live::Ask::New(id));
                         window.close();

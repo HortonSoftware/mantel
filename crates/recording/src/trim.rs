@@ -8,7 +8,7 @@
 use crate::gpu::Gpu;
 use crate::mp4::*;
 use crate::read::{Form, Reader};
-use crate::tape::{create, PART};
+use crate::store::Room;
 use crate::video::*;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -111,8 +111,16 @@ fn encode(gpu: &Gpu, path: &Path, video: &[Sample], range: std::ops::Range<usize
     Ok((packets, config))
 }
 
-/// Writes the part to a new file at `to`, which is there only when it is whole.
-pub fn trim(path: &Path, to: &Path, cut: Cut) -> io::Result<Done> {
+/// Writes the part to a new file, which has its name only when it is whole.
+pub fn trim(path: &Path, room: Room, cut: Cut) -> io::Result<Done> {
+    let Room { to, part, file } = room;
+    let done = make(path, file, cut).and_then(|d| std::fs::rename(&part, to).map(|()| d));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
+}
+fn make(path: &Path, file: File, cut: Cut) -> io::Result<Done> {
     let mut old = File::open(path)?;
     let m = Movie::read(&mut old)?;
     let v = m.video().ok_or(io::ErrorKind::InvalidData)?;
@@ -143,20 +151,13 @@ pub fn trim(path: &Path, to: &Path, cut: Cut) -> io::Result<Done> {
             }
         }
     }
-    let mut name = to.as_os_str().to_os_string();
-    name.push(".");
-    name.push(PART);
-    let done = write(&mut old, &m, v, tracks, plan, cut, &new, Path::new(&name)).and_then(|()| std::fs::rename(&name, to));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&name);
-    }
-    done?;
+    write(&mut old, &m, v, tracks, plan, cut, &new, file)?;
     let (from, to) = cut.seconds();
     Ok(Done { from, to, again: copy - plan.first, pictures: plan.end - plan.first })
 }
 
 #[allow(clippy::too_many_arguments)]
-fn write(old: &mut File, m: &Movie, v: usize, tracks: Vec<Track>, plan: Plan, cut: Cut, new: &[Packet], to: &Path) -> io::Result<()> {
+fn write(old: &mut File, m: &Movie, v: usize, tracks: Vec<Track>, plan: Plan, cut: Cut, new: &[Packet], to: File) -> io::Result<()> {
     let video = &m.samples[v];
     let mut read = |s: &Sample| -> io::Result<Vec<u8>> {
         let mut b = vec![0; s.size as usize];
@@ -164,7 +165,7 @@ fn write(old: &mut File, m: &Movie, v: usize, tracks: Vec<Track>, plan: Plan, cu
         old.read_exact(&mut b)?;
         Ok(b)
     };
-    let mut w = Writer::new(create(to)?, tracks)?;
+    let mut w = Writer::new(to, tracks)?;
     let mut parts: Vec<Part> = (0..m.tracks.len()).map(Part::new).collect();
     let (from, end) = (cut.from * PER, cut.to * PER);
     let mut heard = cut.from as usize;
@@ -198,6 +199,7 @@ mod tests {
     use crate::aac::{Aac, CONFIG};
     use crate::read::sound;
     use crate::read::tests::{number, onset, Folder};
+    use crate::tape::create;
     use crate::video::tests::{bar, whole};
 
     /// Four seconds of 30 pictures each with a key every second, and a click in the sound every half second.
@@ -245,6 +247,27 @@ mod tests {
         assert!((onset(&sound(new, 0).unwrap(), 1200) as f64 / 48_000.0 - click).abs() < 0.001);
     }
 
+    fn room(dir: &Folder) -> Room {
+        Room::new(&dir.0, "part").unwrap()
+    }
+
+    #[test]
+    fn two_cuts_at_the_same_time_are_two_files() {
+        let dir = Folder::new("trim-twice");
+        let old = made(&dir, false).unwrap();
+        // The second is asked for before the first is written, and is ready sooner.
+        let (a, b) = (room(&dir), room(&dir));
+        let (first, second) = (a.to.clone(), b.to.clone());
+        trim(&old, b, Cut::near(2.0, 4.0, 4.0)).unwrap();
+        trim(&old, a, Cut::near(0.0, 1.0, 4.0)).unwrap();
+        let long = |p: &Path| Movie::read(&mut File::open(p).unwrap()).unwrap().seconds();
+        assert!((long(&first) - 1.0).abs() < 0.03 && (long(&second) - 2.0).abs() < 0.03);
+        // One that fails leaves nothing behind.
+        let c = room(&dir);
+        let part = c.part.clone();
+        assert!(trim(&dir.0.join("none.mp4"), c, Cut::near(0.0, 1.0, 4.0)).is_err());
+        assert!(!part.exists());
+    }
     #[test]
     fn at_a_key_all_is_copied() {
         let dir = Folder::new("trim-key");
@@ -252,7 +275,7 @@ mod tests {
         let new = dir.0.join("part.mp4");
         // 2.005 seconds is the edge next to two seconds, within the picture that is a key.
         let cut = Cut::near(2.0, 3.3, 4.0);
-        let d = trim(&old, &new, cut).unwrap();
+        let d = trim(&old, room(&dir), cut).unwrap();
         assert_eq!((d.again, d.pictures), (0, 40));
         assert!((d.from - 2.0).abs() < 0.0107 && (d.to - 3.3).abs() < 0.0107);
         check(&old, &new, d);
@@ -276,7 +299,7 @@ mod tests {
                 continue;
             };
             let new = dir.0.join("part.mp4");
-            let d = trim(&old, &new, Cut::near(1.4, 3.7, 4.0)).unwrap();
+            let d = trim(&old, room(&dir), Cut::near(1.4, 3.7, 4.0)).unwrap();
             println!("card {card}: {} of {} pictures encoded again", d.again, d.pictures);
             assert_eq!(d.again, 18, "from picture 42 to the key at 60");
             check(&old, &new, d);
@@ -294,7 +317,7 @@ mod tests {
         }
         std::fs::write(&old, b).unwrap();
         let new = dir.0.join("part.mp4");
-        let d = trim(&old, &new, Cut::near(1.4, 2.6, 4.0)).unwrap();
+        let d = trim(&old, room(&dir), Cut::near(1.4, 2.6, 4.0)).unwrap();
         assert_eq!(d.again, d.pictures);
         check(&old, &new, d);
     }
