@@ -150,6 +150,8 @@ fn setup(motion: Motion) -> toast::Config {
         // Like the bar itself.
         capture_exclude: false,
         stripe: false,
+        // Dismissing also takes the message off the list, in Windows and on the phone: too much for a slip of the finger.
+        right_click_dismisses: false,
         max_actions: view::BUTTONS,
         width: view::W as f64,
         gap: layout::GAP as f64,
