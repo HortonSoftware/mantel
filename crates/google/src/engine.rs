@@ -1,0 +1,1115 @@
+//! When what is done. One thread takes turns: changes made here go out, then each part is looked at when its time has come,
+//! and in between it sleeps. Commands only write down what is wanted and wake it. What Google has and what is still on its way
+//! are kept apart, and put together for showing.
+
+use crate::api::{pause, plain, Api, Auth, Fail};
+use crate::calendar::{self, Calendars, Event};
+use crate::http::Web;
+use crate::keep::{random, File, Folder};
+use crate::lock;
+use crate::mail::{self, Inbox, Mail};
+use crate::outbox::{self, unclear, Change, Done, Due, Part, Seen, Stage, What, MOST_TRIES, PARTS};
+use crate::sign::{self, Account, Allowed, Ask, Cancel, Client, Places, Refusal};
+use crate::tasks::{self, Lists, Task};
+use crate::when::*;
+use crate::{show, ID};
+use mantel_protocol::{names, Hub};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+type Open = Box<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>;
+
+/// What the engine needs from the world, so that tests can give it another one.
+pub struct World {
+    pub web: Box<dyn Web>,
+    pub places: Places,
+    pub folder: PathBuf,
+    pub hub: Hub,
+    pub zone: Zone,
+    pub now: Box<dyn Fn() -> u64 + Send + Sync>,
+    /// From 0 to 1, for pauses that are not the same everywhere.
+    pub chance: Box<dyn Fn() -> f64 + Send + Sync>,
+    /// Opens a page for the person.
+    pub open: Open,
+    /// There is something to do before the time that the last turn named.
+    pub wake: Box<dyn Fn() + Send + Sync>,
+}
+
+pub fn chance() -> f64 {
+    random::<4>().map_or(0.5, |b| u32::from_le_bytes(b) as f64 / u32::MAX as f64)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The person has not said which project to use.
+    NoClient,
+    Out,
+    In,
+    /// Google has ended the sign-in.
+    Expired,
+    /// Google does not know the project any more.
+    BadClient,
+}
+
+/// How much of it the person sees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sight {
+    Nothing,
+    Something,
+    Panel,
+}
+
+impl Sight {
+    /// So often each part is looked at.
+    fn every(self) -> u64 {
+        match self {
+            Sight::Panel => 30_000,
+            Sight::Something => 2 * MINUTE,
+            Sight::Nothing => 15 * MINUTE,
+        }
+    }
+}
+
+/// Why a part is not up to date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    NotAllowed,
+    NotOn,
+    Late,
+}
+
+/// The rhythm of one part.
+#[derive(Clone, Debug, Default)]
+pub struct Pace {
+    /// The last look, whatever came of it. 0: look as soon as possible.
+    last: u64,
+    /// The last that went well.
+    pub ok: u64,
+    chance: f64,
+    /// Google wants to be left alone until then.
+    hold: u64,
+    fails: u32,
+    pub trouble: Option<Trouble>,
+}
+
+impl Pace {
+    fn due(&self, sight: Sight, now: u64) -> u64 {
+        // After the clock was put back, the last look would lie ahead.
+        let next = if self.last == 0 || self.last > now { 0 } else { self.last + (sight.every() as f64 * (0.75 + self.chance / 2.0)) as u64 };
+        next.max(self.hold.min(now + DAY))
+    }
+    fn went_well(&mut self, now: u64, chance: f64) {
+        *self = Pace { last: now, ok: now, chance, ..Pace::default() };
+    }
+    fn failed(&mut self, f: &Fail, now: u64, chance: f64) {
+        self.last = now;
+        self.fails += 1;
+        let rest = pause(self.fails, chance);
+        self.hold = now
+            + match f {
+                Fail::Wait(ms) => rest.max(*ms),
+                Fail::NotAllowed | Fail::NotOn => HOUR,
+                _ => rest,
+            };
+        self.trouble = match f {
+            Fail::NotAllowed => Some(Trouble::NotAllowed),
+            Fail::NotOn => Some(Trouble::NotOn),
+            // One hiccup is nothing to tell.
+            _ => (self.fails >= 3).then_some(Trouble::Late),
+        };
+    }
+}
+
+/// What outlives a restart. No text of a mail, no events and no tasks: those are fetched again, and only what is on its way
+/// has to be here in full.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    /// This is of the person who is signed in now. Not sure right after a sign-in.
+    pub sure: bool,
+    /// Whose it is.
+    pub owner: Option<String>,
+    pub history: Option<String>,
+    pub newest: u64,
+    /// Mails with a notice.
+    pub noticed: Vec<String>,
+    /// Reminders that were dismissed, and which one of the event it was.
+    pub dismissed: BTreeMap<String, u64>,
+    pub changes: Vec<Change>,
+    pub next: u64,
+}
+
+pub struct Said {
+    pub title: &'static str,
+    pub text: String,
+    pub time: u64,
+}
+
+pub struct State {
+    pub client: Option<Client>,
+    pub phase: Phase,
+    account: Option<Account>,
+    auth: Option<Arc<Auth>>,
+    pub kept: Kept,
+    pub calendars: Calendars,
+    pub lists: Lists,
+    pub inbox: Inbox,
+    pub paces: [Pace; 3],
+    /// Windows says there may be a way into the internet.
+    pub line: bool,
+    /// We found none, so many times, and try again then.
+    pub unreachable: u32,
+    again: u64,
+    pub sight: Sight,
+    pub asking: Option<Cancel>,
+    /// Ticked here while the panel is open. They stay until it closes, so that a wrong tick can be taken back.
+    pub ticked: BTreeMap<String, (String, Task)>,
+    pub said: BTreeMap<String, Said>,
+    /// Notices that came out as cards, with their time.
+    pub cards: HashMap<String, u64>,
+    met: HashMap<String, u64>,
+    /// Another one means that whatever was asked for the old one counts no more.
+    age: u64,
+    outs: u64,
+}
+
+/// An event with what is still on its way.
+pub struct Ahead {
+    pub calendar: String,
+    pub writable: bool,
+    pub event: Event,
+    /// Those of the calendar.
+    pub usual: Vec<u64>,
+}
+
+pub struct Todo {
+    pub list: String,
+    pub id: String,
+    pub task: Task,
+    pub done: bool,
+}
+
+fn index(part: Part) -> usize {
+    part as usize
+}
+fn allows(a: Allowed, part: Part) -> bool {
+    match part {
+        Part::Calendar => a.calendar,
+        Part::Tasks => a.tasks,
+        Part::Mail => a.mail,
+    }
+}
+
+/// A name for a notice about an event. The bar may write it down, so it must not hold an address.
+pub fn event_notice(calendar: &str, id: &str) -> String {
+    let hash = format!("{calendar}\n{id}").bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("event-{hash:016x}")
+}
+pub fn mail_notice(id: &str) -> String {
+    format!("mail-{id}")
+}
+
+impl State {
+    pub fn allowed(&self) -> Allowed {
+        self.account.as_ref().map(|a| a.allowed).unwrap_or_default()
+    }
+    pub fn allows(&self, part: Part) -> bool {
+        allows(self.allowed(), part)
+    }
+    pub fn pace(&self, part: Part) -> &Pace {
+        &self.paces[index(part)]
+    }
+    fn way(&self, now: u64) -> bool {
+        self.line && self.again <= now
+    }
+    fn changes(&self) -> impl Iterator<Item = &What> {
+        self.kept.changes.iter().map(|c| &c.what)
+    }
+
+    /// Mails as the person should see them, and how many are unread.
+    pub fn mails(&self) -> (Vec<&Mail>, u64) {
+        let gone = |m: &Mail| {
+            self.changes().any(|c| match c {
+                What::Read { id, read } => *read && *id == m.id,
+                What::Archive { thread, .. } => *thread == m.thread,
+                _ => false,
+            })
+        };
+        let left: Vec<&Mail> = self.inbox.mails.iter().filter(|m| !gone(m)).collect();
+        let unread = self.inbox.unread - (self.inbox.mails.len() - left.len()) as u64;
+        (left, unread)
+    }
+
+    pub fn events(&self, zone: Zone) -> Vec<Ahead> {
+        let mut all = Vec::new();
+        for (id, c) in &self.calendars {
+            let ahead = |event: Event| Ahead { calendar: id.clone(), writable: c.writable, event, usual: c.reminders.clone() };
+            all.extend(c.events.values().cloned().map(ahead));
+        }
+        for c in self.changes() {
+            match c {
+                What::AddEvent { calendar, id, title, start, end } if !all.iter().any(|a: &Ahead| a.event.id == *id) => {
+                    let c = self.calendars.get(calendar);
+                    let event = Event { id: id.clone(), title: title.clone(), start: *start, end: *end, link: None, etag: String::new(), guests: false, declined: false, reminders: None };
+                    all.push(Ahead { calendar: calendar.clone(), writable: true, event, usual: c.map(|c| c.reminders.clone()).unwrap_or_default() });
+                }
+                What::SetEvent { calendar, id, title, time, .. } => {
+                    for a in all.iter_mut().filter(|a| (&a.calendar, &a.event.id) == (calendar, id)) {
+                        title.iter().for_each(|t| a.event.title = t.clone());
+                        time.iter().for_each(|t| (a.event.start, a.event.end) = *t);
+                    }
+                }
+                What::DeleteEvent { calendar, id, .. } => all.retain(|a| (&a.calendar, &a.event.id) != (calendar, id)),
+                _ => {}
+            }
+        }
+        // Whole days first, as in a calendar on paper.
+        all.sort_by_key(|a| (a.event.start.begins(zone), matches!(a.event.start, Moment::At(_)), a.event.id.clone()));
+        all
+    }
+
+    /// The open tasks, and those that were just ticked. First what is due, then in the order of the lists.
+    pub fn tasks(&self) -> Vec<Todo> {
+        let mut all: Vec<(usize, Todo)> = Vec::new();
+        for (id, l) in &self.lists {
+            all.extend(l.tasks.iter().map(|(t, task)| (l.place, Todo { list: id.clone(), id: t.clone(), task: task.clone(), done: false })));
+        }
+        for (id, (list, task)) in &self.ticked {
+            if !all.iter().any(|t| t.1.id == *id) {
+                all.push((self.lists.get(list).map_or(0, |l| l.place), Todo { list: list.clone(), id: id.clone(), task: task.clone(), done: true }));
+            }
+        }
+        for c in self.changes() {
+            match c {
+                What::AddTask { list, id, title, due, .. } => {
+                    let place = self.lists.get(list).map_or(0, |l| l.place);
+                    all.push((place, Todo { list: list.clone(), id: id.clone(), task: Task { title: title.clone(), due: *due, link: None }, done: false }));
+                }
+                What::SetTask { list, id, done, title, due } => {
+                    for (_, t) in all.iter_mut().filter(|t| (&t.1.list, &t.1.id) == (list, id)) {
+                        done.iter().for_each(|d| t.done = *d);
+                        title.iter().for_each(|n| t.task.title = n.clone());
+                        due.iter().for_each(|d| t.task.due = d.day());
+                    }
+                }
+                What::DeleteTask { list, id } => all.retain(|t| (&t.1.list, &t.1.id) != (list, id)),
+                _ => {}
+            }
+        }
+        all.retain(|t| !t.1.done || self.ticked.contains_key(&t.1.id));
+        all.sort_by(|(a, x), (b, y)| (x.task.due.unwrap_or(i64::MAX), a, &x.task.title, &x.id).cmp(&(y.task.due.unwrap_or(i64::MAX), b, &y.task.title, &y.id)));
+        all.into_iter().map(|t| t.1).collect()
+    }
+
+    /// The reminders that are up, with the moment of each. Without those that were dismissed.
+    pub fn reminders(&self, now: u64, zone: Zone) -> Vec<(String, u64, Ahead)> {
+        let up = |a: Ahead| {
+            let id = event_notice(&a.calendar, &a.event.id);
+            let t = calendar::reminded(&a.event, &a.usual, now, zone)?;
+            (self.kept.dismissed.get(&id) != Some(&t)).then_some((id, t, a))
+        };
+        self.events(zone).into_iter().filter_map(up).collect()
+    }
+
+    fn say(&mut self, title: &'static str, text: String, now: u64) {
+        self.kept.next += 1;
+        self.said.insert(format!("change-{:08}", self.kept.next), Said { title, text, time: now });
+        while self.said.len() > 20 {
+            self.said.pop_first();
+        }
+    }
+
+    /// Everything that came from Google goes. What is on its way stays.
+    fn forget(&mut self) {
+        self.age += 1;
+        self.auth = None;
+        self.account = None;
+        (self.calendars, self.lists, self.inbox) = Default::default();
+        self.paces = Default::default();
+        (self.unreachable, self.again) = (0, 0);
+        self.ticked.clear();
+        self.cards.clear();
+        self.met.clear();
+    }
+
+    /// Notices follow what is there.
+    fn tidy(&mut self, now: u64, zone: Zone) {
+        if self.sight != Sight::Panel {
+            self.ticked.clear();
+        }
+        if self.inbox.looked {
+            let left: Vec<String> = self.mails().0.iter().map(|m| m.id.clone()).collect();
+            self.kept.noticed.retain(|id| left.contains(id));
+        }
+        let up = self.reminders(now, zone);
+        for (id, t, _) in &up {
+            if self.met.insert(id.clone(), *t) != Some(*t) && now - t <= 2 * MINUTE {
+                self.cards.insert(id.clone(), *t);
+            }
+        }
+        // Only once the calendar is here, or a restart would bring back what was dismissed.
+        if self.pace(Part::Calendar).ok > 0 && !self.kept.dismissed.is_empty() {
+            let all: HashMap<String, u64> = self.events(zone).into_iter().filter_map(|a| Some((event_notice(&a.calendar, &a.event.id), calendar::reminded(&a.event, &a.usual, now, zone)?))).collect();
+            self.kept.dismissed.retain(|id, t| all.get(id) == Some(t));
+        }
+        let noticed = &self.kept.noticed;
+        self.cards.retain(|id, t| id.strip_prefix("mail-").is_some_and(|m| noticed.iter().any(|n| n == m)) || up.iter().any(|u| (&u.0, u.1) == (id, *t)));
+        self.met.retain(|id, _| up.iter().any(|u| u.0 == *id));
+    }
+
+    /// When there is something to do again, or something to show changes by itself.
+    fn next(&self, now: u64, zone: Zone) -> Option<u64> {
+        let mut times = Vec::new();
+        if self.phase == Phase::In && self.line {
+            if !self.kept.sure {
+                times.push(PARTS.iter().map(|p| self.pace(*p).hold).max().unwrap_or(0));
+            }
+            for p in PARTS.into_iter().filter(|p| self.allows(*p) && !self.blocked(*p)) {
+                times.push(self.pace(p).due(self.sight, now));
+            }
+            for (i, c) in self.kept.changes.iter().enumerate() {
+                if self.first(i) && self.allows(c.what.part()) && self.ready(c) {
+                    times.push(c.after.max(self.pace(c.what.part()).hold));
+                }
+            }
+            // Nothing goes without a way.
+            times.iter_mut().for_each(|t| *t = (*t).max(self.again));
+        }
+        let all = self.events(zone);
+        if !all.is_empty() || self.lists.values().any(|l| !l.tasks.is_empty()) {
+            times.push(zone.midnight(zone.day(now) + 1));
+        }
+        for a in &all {
+            let e = &a.event;
+            times.extend(calendar::reminds(e, &a.usual, now, zone));
+            times.extend([e.start.begins(zone), e.end.begins(zone)].into_iter().filter(|t| *t > now));
+        }
+        // Never at once: a mistake in here must not become a loop.
+        times.into_iter().min().map(|t| t.max(now + 500))
+    }
+    /// No earlier change is about the same thing.
+    fn first(&self, i: usize) -> bool {
+        let c = &self.kept.changes;
+        !c[..i].iter().any(|e| (e.what.part(), e.what.id()) == (c[i].what.part(), c[i].what.id()))
+    }
+    /// What there is of the same name has to be known before a task is added.
+    fn ready(&self, c: &Change) -> bool {
+        match &c.what {
+            What::AddTask { .. } => c.stage == Stage::Sent || self.pace(Part::Tasks).ok > 0,
+            _ => true,
+        }
+    }
+    /// A task that may have been added must be found before others are read, or it would show up twice and be told apart no more.
+    fn blocked(&self, part: Part) -> bool {
+        part == Part::Tasks && self.kept.changes.iter().any(|c| c.stage == Stage::Sent && matches!(c.what, What::AddTask { .. }))
+    }
+}
+
+/// Why a command was not done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct No(pub &'static str, pub &'static str);
+
+const NOT_IN: No = No("signed_out", "Nobody is signed in to Google.");
+const NOT_THERE: No = No("not_there", "It is not there any more.");
+const NOT_WRITTEN: No = No("disk", "It could not be written to the disk, so nothing was changed.");
+
+pub struct Engine {
+    pub world: World,
+    folder: Folder,
+    state: Mutex<State>,
+    turn: Mutex<()>,
+}
+
+struct Session {
+    auth: Arc<Auth>,
+    age: u64,
+    allowed: Allowed,
+    now: u64,
+}
+
+impl Engine {
+    pub fn new(world: World) -> Engine {
+        let folder = Folder::new(&world.folder);
+        let client: Option<Client> = folder.read(File::Client);
+        let account: Option<Account> = folder.read(File::Account);
+        let kept: Kept = folder.read(File::State).unwrap_or_default();
+        let auth = client.clone().zip(account.clone()).map(|(c, a)| Arc::new(Auth::new(c, a.refresh, None)));
+        let phase = match (&client, &auth) {
+            (None, _) => Phase::NoClient,
+            (_, None) => Phase::Out,
+            _ => Phase::In,
+        };
+        let inbox = Inbox { history: kept.history.clone(), newest: kept.newest, ..Inbox::default() };
+        let state = State {
+            client,
+            phase,
+            account: account.filter(|_| auth.is_some()),
+            auth,
+            kept,
+            calendars: Calendars::new(),
+            lists: Lists::new(),
+            inbox,
+            paces: Default::default(),
+            line: true,
+            unreachable: 0,
+            again: 0,
+            sight: Sight::Nothing,
+            asking: None,
+            ticked: BTreeMap::new(),
+            said: BTreeMap::new(),
+            cards: HashMap::new(),
+            met: HashMap::new(),
+            age: 0,
+            outs: 0,
+        };
+        let engine = Engine { world, folder, state: Mutex::new(state), turn: Mutex::new(()) };
+        engine.publish(&lock(&engine.state));
+        engine
+    }
+
+    fn now(&self) -> u64 {
+        (self.world.now)()
+    }
+    /// Looks at the state, for the commands and for tests.
+    pub fn with<T>(&self, f: impl FnOnce(&State) -> T) -> T {
+        f(&lock(&self.state))
+    }
+    fn publish(&self, s: &State) {
+        let items = show::items(s, self.now(), self.world.zone);
+        if let Ok(v) = serde_json::to_value(items) {
+            let _ = self.world.hub.set(&names::topic(ID, names::ITEMS), v);
+        }
+    }
+    fn save(&self, s: &State) -> std::io::Result<()> {
+        self.folder.write(File::State, &s.kept)
+    }
+
+    // --- told from outside ---
+
+    pub fn sight(&self, sight: Sight) {
+        let mut s = lock(&self.state);
+        if s.sight != sight {
+            s.sight = sight;
+            drop(s);
+            (self.world.wake)();
+        }
+    }
+
+    /// Windows says whether there may be a way into the internet.
+    pub fn line(&self, up: bool) {
+        let mut s = lock(&self.state);
+        s.line = up;
+        // Whatever was wrong with the old way, this is a new one.
+        (s.unreachable, s.again) = (0, 0);
+        self.publish(&s);
+        drop(s);
+        (self.world.wake)();
+    }
+
+    /// The person wants to see how it is now. What Google asked for is respected all the same.
+    pub fn refresh(&self) -> Result<(), No> {
+        let mut s = lock(&self.state);
+        if s.phase != Phase::In {
+            return Err(NOT_IN);
+        }
+        s.again = 0;
+        for p in &mut s.paces {
+            p.last = 0;
+            if matches!(p.trouble, Some(Trouble::NotOn)) {
+                p.hold = 0;
+            }
+        }
+        drop(s);
+        (self.world.wake)();
+        Ok(())
+    }
+
+    // --- signing in and out ---
+
+    pub fn set_client(&self, id: &str, secret: &str) -> Result<(), No> {
+        let client = Client::new(id, secret).map_err(|why| No("bad_client", why))?;
+        let mut s = lock(&self.state);
+        if s.client.as_ref() == Some(&client) {
+            return Ok(());
+        }
+        // The sign-in belongs to the old one.
+        if s.phase == Phase::In || s.asking.is_some() {
+            return Err(No("signed_in", "Sign out first."));
+        }
+        self.folder.write(File::Client, &client).map_err(|_| NOT_WRITTEN)?;
+        s.client = Some(client);
+        s.phase = Phase::Out;
+        self.publish(&s);
+        Ok(())
+    }
+
+    /// Waits for the person, so it needs a thread of its own. `opened` gets the way to cancel it.
+    pub fn sign_in(&self, within: Duration, opened: impl FnOnce(Cancel)) -> Result<(), Refusal> {
+        let (client, outs) = {
+            let mut s = lock(&self.state);
+            // A second click means that the page of the first is lost.
+            s.asking.take().iter().for_each(Cancel::cancel);
+            (s.client.clone().ok_or(Refusal::BadClient)?, s.outs)
+        };
+        let ask = Ask::new(&self.world.places, &client).map_err(|_| Refusal::Local)?;
+        let cancel = ask.canceller();
+        {
+            let mut s = lock(&self.state);
+            s.asking = Some(cancel.clone());
+            self.publish(&s);
+        }
+        let result = (self.world.open)(&ask.url).map_err(|_| Refusal::Local).and_then(|()| {
+            opened(cancel.clone());
+            ask.wait(within)
+        });
+        let result = result.and_then(|code| sign::exchange(&*self.world.web, &self.world.places, &client, code, self.now()));
+        let mut s = lock(&self.state);
+        if s.asking.as_ref().is_some_and(|c| c.same(&cancel)) {
+            s.asking = None;
+        }
+        if let (Ok((account, _)), true) = (&result, s.outs != outs) {
+            // Signed out in the meantime. That was the last word, so this one goes as well.
+            drop(s);
+            sign::revoke(&*self.world.web, &self.world.places, &account.refresh);
+            return Err(Refusal::Cancelled);
+        }
+        let result = result.and_then(|(account, access)| {
+            s.kept.sure = false;
+            self.save(&s).and_then(|()| self.folder.write(File::Account, &account)).map_err(|_| Refusal::Local)?;
+            s.forget();
+            s.inbox = Inbox { history: s.kept.history.clone(), newest: s.kept.newest, ..Inbox::default() };
+            s.auth = Some(Arc::new(Auth::new(client.clone(), account.refresh.clone(), Some(access))));
+            s.account = Some(account);
+            s.phase = Phase::In;
+            Ok(())
+        });
+        self.publish(&s);
+        drop(s);
+        (self.world.wake)();
+        result
+    }
+
+    pub fn cancel_sign_in(&self) {
+        lock(&self.state).asking.iter().for_each(Cancel::cancel);
+    }
+
+    /// Everything here is gone when this returns, whatever Google says. True if Google has forgotten the sign-in, too.
+    pub fn sign_out(&self, client_too: bool) -> Result<bool, No> {
+        let refresh = {
+            let mut s = lock(&self.state);
+            s.outs += 1;
+            s.asking.take().iter().for_each(Cancel::cancel);
+            let refresh = s.auth.as_ref().map(|a| lock(&a.refresh).clone());
+            s.forget();
+            s.kept = Kept::default();
+            s.said.clear();
+            let mut gone = self.folder.delete(File::Account).and(self.folder.delete(File::State));
+            if client_too {
+                s.client = None;
+                gone = self.folder.delete(File::Client).and(gone);
+            }
+            s.phase = if s.client.is_some() { Phase::Out } else { Phase::NoClient };
+            self.publish(&s);
+            gone.map_err(|_| No("disk", "Signed out, but a file could not be deleted. Sign out once more."))?;
+            refresh
+        };
+        (self.world.wake)();
+        Ok(refresh.is_none_or(|r| sign::revoke(&*self.world.web, &self.world.places, &r)))
+    }
+
+    /// Google has ended the sign-in. What is on its way waits for the next one.
+    fn end(&self, s: &mut State, phase: Phase) {
+        let _ = self.folder.delete(File::Account);
+        s.forget();
+        s.phase = phase;
+    }
+
+    // --- changes ---
+
+    fn change(&self, make: impl FnOnce(&mut State) -> Result<Vec<What>, No>) -> Result<(), No> {
+        let mut s = lock(&self.state);
+        if s.phase != Phase::In {
+            return Err(NOT_IN);
+        }
+        let before = s.kept.clone();
+        for what in make(&mut s)? {
+            if !s.allows(what.part()) {
+                s.kept = before;
+                return Err(No("not_allowed", "Mantel may not do that. Sign in again to allow it."));
+            }
+            let last = s.kept.changes.iter_mut().rev().find(|c| (c.what.part(), c.what.id()) == (what.part(), what.id()));
+            if last.filter(|c| c.stage == Stage::Waiting).is_some_and(|c| c.what.merge(&what)) {
+                continue;
+            }
+            s.kept.next += 1;
+            let n = s.kept.next;
+            s.kept.changes.push(Change { n, what, stage: Stage::Waiting, tries: 0, fails: 0, after: 0 });
+        }
+        if s.kept != before && self.save(&s).is_err() {
+            s.kept = before;
+            return Err(NOT_WRITTEN);
+        }
+        s.tidy(self.now(), self.world.zone);
+        self.publish(&s);
+        drop(s);
+        (self.world.wake)();
+        Ok(())
+    }
+
+    pub fn read_mail(&self, id: &str, read: bool) -> Result<(), No> {
+        self.change(|_| Ok(vec![What::Read { id: id.into(), read }]))
+    }
+    pub fn archive(&self, id: &str) -> Result<(), No> {
+        self.change(|s| {
+            let m = s.inbox.mails.iter().find(|m| m.id == id).ok_or(NOT_THERE)?;
+            Ok(vec![What::Archive { id: id.into(), thread: m.thread.clone() }])
+        })
+    }
+
+    /// Without a list it goes into the first one. Answers with the id that it has until Google gives one.
+    pub fn add_task(&self, list: Option<&str>, title: &str, due: Option<i64>) -> Result<String, No> {
+        let id = format!("new-{}", new_id()?);
+        self.change(|s| {
+            let list = match list {
+                Some(l) => s.lists.contains_key(l).then(|| l.to_string()),
+                None => s.lists.iter().min_by_key(|l| l.1.place).map(|l| l.0.clone()),
+            };
+            Ok(vec![What::AddTask { list: list.ok_or(No("no_list", "The lists of tasks are not here yet."))?, id: id.clone(), title: name(title)?, due, before: Vec::new() }])
+        })?;
+        Ok(id)
+    }
+    pub fn set_task(&self, list: &str, id: &str, done: Option<bool>, title: Option<&str>, due: Option<Due>) -> Result<(), No> {
+        self.change(|s| {
+            let t = s.tasks().into_iter().find(|t| (t.list.as_str(), t.id.as_str()) == (list, id)).ok_or(NOT_THERE)?;
+            if done == Some(true) && s.sight == Sight::Panel {
+                s.ticked.insert(id.into(), (list.into(), t.task));
+            }
+            Ok(vec![What::SetTask { list: list.into(), id: id.into(), done, title: title.map(name).transpose()?, due }])
+        })
+    }
+    pub fn delete_task(&self, list: &str, id: &str) -> Result<(), No> {
+        self.change(|s| {
+            s.tasks().iter().find(|t| (t.list.as_str(), t.id.as_str()) == (list, id)).ok_or(NOT_THERE)?;
+            s.ticked.remove(id);
+            Ok(vec![What::DeleteTask { list: list.into(), id: id.into() }])
+        })
+    }
+
+    pub fn add_event(&self, calendar: Option<&str>, title: &str, start: Moment, end: Option<Moment>) -> Result<String, No> {
+        // The letters that Google allows are those of base32hex, and hexadecimal digits are among them.
+        let id = new_id()?;
+        self.change(|s| {
+            let found = match calendar {
+                Some(c) => s.calendars.get_key_value(c),
+                None => s.calendars.iter().find(|c| c.1.primary),
+            };
+            let (calendar, c) = found.ok_or(No("no_calendar", "The calendar is not here yet."))?;
+            if !c.writable {
+                return Err(READ_ONLY);
+            }
+            let end = end.unwrap_or(match start {
+                Moment::At(t) => Moment::At(t + HOUR),
+                Moment::Day(d) => Moment::Day(d + 1),
+            });
+            Ok(vec![What::AddEvent { calendar: calendar.clone(), id: id.clone(), title: name(title)?, start, end: ends(start, end)? }])
+        })?;
+        Ok(id)
+    }
+    /// A new start alone moves the event and keeps its length.
+    pub fn set_event(&self, calendar: &str, id: &str, title: Option<&str>, start: Option<Moment>, end: Option<Moment>) -> Result<(), No> {
+        let zone = self.world.zone;
+        self.change(|s| {
+            let e = own_event(s, calendar, id, zone)?;
+            let time = match (start, end) {
+                (None, None) => None,
+                (Some(s), None) => Some((
+                    s,
+                    match (s, e.start, e.end) {
+                        (Moment::At(n), Moment::At(a), Moment::At(b)) => Moment::At(n + b.saturating_sub(a)),
+                        (Moment::Day(n), Moment::Day(a), Moment::Day(b)) => Moment::Day(n + b - a),
+                        (Moment::At(n), ..) => Moment::At(n + HOUR),
+                        (Moment::Day(n), ..) => Moment::Day(n + 1),
+                    },
+                )),
+                (s, Some(end)) => {
+                    let start = s.unwrap_or(e.start);
+                    Some((start, ends(start, end)?))
+                }
+            };
+            let seen = Seen { title: e.title, start: e.start, end: e.end };
+            Ok(vec![What::SetEvent { calendar: calendar.into(), id: id.into(), etag: e.etag, seen, title: title.map(name).transpose()?, time }])
+        })
+    }
+    pub fn delete_event(&self, calendar: &str, id: &str) -> Result<(), No> {
+        let zone = self.world.zone;
+        self.change(|s| {
+            let e = own_event(s, calendar, id, zone)?;
+            let seen = Seen { title: e.title, start: e.start, end: e.end };
+            Ok(vec![What::DeleteEvent { calendar: calendar.into(), id: id.into(), etag: e.etag, seen }])
+        })
+    }
+
+    /// Takes a notice away and changes nothing at Google.
+    pub fn hide(&self, id: &str) -> Result<(), No> {
+        let (now, zone) = (self.now(), self.world.zone);
+        let mut s = lock(&self.state);
+        let before = s.kept.clone();
+        s.said.remove(id);
+        if let Some(mail) = id.strip_prefix("mail-") {
+            s.kept.noticed.retain(|m| m != mail);
+        } else if let Some((id, t, _)) = s.reminders(now, zone).into_iter().find(|r| r.0 == id) {
+            s.kept.dismissed.insert(id, t);
+        }
+        // It would come back after a restart otherwise.
+        if s.kept != before && self.save(&s).is_err() {
+            s.kept = before;
+            return Err(NOT_WRITTEN);
+        }
+        self.publish(&s);
+        Ok(())
+    }
+
+    pub fn open(&self, url: Option<String>) -> Result<(), No> {
+        let url = url.filter(|u| sign::is_google(u)).ok_or(NOT_THERE)?;
+        (self.world.open)(&url).map_err(|_| No("browser", "The browser could not be opened."))
+    }
+
+    // --- the turns ---
+
+    fn session(&self) -> Option<Session> {
+        let now = self.now();
+        let s = lock(&self.state);
+        let auth = s.auth.clone().filter(|_| s.phase == Phase::In && s.way(now))?;
+        Some(Session { auth, age: s.age, allowed: s.allowed(), now })
+    }
+    fn api<'a>(&'a self, session: &'a Session) -> Api<'a> {
+        Api { web: &*self.world.web, places: &self.world.places, auth: &session.auth, now: session.now }
+    }
+    /// The state, if it is still that of the session.
+    fn still(&self, session: &Session) -> Option<std::sync::MutexGuard<'_, State>> {
+        Some(lock(&self.state)).filter(|s| s.age == session.age)
+    }
+
+    /// What a failure means for everything. True if it was only that.
+    fn all_over(&self, s: &mut State, f: &Fail) -> bool {
+        match f {
+            Fail::Unreachable => {
+                s.unreachable += 1;
+                s.again = self.now() + pause(s.unreachable + 2, (self.world.chance)());
+            }
+            Fail::SignedOut => self.end(s, Phase::Expired),
+            Fail::BadClient => self.end(s, Phase::BadClient),
+            _ => {
+                (s.unreachable, s.again) = (0, 0);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Does what is due and says when to come again. None: not before something happens.
+    pub fn turn(&self) -> Option<u64> {
+        let _one = lock(&self.turn);
+        if self.whose() {
+            self.send_changes();
+            PARTS.into_iter().for_each(|p| self.look(p));
+            // Some had to wait until the tasks were here.
+            self.send_changes();
+        }
+        let (now, zone) = (self.now(), self.world.zone);
+        let mut s = lock(&self.state);
+        self.keep_token(&mut s);
+        let before = s.kept.clone();
+        s.tidy(now, zone);
+        if s.kept != before {
+            // If it fails, a notice comes back after a restart. Nothing worse.
+            let _ = self.save(&s);
+        }
+        self.publish(&s);
+        s.next(now, zone)
+    }
+
+    /// Google may hand out another token for the time after this hour.
+    fn keep_token(&self, s: &mut State) {
+        let new = s.auth.as_ref().map(|a| lock(&a.refresh).clone());
+        if let (Some(new), Some(a)) = (new, &mut s.account) {
+            if a.refresh != new {
+                a.refresh = new;
+                let _ = self.folder.write(File::Account, a);
+            }
+        }
+    }
+
+    /// After a sign-in: is it still the same person? What was kept for another one must not be sent.
+    fn whose(&self) -> bool {
+        let Some(session) = self.session() else { return false };
+        let hold = {
+            let s = lock(&self.state);
+            if s.kept.sure {
+                return true;
+            }
+            PARTS.iter().map(|p| s.pace(*p).hold).max().unwrap_or(0)
+        };
+        if hold > session.now {
+            return false;
+        }
+        let (api, a) = (self.api(&session), session.allowed);
+        let mut found = Ok(None);
+        for (yes, url, field) in [(a.mail, format!("{}/users/me/profile", api.places.mail), "emailAddress"), (a.calendars, format!("{}/users/me/calendarList/primary", api.places.calendar), "id")] {
+            if yes {
+                found = api.get(&url).map(|v| v[field].as_str().map(String::from));
+                if !matches!(found, Err(Fail::NotAllowed | Fail::NotOn | Fail::Missing | Fail::Refused(..))) {
+                    break;
+                }
+            }
+        }
+        let Some(mut s) = self.still(&session) else { return false };
+        let owner = match found {
+            Err(f @ (Fail::Unreachable | Fail::SignedOut | Fail::BadClient | Fail::Wait(_) | Fail::Server | Fail::Lost | Fail::Odd)) => {
+                if !self.all_over(&mut s, &f) {
+                    let chance = (self.world.chance)();
+                    s.paces.iter_mut().for_each(|p| p.failed(&f, session.now, chance));
+                }
+                return false;
+            }
+            // Nobody can say. Then nothing old counts.
+            Err(_) => None,
+            Ok(o) => o,
+        };
+        if owner.is_none() || (s.kept.owner.is_some() && s.kept.owner != owner) {
+            s.kept = Kept::default();
+            s.inbox = Inbox::default();
+        }
+        s.kept.owner = owner;
+        s.kept.sure = true;
+        let _ = self.save(&s);
+        true
+    }
+
+    fn look(&self, part: Part) {
+        let Some(session) = self.session() else { return };
+        let now = session.now;
+        let (mut calendars, mut lists, mut inbox, relist) = {
+            let s = lock(&self.state);
+            if !allows(session.allowed, part) || s.pace(part).due(s.sight, now) > now || s.blocked(part) {
+                return;
+            }
+            // Which calendars there are changes rarely, so not every time.
+            let ok = s.pace(part).ok;
+            (s.calendars.clone(), s.lists.clone(), s.inbox.clone(), s.pace(part).last == 0 || now / HOUR != ok / HOUR)
+        };
+        let api = self.api(&session);
+        let result = match part {
+            Part::Calendar => calendar::sync(&api, &mut calendars, relist, session.allowed.calendars, self.world.zone).map(|()| Vec::new()),
+            Part::Tasks => tasks::sync(&api, &mut lists).map(|()| Vec::new()),
+            Part::Mail => mail::sync(&api, &mut inbox),
+        };
+        let Some(mut s) = self.still(&session) else { return };
+        // Each calendar and list is whole in itself, so also after a failure what came before it counts.
+        (s.calendars, s.lists, s.inbox) = (calendars, lists, inbox);
+        match result {
+            Ok(new) => {
+                let before = s.pace(part).ok;
+                (s.unreachable, s.again) = (0, 0);
+                s.paces[index(part)].went_well(now, (self.world.chance)());
+                if part == Part::Mail {
+                    self.new_mail(&mut s, new, before, now);
+                }
+            }
+            Err(f) => {
+                if !self.all_over(&mut s, &f) {
+                    s.paces[index(part)].failed(&f, now, (self.world.chance)());
+                }
+            }
+        }
+    }
+
+    fn new_mail(&self, s: &mut State, new: Vec<String>, before: u64, now: u64) {
+        // Only what has just come may come out as a card. After a start or a long pause it is old already.
+        let fresh = before > 0 && now.saturating_sub(before) <= 20 * MINUTE;
+        for id in new {
+            let Some(time) = s.inbox.mails.iter().find(|m| m.id == id).map(|m| m.time) else { continue };
+            if fresh && time + 2 * MINUTE >= before {
+                s.cards.insert(mail_notice(&id), time);
+            }
+            if !s.kept.noticed.contains(&id) {
+                s.kept.noticed.push(id);
+            }
+        }
+        (s.kept.history, s.kept.newest) = (s.inbox.history.clone(), s.inbox.newest);
+        let _ = self.save(s);
+    }
+
+    fn send_changes(&self) {
+        while let Some(session) = self.session() {
+            if !self.send_one(&session) {
+                return;
+            }
+        }
+    }
+
+    /// False: there is none to send now.
+    fn send_one(&self, session: &Session) -> bool {
+        let now = session.now;
+        let (n, stage, what) = {
+            let Some(mut s) = self.still(session) else { return true };
+            let due = |s: &State, i: usize| {
+                let c = &s.kept.changes[i];
+                let p = c.what.part();
+                c.after.max(s.pace(p).hold) <= now && s.first(i) && allows(session.allowed, p) && s.ready(c)
+            };
+            let Some(i) = (0..s.kept.changes.len()).find(|i| due(&s, *i)) else { return false };
+            let stage = s.kept.changes[i].stage;
+            if stage == Stage::Waiting {
+                let mut what = s.kept.changes[i].what.clone();
+                if let What::AddTask { list, title, before, .. } = &mut what {
+                    let Some(l) = s.lists.get(list) else {
+                        self.give_up(&mut s, i, "The list is not there any more.");
+                        return true;
+                    };
+                    *before = l.tasks.iter().filter(|t| t.1.title == *title).map(|t| t.0.clone()).collect();
+                }
+                s.kept.changes[i].what = what;
+                // Before it goes out, or nobody would know after a crash.
+                s.kept.changes[i].stage = Stage::Sent;
+                if self.save(&s).is_err() {
+                    let c = &mut s.kept.changes[i];
+                    (c.stage, c.after) = (Stage::Waiting, now + MINUTE);
+                    return true;
+                }
+            }
+            (s.kept.changes[i].n, stage, s.kept.changes[i].what.clone())
+        };
+        let api = self.api(session);
+        let result = if stage == Stage::Waiting { outbox::send(&api, &what) } else { outbox::look(&api, &what) };
+        let Some(mut s) = self.still(session) else { return true };
+        let Some(i) = s.kept.changes.iter().position(|c| c.n == n) else { return true };
+        match result {
+            Ok(Done::Yes(v)) => self.settle(&mut s, i, &v),
+            Ok(Done::Gone) => match what {
+                What::DeleteTask { .. } | What::DeleteEvent { .. } | What::Read { .. } | What::Archive { .. } => self.settle(&mut s, i, &Value::Null),
+                _ => {
+                    self.settle(&mut s, i, &Value::Null);
+                    s.say("Not changed", about(&what, "It was deleted in the meantime."), now);
+                }
+            },
+            Ok(Done::NotYet(version)) => {
+                let c = &mut s.kept.changes[i];
+                (c.stage, c.tries) = (Stage::Waiting, c.tries + 1);
+                if let (Some(v), What::SetEvent { etag, .. } | What::DeleteEvent { etag, .. }) = (version, &mut c.what) {
+                    *etag = v;
+                }
+                if c.tries >= MOST_TRIES {
+                    self.give_up(&mut s, i, "Google did not take it.");
+                }
+            }
+            Ok(Done::Clash) => {
+                s.paces[index(Part::Calendar)].last = 0;
+                self.give_up(&mut s, i, "It was changed elsewhere in the meantime, and that was kept.");
+            }
+            Err(f) => {
+                // Surely not done, if it was only now that it should be.
+                if stage == Stage::Waiting && !unclear(&f) {
+                    s.kept.changes[i].stage = Stage::Waiting;
+                }
+                match f {
+                    _ if self.all_over(&mut s, &f) => {}
+                    Fail::Lost | Fail::Server | Fail::Odd => {
+                        let c = &mut s.kept.changes[i];
+                        c.fails += 1;
+                        // It may still be on its way, so not at once.
+                        c.after = now + pause(c.fails, (self.world.chance)()).max(5000);
+                    }
+                    Fail::Wait(_) | Fail::NotAllowed | Fail::NotOn => s.paces[index(what.part())].failed(&f, now, (self.world.chance)()),
+                    _ => self.give_up(&mut s, i, "Google refused it."),
+                }
+            }
+        }
+        // If this fails, the change is looked up once more after a restart, which does no harm.
+        let _ = self.save(&s);
+        true
+    }
+
+    fn give_up(&self, s: &mut State, i: usize, why: &str) {
+        let c = s.kept.changes.remove(i);
+        // What builds on it cannot be done either.
+        if matches!(c.what, What::AddTask { .. } | What::AddEvent { .. }) {
+            s.kept.changes.retain(|o| o.what.id() != c.what.id());
+        }
+        s.say("Not changed", about(&c.what, why), self.now());
+    }
+
+    /// It is done. What Google has said about it counts at once, not only after the next look.
+    fn settle(&self, s: &mut State, i: usize, v: &Value) {
+        let zone = self.world.zone;
+        let what = s.kept.changes.remove(i).what;
+        let old = what.id().to_string();
+        match &what {
+            What::Read { id, read: true } => s.inbox.drop_where(|m| m.id == *id),
+            // It belongs into the list again, and only Gmail knows how it looks.
+            What::Read { read: false, .. } => s.paces[index(Part::Mail)].last = 0,
+            What::Archive { thread, .. } => s.inbox.drop_where(|m| m.thread == *thread),
+            What::AddTask { list, .. } | What::SetTask { list, .. } if !v.is_null() => {
+                s.lists.entry(list.clone()).or_default().put(v);
+            }
+            What::AddTask { list, id, .. } | What::SetTask { list, id, .. } | What::DeleteTask { list, id } => {
+                s.lists.get_mut(list).map(|l| l.tasks.remove(id));
+                s.ticked.remove(id);
+            }
+            What::AddEvent { calendar, .. } | What::SetEvent { calendar, .. } if !v.is_null() => {
+                s.calendars.get_mut(calendar).iter_mut().for_each(|c| c.put(v, zone));
+            }
+            What::AddEvent { calendar, id, .. } | What::SetEvent { calendar, id, .. } | What::DeleteEvent { calendar, id, .. } => {
+                s.calendars.get_mut(calendar).map(|c| c.events.remove(id));
+            }
+        }
+        let (new, version) = (v["id"].as_str().unwrap_or(&old), v["etag"].as_str());
+        if let Some(t) = s.ticked.remove(&old) {
+            s.ticked.insert(new.into(), t);
+        }
+        s.kept.changes.iter_mut().filter(|c| c.what.part() == what.part()).for_each(|c| c.what.follow(&old, new, version));
+    }
+}
+
+const READ_ONLY: No = No("read_only", "This calendar cannot be changed from here.");
+
+fn about(what: &What, why: &str) -> String {
+    match what.title() {
+        Some(t) => format!("{t}\n{why}"),
+        None => why.into(),
+    }
+}
+fn new_id() -> Result<String, No> {
+    Ok(random::<16>().map_err(|_| No("internal", "Windows gave no random number."))?.iter().map(|b| format!("{b:02x}")).collect())
+}
+fn name(title: &str) -> Result<String, No> {
+    Some(plain(title, 200)).filter(|t| !t.is_empty()).ok_or(No("bad_input", "It needs a title."))
+}
+fn ends(start: Moment, end: Moment) -> Result<Moment, No> {
+    let fine = match (start, end) {
+        (Moment::At(a), Moment::At(b)) => a <= b,
+        (Moment::Day(a), Moment::Day(b)) => a < b,
+        _ => false,
+    };
+    fine.then_some(end).ok_or(No("bad_input", "It has to end after it starts, and both have a time or neither."))
+}
+/// One that can be changed without anybody else hearing of it.
+fn own_event(s: &State, calendar: &str, id: &str, zone: Zone) -> Result<Event, No> {
+    let a = s.events(zone).into_iter().find(|a| (a.calendar.as_str(), a.event.id.as_str()) == (calendar, id)).ok_or(NOT_THERE)?;
+    if !a.writable {
+        return Err(READ_ONLY);
+    }
+    if a.event.guests {
+        return Err(No("guests", "Others are invited. Change it in Google Calendar."));
+    }
+    Ok(a.event)
+}
+
+/// For whoever has to say it in a call.
+pub fn refused(r: Refusal) -> mantel_protocol::Outcome {
+    mantel_protocol::Outcome::failed(r.code(), r.text())
+}

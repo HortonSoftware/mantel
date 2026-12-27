@@ -9,6 +9,10 @@ publish = false
 [lib]
 name = "mantel_google"
 
+[[bin]]
+name = "mantel-google"
+path = "src/main.rs"
+
 [dependencies]
 mantel-protocol.workspace = true
 # The window in which the person enters their project.

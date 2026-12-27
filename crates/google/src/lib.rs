@@ -9,15 +9,20 @@
 //!
 //! Nothing here writes a log, so nothing private can end up in one.
 
+pub mod alarm;
 pub mod api;
 pub mod calendar;
+pub mod engine;
 pub mod http;
 pub mod keep;
 pub mod mail;
+pub mod module;
 pub mod outbox;
+pub mod show;
 pub mod sign;
 pub mod tasks;
 pub mod when;
+pub mod window;
 
 /// The id in the manifest.
 pub const ID: &str = "google";

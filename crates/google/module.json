@@ -1,0 +1,79 @@
+{
+  "id": "google",
+  "name": "Google",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-google.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "set_up", "about": "Opens the window for the client ID and secret.", "input": { "type": "object", "additionalProperties": false } },
+    {
+      "name": "set_client",
+      "about": "Takes the client ID and secret of your Google project.",
+      "input": { "type": "object", "required": ["id", "secret"], "additionalProperties": false, "properties": { "id": { "type": "string", "maxLength": 512 }, "secret": { "type": "string", "maxLength": 512 } } },
+      "sensitive": true
+    },
+    { "name": "sign_in", "about": "Signs in to Google in the browser, and answers when that has ended.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "cancel_sign_in", "about": "Stops waiting for the browser.", "input": { "type": "object", "additionalProperties": false } },
+    {
+      "name": "sign_out",
+      "about": "Withdraws the sign-in and deletes what is kept, also changes that Google has not got yet. With client the client ID and secret, too.",
+      "input": { "type": "object", "additionalProperties": false, "properties": { "client": { "type": "boolean", "default": false } } },
+      "destructive": true
+    },
+    { "name": "refresh", "about": "Looks for news now.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "hide", "about": "Takes a notice away. Nothing changes at Google.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }, "sensitive": true },
+    { "name": "mark_read", "about": "Marks a mail as read.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 } } }, "sensitive": true },
+    { "name": "mark_unread", "about": "Marks a mail as unread.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 } } }, "sensitive": true },
+    { "name": "archive", "about": "Takes the conversation of a mail out of the inbox.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }, "sensitive": true },
+    { "name": "open_mail", "about": "Opens a mail in the browser.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }, "sensitive": true },
+    { "name": "open_event", "about": "Opens an event in the browser.", "input": { "type": "object", "required": ["calendar", "id"], "properties": { "calendar": { "type": "string" }, "id": { "type": "string" } } }, "sensitive": true },
+    { "name": "open_task", "about": "Opens a task in the browser.", "input": { "type": "object", "required": ["list", "id"], "properties": { "list": { "type": "string" }, "id": { "type": "string" } } }, "sensitive": true },
+    {
+      "name": "tick_task",
+      "about": "Ticks a task, or takes the tick back.",
+      "input": { "type": "object", "required": ["list", "id", "value"], "properties": { "list": { "type": "string" }, "id": { "type": "string" }, "value": { "type": "boolean" } } },
+      "sensitive": true
+    },
+    {
+      "name": "add_task",
+      "about": "Adds a task, for a day such as 2026-12-27 or for none.",
+      "input": { "type": "object", "required": ["title"], "additionalProperties": false, "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "due": { "type": "string" }, "list": { "type": "string" } } },
+      "sensitive": true
+    },
+    {
+      "name": "change_task",
+      "about": "Changes the title or the day of a task. An empty day takes it away.",
+      "input": { "type": "object", "required": ["list", "id"], "additionalProperties": false, "properties": { "list": { "type": "string" }, "id": { "type": "string" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "due": { "type": "string" } } },
+      "sensitive": true
+    },
+    {
+      "name": "delete_task",
+      "about": "Deletes a task.",
+      "input": { "type": "object", "required": ["list", "id"], "additionalProperties": false, "properties": { "list": { "type": "string" }, "id": { "type": "string" } } },
+      "destructive": true,
+      "sensitive": true
+    },
+    {
+      "name": "add_event",
+      "about": "Adds an event. Times are like 2026-12-27T16:00, or 2026-12-27 for whole days, with the day after the last as the end.",
+      "input": { "type": "object", "required": ["title", "start"], "additionalProperties": false, "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "start": { "type": "string" }, "end": { "type": "string" }, "calendar": { "type": "string" } } },
+      "sensitive": true
+    },
+    {
+      "name": "change_event",
+      "about": "Changes the title or the time of an event without guests.",
+      "input": { "type": "object", "required": ["calendar", "id"], "additionalProperties": false, "properties": { "calendar": { "type": "string" }, "id": { "type": "string" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "start": { "type": "string" }, "end": { "type": "string" } } },
+      "sensitive": true
+    },
+    {
+      "name": "delete_event",
+      "about": "Deletes an event without guests.",
+      "input": { "type": "object", "required": ["calendar", "id"], "additionalProperties": false, "properties": { "calendar": { "type": "string" }, "id": { "type": "string" } } },
+      "destructive": true,
+      "sensitive": true
+    }
+  ],
+  "events": [{ "name": "items", "about": "What it shows in the bar." }],
+  "needs": [{ "what": "network", "why": "To talk to Google." }]
+}
