@@ -4,15 +4,17 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** The one thread of the desk. `stir` keeps the phone from falling asleep in the middle of something. */
-class Loop(val desk: Desk, private val now: () -> Long, private val stir: () -> Unit = {}) {
+/**
+ * The one thread of the desk. `stir` keeps the phone from falling asleep in the middle of something. The door calls it for
+ * what is said or heard and for nothing else: some notifications change every second, and most of that is not for the PC.
+ */
+class Loop(val desk: Desk, private val now: () -> Long, val stir: () -> Unit = {}) {
     private val thread = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     private var next: ScheduledFuture<*>? = null
     /** Closes the line that is open. */
     var hangUp: () -> Unit = {}
 
     fun run(what: (Desk) -> Unit) {
-        stir()
         runCatching {
             thread.execute {
                 what(desk)

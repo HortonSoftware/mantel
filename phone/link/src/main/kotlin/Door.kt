@@ -16,7 +16,7 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.Semaphore
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
@@ -69,13 +69,18 @@ class Door(
     private val provider: Provider? = null,
 ) {
     private val us = sha256(certificate.encoded)
-    private val busy = Semaphore(4)
+    /** Those that have not shown yet who they are, the oldest first. */
+    private val callers = ArrayList<Socket>()
+    /** For what has a time limit. */
+    private val clock = ScheduledThreadPoolExecutor(1) { r -> Thread(r, "limits").apply { isDaemon = true } }.apply { removeOnCancelPolicy = true }
     private var server: ServerSocket? = null
     @Volatile private var line: Line? = null
     @Volatile var pairing: Pairing = Pairing.Off
         private set
     private var until = 0L
     private var answer: CompletableFuture<Boolean>? = null
+    /** The line that `answer` is about. */
+    private var asking: Line? = null
 
     val port get() = server?.localPort ?: 0
     val open get() = server?.isClosed == false
@@ -107,7 +112,12 @@ class Door(
             while (!s.isClosed) {
                 val socket = try { s.accept() } catch (_: IOException) { if (s.isClosed) break else { Thread.sleep(1000); continue } }
                 // On the network of a phone company nobody has a reason to call.
-                if (!near(socket.inetAddress) || !busy.tryAcquire()) { socket.quietly(); continue }
+                if (!near(socket.inetAddress)) { socket.quietly(); continue }
+                // Always room for a new one, or strangers could keep the PC out.
+                synchronized(callers) {
+                    callers += socket
+                    if (callers.size > CALLERS) callers.removeAt(leaves(callers.map { it.inetAddress })) else null
+                }?.quietly()
                 thread(name = "line", isDaemon = true) { greet(context, socket) }
             }
         }
@@ -118,13 +128,26 @@ class Door(
         hangUp()
     }
     fun hangUp() { line?.close() }
+    /** The person does not want the PC any more. It is told, if it is there. */
+    fun forget() {
+        pins.write(null)
+        loop.run {
+            val l = line ?: return@run
+            line = null
+            it.closed()
+            l.say(JSONObject().put("kind", "forget"))
+            // The PC hangs up when it has read that. Doing it first could throw the word away on the way.
+            clock.schedule(l::close, 5, TimeUnit.SECONDS)
+        }
+    }
 
     private fun greet(context: SSLContext, socket: Socket) {
-        var known = false
+        // For all of it until we know who it is. A limit for each read would let somebody go on for ever, byte by byte.
+        val limit = clock.schedule({ socket.quietly() }, 10, TimeUnit.SECONDS)
+        fun known() { synchronized(callers) { callers -= socket } }
         try {
             tune(socket)
             socket.tcpNoDelay = true
-            socket.soTimeout = 10_000
             val s = context.socketFactory.createSocket(socket, socket.inetAddress.hostAddress, socket.port, true) as SSLSocket
             s.useClientMode = false
             s.needClientAuth = true
@@ -139,19 +162,19 @@ class Door(
                     print != pins.read()?.print -> l.last("refused", "unknown")
                     first.optInt("version") != VERSION -> l.last("refused", "version")
                     else -> {
-                        known = true
-                        busy.release()
-                        s.soTimeout = 0
+                        known()
+                        limit.cancel(false)
                         talk(l, first)
                     }
                 }
-                "pair" -> pair(l, print, first)
+                "pair" -> pair(l, print, first, ::known) { limit.cancel(false) }
             }
         } catch (_: IOException) {
         } catch (_: JSONException) {
         } finally {
             socket.quietly()
-            if (!known) busy.release()
+            limit.cancel(false)
+            known()
         }
     }
 
@@ -161,12 +184,15 @@ class Door(
         before?.close()
         l.write()
         loop.run {
+            // Replaced or forgotten meanwhile.
+            if (line !== l || pins.read() == null) { l.close(); return@run }
             loop.hangUp = l::close
-            it.open(hello, l::say)
+            it.open(hello) { m -> loop.stir(); l.say(m) }
         }
         try {
             while (true) {
                 val m = l.hear() ?: break
+                loop.stir()
                 loop.run { if (line === l) it.hear(m) }
             }
         } finally {
@@ -180,6 +206,7 @@ class Door(
     /** The person waits for a PC. */
     fun pair() {
         synchronized(this) {
+            drop()
             answer = null
             until = System.nanoTime() + PATIENCE * 1_000_000_000
             pairing = Pairing.Waiting
@@ -190,13 +217,25 @@ class Door(
     fun say(same: Boolean) {
         synchronized(this) {
             val p = pairing
-            if (!same) pairing = Pairing.Off else if (p is Pairing.Compare && p.code.isNotEmpty()) pairing = Pairing.Said(p.code) else return
-            answer?.complete(same)
+            if (!same) {
+                drop()
+                pairing = Pairing.Off
+            } else if (p is Pairing.Compare && p.code.isNotEmpty()) {
+                pairing = Pairing.Said(p.code)
+                answer?.complete(true)
+            } else return
         }
         changed()
     }
+    /** Ends the pairing that goes on, if there is one. */
+    private fun drop() {
+        answer?.complete(false)
+        // We have said yes already, and there is no taking it back but by hanging up.
+        if (pairing is Pairing.Said) asking?.close()
+    }
 
-    private fun pair(l: Line, print: String, first: JSONObject) {
+    /** `chosen`: the person waits for this one. `through`: it has said all that needs no person. */
+    private fun pair(l: Line, print: String, first: JSONObject, chosen: () -> Unit, through: () -> Unit) {
         if (first.optInt("version") != VERSION) return l.last("refused", "version")
         val said = CompletableFuture<Boolean>()
         synchronized(this) {
@@ -204,15 +243,17 @@ class Door(
             if (!waiting()) return l.last("refused", "closed")
             pairing = Pairing.Compare("", "")
             answer = said
+            asking = l
         }
+        chosen()
         var done = false
         try {
-            l.timeout(10_000)
             val pc = print.unhex()!!
             val number = ByteArray(32).also { SecureRandom().nextBytes(it) }
             l.now(JSONObject().put("kind", "commit").put("name", name).put("hash", Codes.commit(pc, us, number).hex()))
             val theirs = l.hear()?.takeIf { it.optString("kind") == "nonce" }?.optString("value")?.unhex()?.takeIf { it.size == 32 } ?: return
             l.now(JSONObject().put("kind", "nonce").put("value", number.hex()))
+            through()
             val who = first.optString("name").filter { !it.isISOControl() }.take(60).ifBlank { "PC" }
             synchronized(this) {
                 if (answer !== said || pairing !is Pairing.Compare) return
@@ -227,8 +268,14 @@ class Door(
                 if (!same) l.close()
             }
             if (l.hear()?.optString("kind") == "same" && said.get(PATIENCE, TimeUnit.SECONDS)) {
-                pins.write(Pin(print, who))
-                done = true
+                synchronized(this) {
+                    // The person may have changed their mind since they said yes.
+                    if (answer !== said || pairing !is Pairing.Said) return
+                    pins.write(Pin(print, who))
+                    done = true
+                    pairing = Pairing.Off
+                }
+                changed()
                 // Whoever was paired before is not any more.
                 hangUp()
                 // The PC hangs up when it has heard our word, too.
@@ -240,6 +287,7 @@ class Door(
             said.complete(false)
             // The person may be waiting for another PC already.
             val ours = synchronized(this) {
+                if (asking === l) asking = null
                 // Off: the person did not want to, and knows.
                 (answer === said).also { if (it) pairing = if (done || pairing == Pairing.Off) Pairing.Off else Pairing.Failed }
             }
@@ -250,6 +298,11 @@ class Door(
     companion object {
         /** In seconds. */
         const val PATIENCE = 180L
+        /** So many may be at the door at the same time. */
+        const val CALLERS = 8
+
+        /** Which of the callers has to go: the oldest from the address that has the most. So one device alone only pushes out itself. */
+        fun leaves(from: List<InetAddress>): Int = from.indexOf(from.groupBy { it }.maxBy { it.value.size }.key)
 
         /** From a home network, or a private one over the internet. */
         fun near(a: InetAddress): Boolean {

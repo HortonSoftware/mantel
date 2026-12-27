@@ -110,7 +110,8 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
 ## How it works
 
 - **The phone listens** on port 28417 and the PC calls, so Windows never asks about its firewall. The phone hangs up on addresses that
-  are neither of a home nor of a private network.
+  are neither of a home nor of a private network. Whoever calls has ten seconds to show who it is, and of more than eight that have not
+  yet, one has to go: the oldest from the address with the most.
 - **TLS 1.3 with a certificate on both sides**, each made on its device. Pairing remembers the other's certificate, and nobody else gets
   past the handshake. The PC uses rustls, the phone the TLS that Android has.
 - **The six digits** follow the order of Bluetooth's Numeric Comparison: the phone is bound to a random number before the PC says its own.
@@ -120,7 +121,8 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
   The PC tries at once when an address of its own comes or goes.
 - **Dismissed while the phone is away**: said again when it is back. That is only in memory, so it is lost when the module ends.
 - **To be reachable in its sleep** the app is on Android's list of apps that may work in the background, keeps a visible service (*Ready
-  for the PC*, silent), and holds the phone awake for three seconds whenever something is said.
+  for the PC*, silent), and holds the phone awake for three seconds whenever something is said or heard. What is left
+  out does not keep it awake.
 
 ## Building the app
 

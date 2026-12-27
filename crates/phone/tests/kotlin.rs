@@ -9,7 +9,7 @@ use mantel_phone::engine::Engine;
 use mantel_phone::module;
 use mantel_phone::pair::pair;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -64,8 +64,9 @@ fn until(what: &str, f: impl Fn() -> bool) {
     }
 }
 
-fn both(android: bool) {
-    let folder = std::env::temp_dir().join(format!("mantel-phone-kotlin-{android}-{}", std::process::id()));
+/// Both of them, paired and connected, the port of the phone and the folder of the PC.
+fn paired(android: bool) -> (Arc<Engine>, Phone, String, PathBuf) {
+    let folder = std::env::temp_dir().join(format!("mantel-phone-kotlin-{android}-{}-{:?}", std::process::id(), std::thread::current().id()));
     std::fs::create_dir_all(&folder).unwrap();
     let engine = Arc::new(Engine::open(folder.clone(), "PC".into()).unwrap());
     module::run_by(&engine);
@@ -97,8 +98,13 @@ fn both(android: bool) {
         pairing.join().unwrap().unwrap()
     });
     engine.paired(found).unwrap();
-    let shown = || engine.with(|s| s.desk.notices().map(|h| (h.notice.title.clone(), h.card)).collect::<Vec<_>>());
     until("the link", || engine.with(|s| s.desk.up && s.desk.access == Some(true)));
+    (engine, phone, port, folder)
+}
+
+fn both(android: bool) {
+    let (engine, mut phone, port, folder) = paired(android);
+    let shown = || engine.with(|s| s.desk.notices().map(|h| (h.notice.title.clone(), h.card)).collect::<Vec<_>>());
 
     // Gone here and gone there.
     phone.tell("post a Boat at noon");
@@ -151,4 +157,15 @@ fn the_app_and_the_pc_understand_each_other() {
 #[ignore = "needs Java and the app, see above"]
 fn also_with_the_tls_of_android() {
     both(true);
+}
+#[test]
+#[ignore = "needs Java and the app, see above"]
+fn forgotten_on_the_phone_is_forgotten_here() {
+    let (engine, mut phone, _, folder) = paired(true);
+    phone.tell("post a Boat");
+    until("a new one", || engine.with(|s| s.desk.notices().count()) == 1);
+    phone.tell("forget");
+    until("the word of the phone", || engine.with(|s| s.kept.phone.is_none()));
+    assert!(engine.with(|s| !s.desk.up && s.desk.notices().count() == 0 && s.trouble.is_none()));
+    let _ = std::fs::remove_dir_all(folder);
 }

@@ -2,10 +2,14 @@ package app.mantel.phone.link
 
 import org.conscrypt.Conscrypt
 import org.json.JSONObject
+import java.io.IOException
 import java.net.InetAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.security.Provider
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.concurrent.CountDownLatch
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocket
@@ -108,6 +112,82 @@ class Doors {
         assertNull(phone.pin)
         // And only one try each time that the person asks for it.
         assertFalse(runCatching { val r = Pc(port, pc); r.say("""{"kind":"pair","version":1,"name":"PC"}"""); r.hear()!!.getString("kind") }.getOrNull() == "commit")
+    }
+
+    @Test fun cancelledAfterSameIsNotPaired() = each { phone, port ->
+        // Cancel, and Pair again in its place.
+        for (instead in listOf({ phone.door.say(false) }, { phone.door.pair() })) {
+            val (p, _) = phone.pairing(port)
+            until { (phone.door.pairing as? Pairing.Compare)?.code?.isNotEmpty() == true }
+            phone.door.say(true)
+            assertEquals("same", p.hear()!!.getString("kind"))
+            instead()
+            val now = phone.door.pairing
+            runCatching { p.say("""{"kind":"same"}""") }
+            assertNull(runCatching { p.hear() }.getOrNull(), "the line ends")
+            Thread.sleep(100)
+            assertNull(phone.pin)
+            assertEquals(now, phone.door.pairing)
+        }
+    }
+
+    @Test fun strangersDoNotKeepThePcOut() = each { phone, port ->
+        phone.pin = Pin(print(pc.certificate), "PC")
+        val start = System.nanoTime()
+        // Each begins a TLS record and then says one byte now and then.
+        val strangers = List(12) { Socket(InetAddress.getByName("127.0.0.1"), port).apply { soTimeout = 1; getOutputStream().write(byteArrayOf(22, 3, 1, 2, 0, 1)) } }
+        Thread.sleep(200)
+        val p = Pc(port, pc)
+        p.say(hello)
+        assertEquals("hello", p.hear()!!.getString("kind"))
+        // Slow ones are not waited for, however often they say something.
+        fun gone(s: Socket) = try { s.getOutputStream().write(0); s.getInputStream().read() < 0 } catch (_: SocketTimeoutException) { false } catch (_: IOException) { true }
+        val left = strangers.toMutableList()
+        while (left.isNotEmpty()) {
+            check(System.nanoTime() - start < 15_000_000_000) { "${left.size} are still there" }
+            left.removeAll(::gone)
+            Thread.sleep(500)
+        }
+        p.say("""{"kind":"ping","n":1}""")
+        assertEquals("pong", p.hear("pong").getString("kind"), "the PC stays")
+        p.socket.close()
+    }
+
+    @Test fun awakeOnlyForWhatIsSaidOrHeard() = each { phone, port ->
+        fun post(key: String, title: String, leftOut: Boolean) = phone.loop.run { it.posted(Seen(key, "example.mail", "Mail", title, "", 1, leftOut = leftOut)) }
+        fun settled() = CountDownLatch(1).let { l -> phone.loop.run { l.countDown() }; l.await(); phone.stirred.get() }
+        repeat(10) { post("speed", "$it", true) }
+        post("a", "Boat", false)
+        assertEquals(0, settled(), "nobody is there")
+        phone.pin = Pin(print(pc.certificate), "PC")
+        val p = Pc(port, pc)
+        p.say(hello)
+        p.hear("all")
+        val before = settled()
+        assertTrue(before > 0)
+        repeat(10) { post("speed", "$it", true) }
+        assertEquals(before, settled(), "left out")
+        post("a", "Boats", false)
+        assertEquals("Boats", p.hear("posted").getJSONObject("notice").getString("title"))
+        assertEquals(before + 1, settled())
+        p.say("""{"kind":"got","n":1}""")
+        until { phone.stirred.get() == before + 2 }
+        p.socket.close()
+    }
+
+    @Test fun forgottenHereIsSaidThere() = each { phone, port ->
+        phone.pin = Pin(print(pc.certificate), "PC")
+        val p = Pc(port, pc)
+        p.say(hello)
+        p.hear("all")
+        phone.door.forget()
+        assertNull(phone.pin)
+        assertEquals("forget", p.hear()!!.getString("kind"))
+        until { phone.desk.pc == null }
+        // What comes after is not for a PC that is not ours any more, also while the line is still open.
+        phone.loop.run { it.posted(Seen("k", "example.mail", "Mail", "Boat", "", 3)) }
+        assertNull(p.hear(), "and the phone hangs up if the PC does not")
+        p.socket.close()
     }
 
     @Test fun nobodyElseGetsIn() = each { phone, port ->

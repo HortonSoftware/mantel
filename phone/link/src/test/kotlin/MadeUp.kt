@@ -7,6 +7,7 @@ import java.security.KeyStore
 import java.security.Provider
 import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.KeyManager
 import javax.net.ssl.KeyManagerFactory
 
@@ -36,6 +37,8 @@ class Made {
 class MadeUpPhone(provider: Provider? = null, made: Made = Made(), val tell: (String) -> Unit = {}) : Phone {
     @Volatile var pin: Pin? = null
     @Volatile var deaf = false
+    /** How often the phone was kept awake. */
+    val stirred = AtomicInteger()
     val lines = CopyOnWriteArrayList<String>()
     override val name = "Made-up phone"
     override fun addresses() = listOf("127.0.0.1:${door.port}")
@@ -53,7 +56,7 @@ class MadeUpPhone(provider: Provider? = null, made: Made = Made(), val tell: (St
     private fun say(s: String) { if (lines.lastOrNull() != s) { lines += s; tell(s) } }
 
     val desk = Desk(this, Record(null, System::currentTimeMillis))
-    val loop = Loop(desk, ::run)
+    val loop = Loop(desk, ::run) { stirred.incrementAndGet() }
     val door: Door = Door(loop, object : Pins {
         override fun read() = pin
         override fun write(pin: Pin?) { this@MadeUpPhone.pin = pin }
@@ -88,6 +91,7 @@ fun main() {
             "different" -> phone.door.say(false)
             "post" -> phone.loop.run { it.posted(Seen(w[1], "example.mail", "Mail", w[2], "", System.currentTimeMillis())) }
             "remove" -> phone.loop.run { it.removed(w[1]) }
+            "forget" -> phone.door.forget()
             "hangup" -> phone.door.hangUp()
             "close" -> phone.door.close()
             "open" -> phone.start(w[1].toInt())

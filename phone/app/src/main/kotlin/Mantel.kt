@@ -123,10 +123,7 @@ class Mantel : Application(), Phone {
         door?.close()
         if (was) open()
     }
-    fun forget() {
-        pins.write(null)
-        door?.hangUp()
-    }
+    fun forget() { door?.forget() ?: pins.write(null) }
 
     /** What was said and never arrived ends the line, and not only after a quarter of an hour. */
     private fun tune(s: Socket) {
@@ -168,7 +165,10 @@ class Mantel : Application(), Phone {
     override fun endTrial() = TRIALS.forEach { notifications.cancel(it, 1) }
     override fun run() = SystemClock.elapsedRealtime()
     override fun changed() { main.post { screen?.invoke() } }
-    override fun forgotten() = forget()
+    override fun forgotten() {
+        pins.write(null)
+        door?.hangUp()
+    }
 
     fun mayListen() = notifications.isNotificationListenerAccessGranted(ComponentName(this, Listener::class.java))
 

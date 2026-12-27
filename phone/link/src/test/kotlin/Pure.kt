@@ -75,6 +75,13 @@ class Pure {
         far.forEach { assertFalse(Door.near(InetAddress.getByName(it)), it) }
     }
 
+    @Test fun oneDeviceAloneOnlyPushesOutItself() {
+        fun leaves(vararg last: Int) = Door.leaves(last.map { InetAddress.getByName("192.0.2.$it") })
+        assertEquals(1, leaves(7, 8, 8, 8))
+        assertEquals(0, leaves(8, 8, 8, 7))
+        assertEquals(0, leaves(5, 6, 8, 7), "the oldest if all are alike")
+    }
+
     @Test fun theRecordStaysAndDoesNotGrowForEver() {
         val f = Files.createTempFile("mantel-phone", ".jsonl").toFile()
         val r = Record(f) { 7 }
