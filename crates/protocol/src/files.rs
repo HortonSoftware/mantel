@@ -19,8 +19,8 @@ pub const COPY: &str = "copy";
 pub const DELETE: &str = "delete";
 /// How many a topic has at most. More of them would go out again with every new one.
 pub const LATEST: usize = 200;
-/// How many can be asked for at once, so that the answer fits on a line.
-pub const PAGE: usize = 1000;
+/// How many can be asked for at once, so that the answer fits on a line even with long paths.
+pub const PAGE: usize = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

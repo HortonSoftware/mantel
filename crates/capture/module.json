@@ -8,7 +8,7 @@
   "commands": [
     { "name": "shoot", "about": "Freezes the screens and lets the person choose a part, draw on it, and copy, save or pin it.", "input": { "type": "object" } },
     { "name": "draw", "about": "Opens a picture to draw on it. What is saved is a new picture, and the first stays as it was.", "input": { "type": "object", "required": ["path"], "properties": { "path": { "type": "string" } } } },
-    { "name": "files.list", "about": "Lists saved pictures, newest first.", "input": { "type": "object", "required": ["limit"], "properties": { "before": { "type": "integer" }, "limit": { "type": "integer", "minimum": 1, "maximum": 1000 } } } },
+    { "name": "files.list", "about": "Lists saved pictures, newest first.", "input": { "type": "object", "required": ["limit"], "properties": { "before": { "type": "integer" }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } } } },
     { "name": "copy", "about": "Copies a saved picture.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
     { "name": "show", "about": "Shows a saved picture in its folder.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
     { "name": "delete", "about": "Deletes a saved picture.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } }, "destructive": true }

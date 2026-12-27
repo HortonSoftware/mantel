@@ -255,7 +255,7 @@ Something that has happened, in the history of notifications. What goes on right
 A module that makes files, such as pictures or videos, owns them and its own list of them. Others, such as the library, read these and keep nothing.
 
 - The event `files`: the newest first, at most 200, with `count` for how many there are in all.
-- `files.list` with `{"before":41,"limit":500}` for older ones: those after the file with the id 41. Without `before` from the newest on. `limit` is at most 1000. It answers with `files` alone; fewer than asked for means that there are no more. If 41 is not there any more it fails with `gone`.
+- `files.list` with `{"before":41,"limit":500}` for older ones: those after the file with the id 41. Without `before` from the newest on. `limit` is at most 500. It answers with `files` alone; fewer than asked for means that there are no more. If 41 is not there any more it fails with `gone`.
 - `show` (in its folder), `copy` and `delete`, each with `{"id":41}`. `delete` is `destructive`. If the file is not there any more they fail with `gone`.
 
 ```json files

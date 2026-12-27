@@ -173,6 +173,13 @@ impl State {
         self.keyboard = keys;
     }
 
+    /// Put the focus on one of a list or a grid by its place, also if that is not on the record yet or far from the view.
+    pub fn go_to(&mut self, group: impl Into<Id>, i: usize, keys: bool) {
+        self.focus = None;
+        self.seek = Some((group.into(), i));
+        self.keyboard = keys;
+    }
+
     /// After every pass over the view. True if the view has to be passed over again.
     #[must_use]
     pub fn settle<A>(&mut self, rec: &Record<A>) -> bool {

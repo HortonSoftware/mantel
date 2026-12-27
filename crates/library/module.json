@@ -1,0 +1,15 @@
+{
+  "id": "library",
+  "name": "Library",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-library.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "open", "about": "Opens the library, or one picture or video in it.", "input": { "type": "object", "properties": { "module": { "type": "string" }, "id": { "type": "integer" } } } },
+    { "name": "copy", "about": "Copies a picture or video.", "input": { "type": "object", "required": ["module", "id"], "properties": { "module": { "type": "string" }, "id": { "type": "integer" } } } },
+    { "name": "find", "about": "Finds pictures and videos by name and date.", "sensitive": true, "search": true }
+  ],
+  "events": [{ "name": "items", "about": "The latest pictures and videos." }],
+  "needs": [{ "what": "files", "why": "To show pictures and videos of other modules." }, { "what": "clipboard", "why": "To copy several of them." }]
+}

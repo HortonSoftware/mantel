@@ -95,6 +95,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantel-library"
+version = "0.1.0"
+dependencies = [
+ "mantel-kit",
+ "mantel-protocol",
+ "serde_json",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "mantel-protocol"
 version = "0.1.0"
 dependencies = [
