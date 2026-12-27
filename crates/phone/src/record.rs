@@ -74,11 +74,20 @@ fn read(path: &Path) -> Vec<Entry> {
 pub fn print(hours: Option<u64>) -> Result<(), Box<dyn std::error::Error>> {
     let home = match std::env::var_os("MANTEL_HOME") {
         Some(h) => PathBuf::from(h),
-        None => PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("There is no folder of the person.")?).join("Mantel"),
+        // Core has its modules and what they keep in the same folder, wherever that is.
+        None => home_of(&std::env::current_exe()?).map_or_else(|| std::env::var_os("LOCALAPPDATA").map(|l| Path::new(&l).join("Mantel")).ok_or("There is no folder of the person."), Ok)?,
     };
-    let entries = read(&home.join("data").join(crate::ID).join("record.jsonl"));
-    print!("{}", report(&entries, now(), hours));
+    let file = home.join("data").join(crate::ID).join("record.jsonl");
+    if !file.is_file() {
+        return Err(format!("Nothing has been noted yet in {}.", file.display()).into());
+    }
+    print!("{}", report(&read(&file), now(), hours));
     Ok(())
+}
+/// Of `<home>\modules\phone\mantel-phone.exe`.
+fn home_of(program: &Path) -> Option<PathBuf> {
+    let modules = program.parent()?.parent()?;
+    modules.file_name()?.eq_ignore_ascii_case("modules").then(|| modules.parent().map(Path::to_path_buf))?
 }
 
 /// Since the last test was begun, or the last `hours`; without either the last day.
@@ -210,6 +219,12 @@ fn idle(out: &mut String, all: &[Entry], from: u64, now: u64) {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn the_record_is_found_beside_the_program() {
+        assert_eq!(home_of(Path::new(r"C:\Mantel\modules\phone\mantel-phone.exe")), Some(r"C:\Mantel".into()));
+        assert_eq!(home_of(Path::new(r"C:\build\target\release\mantel-phone.exe")), None);
+    }
 
     pub fn line(at: u64, what: What) -> Line {
         Line { n: 0, at, what, ms: None, state: None, trial: false }
