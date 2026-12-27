@@ -1,5 +1,6 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
+use crate::companion::Companion;
 use crate::ext::{self, Told};
 use crate::guard;
 use crate::icons::FACE;
@@ -166,6 +167,7 @@ pub struct App {
     host: isize,
     pub to: Services,
     pub modules: ext::Client,
+    pub core: Companion,
     /// What Core was told about that.
     seen: smooth_core::ext::Seen,
     /// What of it can be seen now.
@@ -294,6 +296,7 @@ impl App {
         let tell = Mutex::new(link.clone());
         let modules = ext::Client::start(PipeName::current().ok(), move |t| tell.lock().unwrap().send(Msg::Module(t)));
         let mut a = App {
+            core: Companion::new(),
             gfx,
             st,
             motion: Motion::default(),
@@ -365,6 +368,10 @@ impl App {
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
+        // A copy that only looks takes nothing, and Core would take keys.
+        if !run.trial {
+            a.core.start();
+        }
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
@@ -2268,6 +2275,8 @@ impl App {
         self.screens.clear();
         if !self.run.trial {
             guard::give_back(Duration::from_secs(2));
+            // Only here: this is the person quitting, not a crash and not the end of the session.
+            self.core.quit(&self.modules);
         }
     }
 
@@ -2305,7 +2314,9 @@ pub fn start(run: Run) -> Result<()> {
         unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
     // For dragging things onto the bar.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
-    App::new(run)?.main_loop();
+    let mut app = App::new(run)?;
+    guard::up();
+    app.main_loop();
     Ok(())
 }
 

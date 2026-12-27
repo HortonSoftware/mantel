@@ -92,7 +92,7 @@ pub fn watch(pid: u32) {
     taskbar::settle();
     // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
     let (code, lived) = code;
-    if (code == PANIC || code >= 0xC000_0000) && lived > 60 && !crate::win::smooth() {
+    if (code == PANIC || code >= 0xC000_0000) && lived > 60 && std::env::var_os(TRIAL).is_none() && !crate::win::smooth() {
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).spawn();
         }
@@ -140,6 +140,22 @@ pub fn alone() -> bool {
         ours
     }
 }
+/// The name of an event, set by `scripts/try.ps1` for a trial: it wants to know when the bar is there, and what comes after
+/// the bar, also after a crash, is the business of the script.
+const TRIAL: &str = "MANTEL_TRIAL";
+
+/// The bar is there.
+pub fn up() {
+    if let Ok(name) = std::env::var(TRIAL) {
+        unsafe {
+            if let Ok(e) = OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(name)) {
+                let _ = SetEvent(e);
+                let _ = CloseHandle(e);
+            }
+        }
+    }
+}
+
 /// Wait for a process to end, but not for longer than that.
 pub fn ended(pid: u32, time: Duration) -> bool {
     unsafe {

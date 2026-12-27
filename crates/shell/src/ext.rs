@@ -6,7 +6,7 @@
 use mantel_protocol::item::Items;
 use mantel_protocol::look::Look;
 use mantel_protocol::message::ItemRef;
-use mantel_protocol::names::{topic, ModuleInput, SearchInput, CORE, ITEMS, LOOK_SET, MODULES, MODULE_MANIFEST};
+use mantel_protocol::names::{topic, ModuleInput, SearchInput, CORE, ITEMS, LOOK_SET, MODULES, MODULE_MANIFEST, QUIT};
 use mantel_protocol::pipe::{connect_when_up, PipeName, Stopper, HELLO_TIME};
 use mantel_protocol::{json, names, Call, Connection, Ended, Handler, Hello, Manifest, Outcome, Role, Update, Value};
 use smooth_core::ext::{self, item::Row, Ask, News};
@@ -129,6 +129,21 @@ impl Client {
         self.inner.lock().searching = ids;
     }
 
+    /// Have Core end with everything it has started. Waits for a conversation until `come` and for the answer until `end`.
+    /// False if nobody answered.
+    pub fn quit_core(&self, come: Instant, end: Instant) -> bool {
+        let conn = {
+            let left = come.saturating_duration_since(Instant::now());
+            let i = self.inner.moved.wait_timeout_while(self.inner.lock(), left, |i| i.conn.is_none()).unwrap_or_else(|e| e.into_inner()).0;
+            i.conn.clone()
+        };
+        conn.is_some_and(|c| c.call(Call::new(CORE, QUIT, Value::Null)).wait_for(end.saturating_duration_since(Instant::now())).is_some())
+    }
+    #[cfg(test)]
+    pub fn quit_core_is_possible(&self) -> bool {
+        self.inner.lock().conn.is_some()
+    }
+
     /// These items can be seen now, and no others.
     pub fn visible(&self, items: Vec<ItemRef>) {
         let conn = {
@@ -237,6 +252,7 @@ impl Inner {
             }
             i.visible.clone()
         };
+        self.moved.notify_all();
         if !visible.is_empty() {
             conn.visible(visible);
         }
