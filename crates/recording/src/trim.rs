@@ -268,10 +268,6 @@ mod tests {
             b
         };
         assert_eq!(bytes(&old, 70), bytes(&new, 10));
-        // The edge next to three seconds is seven milliseconds before the key there, and that is no reason to encode anything.
-        let d = trim(&old, &dir.0.join("before.mp4"), Cut { from: 140, to: 150 }).unwrap();
-        assert!(d.from < 3.0 && d.again == 0);
-        assert_eq!(frames(&dir.0.join("before.mp4"))[0], (0, 90 % 36));
     }
     #[test]
     fn between_keys_only_the_first_pictures_are_encoded_again() {
@@ -310,8 +306,11 @@ mod tests {
         assert_eq!((c.from, c.to), (47, 48));
         assert_eq!(Cut::near(-5.0, 99.0, 10.0), Cut { from: 0, to: 469 });
         assert_eq!(Cut::near(50.0, 99.0, 10.0), Cut { from: 468, to: 469 });
-        // One still picture for all of it.
         let s = |time, len, key| Sample { at: 0, size: 0, time, len, key };
+        // An edge a few milliseconds before a key is no reason to encode anything.
+        let keys = [s(0, 1000, true), s(1000, 1500, false), s(2500, 1500, true), s(4000, 90_000, false)];
+        assert_eq!(Plan::new(&keys, Cut { from: 1, to: 2 }).unwrap(), Plan { first: 2, end: 3, copy: 2 });
+        // One still picture for all of it.
         let still = [s(0, 900_000, true), s(900_000, 90_000, false)];
         assert_eq!(Plan::new(&still, Cut::near(5.0, 6.0, 11.0)).unwrap(), Plan { first: 0, end: 1, copy: 0 });
         assert_eq!(Plan::new(&still, Cut::near(10.5, 11.0, 11.0)).unwrap(), Plan { first: 1, end: 2, copy: 2 });
