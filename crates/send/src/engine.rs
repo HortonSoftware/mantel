@@ -67,7 +67,12 @@ impl Offer {
             if d["mode"].as_str().is_none_or(|m| !m.starts_with("zipfile")) {
                 return Err(Why::Strange);
             }
-            return Ok(Offer { name: place::name(d["dirname"].as_str().ok_or(Why::Strange)?), bytes: n("numbytes")?, files: Some(n("numfiles")?), line: n("zipsize")? });
+            let (bytes, files, line) = (n("numbytes")?, n("numfiles")?, n("zipsize")?);
+            // The person says yes to what they see. The zip file may not take far more of the disk than that.
+            if line > zip::longest(bytes, files) {
+                return Err(Why::Strange);
+            }
+            return Ok(Offer { name: place::name(d["dirname"].as_str().ok_or(Why::Strange)?), bytes, files: Some(files), line });
         }
         Err(Why::NoFile)
     }
@@ -298,9 +303,9 @@ fn receive_by(talk: &mut Talk, folder: &Path, unfinished: &Unfinished, servers: 
             }
             part.finish(&offer.name).map_err(save)?
         }
-        Some(_) => {
+        Some(files) => {
             let into = unfinished.folder(folder).map_err(save)?;
-            zip::unpack(&mut file, into.path(), Limit::announced(offer.bytes), stop)?;
+            zip::unpack(&mut file, into.path(), Limit::announced(offer.bytes, files), stop)?;
             drop((file, part));
             into.finish(&offer.name).map_err(save)?
         }
@@ -690,6 +695,8 @@ mod tests {
             (json!({ "file": { "filename": "a", "filesize": -1 } }), Why::Strange),
             (json!({ "file": { "filesize": 1 } }), Why::Strange),
             (json!({ "directory": { "mode": "tarball", "dirname": "a", "zipsize": 1, "numbytes": 1, "numfiles": 1 } }), Why::Strange),
+            // It would take 3 GB of the disk, and the person would have seen 3 bytes.
+            (json!({ "directory": { "mode": "zipfile/deflated", "dirname": "a", "zipsize": 3_000_000_000u64, "numbytes": 3, "numfiles": 1 } }), Why::Strange),
         ] {
             let (w, b, _t) = wicked(bad);
             assert_eq!(b.ends(), Err(why));

@@ -147,13 +147,25 @@ pub fn pack(items: &[Item], out: Out) -> Result<(), Why> {
 pub struct Limit {
     pub bytes: u64,
     pub files: u64,
+    pub folders: u64,
 }
 impl Limit {
     /// By what was announced, with some room, because programs count differently.
-    pub fn announced(bytes: u64) -> Limit {
-        Limit { bytes: bytes.saturating_add(bytes / 10).saturating_add(16 * 1024 * 1024), files: 200_000 }
+    pub fn announced(bytes: u64, files: u64) -> Limit {
+        let files = files.min(MOST);
+        // Nobody announces folders. There may be empty ones, and many files lie deep.
+        Limit { bytes: roomy(bytes), files: (files + files / 10 + 16).min(MOST), folders: (files * 10 + 1000).min(MOST) }
     }
 }
+fn roomy(bytes: u64) -> u64 {
+    bytes.saturating_add(bytes / 10).saturating_add(16 * 1024 * 1024)
+}
+/// How long a zip file with these contents can be at most. Beside each file stands its name, twice, and what belongs to it.
+pub fn longest(bytes: u64, files: u64) -> u64 {
+    roomy(bytes).saturating_add(files.min(MOST) * 2048)
+}
+/// However many were announced.
+const MOST: u64 = 200_000;
 /// The list of a zip file with so many files is not longer.
 const LIST: u64 = 128 * 1024 * 1024;
 
@@ -277,10 +289,10 @@ pub fn unpack(zip: &mut File, into: &Path, limit: Limit, stop: &Stop) -> Result<
     let bad = || Why::Damaged;
     let save = |e| Why::save(&e);
     let len = zip.metadata().map_err(save)?.len();
-    let (start, size, n) = list(zip, len).filter(|l| l.1 <= LIST && l.2 <= limit.files).ok_or_else(bad)?;
+    let (start, size, n) = list(zip, len).filter(|l| l.1 <= LIST && l.2 <= MOST).ok_or_else(bad)?;
     let all = part(zip, start, size).ok_or_else(bad)?;
     let mut c = Cut(&all);
-    let (mut left, mut names) = (limit.bytes, HashSet::new());
+    let (mut left, mut files, mut names, mut folders) = (limit.bytes, 0, HashSet::new(), HashSet::new());
     for _ in 0..n {
         let e = entry(&mut c).ok_or_else(bad)?;
         // A link could lead out of the folder, and what is behind it would be somebody else's.
@@ -290,11 +302,24 @@ pub fn unpack(zip: &mut File, into: &Path, limit: Limit, stop: &Stop) -> Result<
         let mut parts = place::inside(&e.name).ok_or_else(bad)?;
         let mut to = into.to_path_buf();
         let last = if e.folder { None } else { parts.pop() };
-        parts.iter().for_each(|p| to.push(p));
+        let mut folder = String::new();
+        for p in &parts {
+            to.push(p);
+            folder = format!("{folder}/{}", p.to_lowercase());
+            if !folders.contains(&folder) {
+                folders.insert(folder.clone());
+                if folders.len() as u64 > limit.folders {
+                    return Err(bad());
+                }
+            }
+        }
         fs::create_dir_all(&to).map_err(save)?;
         let Some(last) = last else { continue };
+        files += 1;
+        if files > limit.files {
+            return Err(bad());
+        }
         // Two names that differ only in capitals, or in what was taken out of them, are one to Windows.
-        let folder = parts.join("/").to_lowercase();
         let name = (1..).map(|n| place::numbered(&last, n, false)).find(|n| names.insert(format!("{folder}/{}", n.to_lowercase()))).unwrap_or(last);
         to.push(name);
 
@@ -348,7 +373,7 @@ pub(crate) mod tests {
         fs::write(&file, zip).unwrap();
         (unpack(&mut File::open(file).unwrap(), &to, limit, &Stop::default()), to)
     }
-    const PLENTY: Limit = Limit { bytes: 1 << 20, files: 100 };
+    const PLENTY: Limit = Limit { bytes: 1 << 20, files: 100, folders: 100 };
 
     /// One as others make it, with whatever stands in it.
     pub struct Odd<'a> {
@@ -440,6 +465,29 @@ pub(crate) mod tests {
         let (r, to) = try_it(&s, &zip, PLENTY);
         r.unwrap();
         assert_eq!((names(&to), names(&to.join("d"))), (vec!["d".to_string()], vec!["A.txt".into(), "a (2).txt".into(), "a_.txt".into()]));
+    }
+    #[test]
+    fn no_more_comes_out_than_was_announced() {
+        let s = Scratch::new();
+        let of = |n: usize, name: &dyn Fn(usize) -> String| {
+            let names: Vec<String> = (0..n).map(name).collect();
+            made(&names.iter().map(|n| odd(n, b"")).collect::<Vec<_>>())
+        };
+        let one = Limit::announced(1, 1);
+        assert_eq!(try_it(&s, &of(200, &|i| format!("{i}.txt")), one).0, Err(Why::Damaged), "files");
+        assert_eq!(try_it(&s, &of(1100, &|i| format!("{i}/")), one).0, Err(Why::Damaged), "folders");
+        assert_eq!(try_it(&s, &of(30, &|i| format!("{i}{}", "/a".repeat(60))), one).0, Err(Why::Damaged), "folders of files");
+        // Deep, with empty folders, and with every file in one of its own.
+        assert_eq!(try_it(&s, &of(1, &|_| format!("{}b.txt", "a/".repeat(40))), one).0, Ok(()));
+        assert_eq!(try_it(&s, &of(100, &|i| format!("{i}/")), one).0, Ok(()));
+        assert_eq!(try_it(&s, &of(200, &|i| format!("{i}/a/b.txt")), Limit::announced(0, 200)).0, Ok(()));
+    }
+    #[test]
+    fn many_small_files_are_not_too_long_for_what_is_announced() {
+        let name = "a long name in a folder/".repeat(20);
+        let items: Vec<Item> = (0..50_000).map(|_| Item { path: PathBuf::new(), name: name.clone(), size: 1, time: (0, 0) }).collect();
+        assert!(size(&items) <= longest(50_000, 50_000));
+        assert!(longest(3, 1) < 17_000_000 && longest(u64::MAX, u64::MAX) == u64::MAX);
     }
     #[test]
     fn tricks_with_zip_files_are_refused() {
