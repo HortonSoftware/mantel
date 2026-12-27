@@ -10,6 +10,7 @@ use crate::system::System;
 use crate::tokens::{Height, Ink, Space, Tokens, Type};
 use crate::ui::Ui;
 use crate::uia::{Ask, Shared, Tree};
+use mantel_protocol::look::{Accent, Look, Theme};
 use smooth_compose::Gfx;
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -62,10 +63,12 @@ pub struct Options {
     pub resizable: bool,
     /// What screen readers call the buttons of the window: minimise, maximise, restore, close.
     pub words: [String; 4],
+    /// How the bar looks, if that is known before the window is there. Later it is [`Handle::look`].
+    pub look: Option<Look>,
 }
 impl Default for Options {
     fn default() -> Self {
-        Self { title: String::new(), size: (760.0, 560.0), least: (360.0, 240.0), resizable: true, words: ["Minimise", "Maximise", "Restore", "Close"].map(Into::into) }
+        Self { title: String::new(), size: (760.0, 560.0), least: (360.0, 240.0), resizable: true, words: ["Minimise", "Maximise", "Restore", "Close"].map(Into::into), look: None }
     }
 }
 
@@ -77,8 +80,16 @@ impl Handle {
         HWND(self.0 as _)
     }
     fn post(&self, m: u32) {
+        self.post_with(m, 0)
+    }
+    fn post_with(&self, m: u32, w: usize) {
         // A window that is gone needs nothing.
-        let _ = unsafe { PostMessageW(Some(self.hwnd()), m, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe { PostMessageW(Some(self.hwnd()), m, WPARAM(w), LPARAM(0)) };
+    }
+    /// Look like the bar. Without a bar, like Windows. A module gives what [`Look::read`] makes of the topic `core/look`,
+    /// each time it changes.
+    pub fn look(&self, bar: Option<Look>) {
+        self.post_with(WM_BAR, pack(bar))
     }
     /// What the view shows has changed.
     pub fn repaint(&self) {
@@ -93,11 +104,27 @@ const WM_PUMP: u32 = WM_APP + 1;
 const WM_ASK: u32 = WM_APP + 2;
 const WM_REPAINT: u32 = WM_APP + 3;
 const WM_LOOKS: u32 = WM_APP + 4;
+const WM_BAR: u32 = WM_APP + 5;
 const TIMER: usize = 1;
+
+/// A look fits into a message, so a handle needs nothing that it shares with the window.
+fn pack(look: Option<Look>) -> usize {
+    look.map_or(0, |l| {
+        let Accent([r, g, b]) = l.accent;
+        let flags = 1 | ((l.theme == Theme::Dark) as u8) << 1 | (l.reduced_motion as u8) << 2 | (l.transparency as u8) << 3;
+        u32::from_be_bytes([flags, r, g, b]) as usize
+    })
+}
+fn unpack(w: usize) -> Option<Look> {
+    let [flags, r, g, b] = (w as u32).to_be_bytes();
+    let on = |bit: u8| flags & bit != 0;
+    on(1).then(|| Look { theme: if on(2) { Theme::Dark } else { Theme::Light }, accent: Accent([r, g, b]), reduced_motion: on(4), transparency: on(8) })
+}
 
 enum Event {
     Size,
     Looks,
+    Bar(Option<Look>),
     Paint,
     Ask,
     Tick,
@@ -229,7 +256,7 @@ impl<P: App> Window<P> {
             target.SetRoot(&stage.root)?;
             let system = System::new()?;
             system.on_change(move || handle.post(WM_LOOKS))?;
-            let looks = system.looks();
+            let looks = system.looks_with(options.look.as_ref());
             let tokens = app.tokens(looks.tokens());
             let mut state = State::default();
             state.away = true;
@@ -386,8 +413,12 @@ impl<P: App> Host<P> {
                 self.dirty = true;
                 return Ok(());
             }
-            Event::Looks => {
-                let looks = self.system.looks();
+            Event::Bar(look) if look == self.options.look => return Ok(()),
+            Event::Looks | Event::Bar(_) => {
+                if let Event::Bar(look) = e {
+                    self.options.look = look;
+                }
+                let looks = self.system.looks_with(self.options.look.as_ref());
                 self.tokens = self.app.tokens(looks.tokens());
                 self.live = looks.glass;
                 self.stage.reset();
@@ -719,6 +750,7 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
             WM_ASK => put(Event::Ask),
             WM_REPAINT => put(Event::Paint),
             WM_LOOKS | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => put(Event::Looks),
+            WM_BAR => put(Event::Bar(unpack(wp.0))),
             WM_TIMER if wp.0 == TIMER => {
                 let _ = KillTimer(Some(w), TIMER);
                 put(Event::Tick)
@@ -864,6 +896,15 @@ mod tests {
         assert_eq!(z(797.0, 597.0, true, None), Zone::Edge(1, 1));
         assert_eq!(z(400.0, 1.0, true, None).code(), HTTOP);
         assert_eq!(zone(2.0, 2.0, size, 42.0, 0.0, true, None), Zone::Title, "maximised: there is no edge");
+    }
+    #[test]
+    fn a_look_arrives_as_it_was_sent() {
+        for n in 0..8u8 {
+            let theme = if n & 1 == 0 { Theme::Light } else { Theme::Dark };
+            let look = Look { theme, accent: Accent([0, 0xc2, 0xff - n]), reduced_motion: n & 2 != 0, transparency: n & 4 != 0 };
+            assert_eq!(unpack(pack(Some(look))), Some(look));
+        }
+        assert_eq!(unpack(pack(None)), None);
     }
     #[test]
     fn keys_type_unless_they_are_commands() {

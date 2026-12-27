@@ -5,8 +5,10 @@ use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use mantel_protocol::message::ItemRef;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
+use smooth_core::notices::Entry;
 use smooth_core::removal::Remove;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
@@ -37,7 +39,7 @@ impl App {
         if at.slot == Slot::Menu {
             self.close_menu();
         }
-        match a {
+        match self.st.for_both(a) {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
@@ -245,9 +247,32 @@ impl App {
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
+                let ours: Vec<_> = self.st.history.iter().filter_map(|e| if let Entry::Module { at, .. } = e { Some(at.clone()) } else { None }).collect();
+                self.st.gather();
+                for at in ours {
+                    self.dismiss_notice(&at);
+                }
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
+            // It stays in the list: only the module knows whether that settles it.
+            Act::Notice(to, ask) => {
+                if self.st.has_card(&to) {
+                    self.st.toast = None;
+                    self.dirty |= topic::NOTES;
+                }
+                let twin = self.st.twin(&to).and_then(|id| self.st.notes.iter().find(|n| n.id == id)).cloned();
+                match (ask, twin) {
+                    (Some(a), _) => self.act(Act::Ask(a), at),
+                    (None, Some(notify::Note { link: Some(l), .. })) => self.act(Act::Url(l), at),
+                    (None, Some(n)) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
+                    _ => {
+                        self.st.tab = Tab::Notes;
+                        self.act(Act::Open(What::Home), at);
+                    }
+                }
+            }
+            Act::NoticeDismiss(to) => self.dismiss_notice(&to),
             Act::CopyCode => {
                 if let Some(c) = self.st.code.clone() {
                     if self.copy(&c.digits) {
@@ -496,10 +521,21 @@ impl App {
             self.close(true);
         }
     }
+    fn dismiss_notice(&mut self, at: &ItemRef) {
+        // What Windows has of it would only take its place.
+        if let Some(id) = self.st.twin(at) {
+            self.dismiss(id);
+        }
+        if let Some((ask, time)) = self.st.dismiss_notice(at) {
+            self.modules.dismiss(at.clone(), time, &ask);
+        }
+        self.dirty |= topic::NOTES;
+    }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
             self.to.notes(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
+            self.st.gather();
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;

@@ -39,6 +39,27 @@ Files are written beside the old one and then put in its place. One that cannot 
 - Core listens to a topic of a module only while somebody listens to it at Core.
 - A module that changes its topics more than 100 times a second is read more slowly, its answers included.
 
+## Shortcuts
+
+A plan; nothing registers them yet.
+
+- **Core registers them,** with `RegisterHotKey` on a thread of its own that sleeps until one is pressed. The bar may be missing or start anew, and a module
+  would each need a loop for it. Windows gives whoever hears the keys the right to come to the front, and Core passes it on to the module
+  (`AllowSetForegroundWindow`) before it calls the command.
+- A shortcut is there while its module is on, and is given back when the module stops, so the keys work elsewhere again. Holding the keys down counts once.
+- The person's own keys, or none, are kept by Core in a file of their own, only where they differ from the manifest. They go before all defaults.
+- **Not taken from a manifest:** keys with Win, which belong to Windows and the bar; a letter or digit without Ctrl or Alt; what Windows keeps for itself, such as Ctrl+Alt+Delete.
+  A destructive command cannot have a shortcut, because nobody was asked.
+- **Two modules want the same:** whoever has it keeps it. When Core starts, the person's own choice goes first, then the ids in order.
+- **Another program has it:** `RegisterHotKey` fails. Core takes nothing away and does not pick other keys. The shortcut is `taken`; the module works without it. Windows does
+  not say who has it, so neither do we.
+- State is a topic, `core/shortcuts`: for each its keys and `on`, `taken` or `none`. The settings show it beside the shortcut, with a place to choose others. No message comes up.
+- A taken one is tried again when its module starts, when the person changes a shortcut, or asks for it in the settings. Nothing tries at intervals. So keys that
+  Toru still has are taken until Toru lets go of them and one of these happens.
+- Keys go to the command with no input. If the call fails, the bar says so as for any other command.
+
+What has to be tried before it is built: whether the keys arrive in games that run in full screen, and beside the keyboard hook of the bar.
+
 ## Checking a module
 
 ```

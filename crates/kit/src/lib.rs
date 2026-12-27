@@ -8,6 +8,9 @@
 //! focus ring, scrolled content. The record says where they should be and [`stage::Stage`] lets the compositor take them there.
 //! So neither hovering nor scrolling paints anything, up to the point where new rows come near.
 //!
+//! Windows look as the bar says in the topic `core/look`, and like the settings of Windows without a bar. A module subscribes to
+//! it and hands on what comes: `window.look(Look::read(data))`, see [`window::Handle::look`].
+//!
 //! [`window::Window`] is an ordinary window around all this. [`offscreen::picture`] gives the same as pixels, for tests.
 mod controls;
 pub mod glyph;

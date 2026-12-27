@@ -9,6 +9,7 @@ use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::views::{module, topic};
 use crate::win::{self, Call, Ev};
+use mantel_protocol::look::{self, Accent, Look};
 use mantel_protocol::pipe::PipeName;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
@@ -110,6 +111,7 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub cards: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -246,7 +248,7 @@ pub struct App {
 
 /// The topics of what changed in the modules.
 fn bits(c: smooth_core::ext::Changed) -> u32 {
-    let all = [(c.islands, topic::EXT_ISLANDS), (c.pill, topic::EXT_PILL), (c.panels, topic::EXT_PANELS), (c.tabs, topic::EXT_TABS), (c.menu, topic::EXT_MENU)];
+    let all = [(c.islands, topic::EXT_ISLANDS), (c.pill, topic::EXT_PILL), (c.panels, topic::EXT_PANELS), (c.tabs, topic::EXT_TABS), (c.menu, topic::EXT_MENU), (c.notices, topic::NOTES)];
     all.into_iter().filter(|x| x.0).fold(0, |a, x| a | x.1)
 }
 
@@ -274,6 +276,7 @@ impl App {
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
+        st.notices.told = store::load(&file("cards.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -1130,7 +1133,10 @@ impl App {
                 }
             }
             Msg::Module(Told::News(n)) => {
+                let from = if let smooth_core::ext::News::Items(id, _) = &n { Some(id.clone()) } else { None };
                 let changed = st.ext.hear(n);
+                self.notices(from.as_deref());
+                let st = &mut self.st;
                 if !changed.any() {
                     return;
                 }
@@ -1161,6 +1167,12 @@ impl App {
                 if let Some(why) = smooth_core::ext::said(&o) {
                     let name = st.ext.name(&a.module).to_string();
                     self.say(&format!("{name}: {}", a.label), &why);
+                }
+            }
+            Msg::Module(Told::Dismissed(at, time, o)) => {
+                // Nobody asked for more than that it goes, so nothing is said: it is there again.
+                if st.notices.answered(&at, time, matches!(o, mantel_protocol::Outcome::Ok { .. })) {
+                    self.modules.look_again(&at.module);
                 }
             }
             Msg::Weather(w) => match w {
@@ -1250,6 +1262,7 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.modules.look(look_of(&self.st.pal, self.motion.reduced, self.solid()));
     }
     /// Without transparency in Windows there is nothing to blur.
     fn solid(&self) -> bool {
@@ -1915,22 +1928,45 @@ impl App {
             notify::Event::All(v, new) => {
                 self.st.notes_denied = false;
                 self.st.notes = v;
+                self.st.gather();
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
-                let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid)).cloned().collect();
+                let fresh: Vec<_> = self.st.notes.iter().filter(|n| new.contains(&n.id) && !self.st.cfg.alerts.muted.contains(&n.aumid) && !self.st.told_by_module(n.id)).cloned().collect();
                 for n in fresh.into_iter().rev() {
-                    self.toast(n);
+                    self.toast(n, To::Sender);
                 }
             }
         }
         self.dirty |= topic::NOTES;
     }
+    /// The same for what modules tell. `from`: whose items came.
+    fn notices(&mut self, from: Option<&str>) {
+        let (was, toast) = (self.st.history.clone(), self.st.toast.is_some());
+        let (cards, remember) = self.st.hear_notices(from, module::now());
+        if remember {
+            self.unsaved.cards = true;
+            self.after(Tick::Save, 400);
+        }
+        if self.st.history != was || self.st.toast.is_some() != toast {
+            self.dirty |= topic::NOTES;
+        }
+        for at in cards {
+            let Some(n) = self.st.notice(&at).map(as_note) else { continue };
+            let words = format!("{}: {}. {}", n.app, n.title, n.body);
+            let to = To::Notice(at);
+            self.toast(n, to.clone());
+            // Windows reads out its own, but knows nothing of these.
+            if self.st.toast.as_ref().is_some_and(|t| t.to == to) {
+                crate::uia::announce(self, &words);
+            }
+        }
+    }
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
     }
     /// Let the pill say something.
-    pub fn toast(&mut self, n: notify::Note) {
+    pub fn toast(&mut self, n: notify::Note, to: To) {
         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
         // turns into a notification.
         let text = format!("{}\n{}", n.title, n.body);
@@ -1954,7 +1990,7 @@ impl App {
             }
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to });
             self.dirty |= topic::NOTES;
         }
     }
@@ -2046,7 +2082,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None }, To::Sender);
                 }
             }
         }
@@ -2163,6 +2199,7 @@ impl App {
         if now.reads_notifications() != self.to.notes.is_some() {
             self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
             self.st.notes.clear();
+            self.st.gather();
             self.st.notes_denied = false;
         }
         if was.alerts.agents != now.alerts.agents {
@@ -2209,6 +2246,9 @@ impl App {
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
         }
+        if u.cards {
+            ok &= store::save(&file("cards.json"), &st.notices.told).is_ok();
+        }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -2242,6 +2282,13 @@ impl App {
     }
 }
 
+/// For the windows of the modules: what is really shown, whatever it comes from.
+fn look_of(pal: &Palette, reduced: bool, solid: bool) -> Look {
+    let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let accent = Accent([part(pal.accent.r), part(pal.accent.g), part(pal.accent.b)]);
+    Look { theme: if pal.dark { look::Theme::Dark } else { look::Theme::Light }, accent, reduced_motion: reduced, transparency: !solid }
+}
+
 /// Whether the bar should step aside for a game.
 /// While already stepped aside, keep hands off as long as a native Windows shell overlay (Start
 /// menu, Search, Task View) holds foreground focus so a second `Win` press closes the native menu
@@ -2269,6 +2316,16 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modules_hear_the_colours_that_are_really_painted() {
+        let bright = Color::parse("#7aa2f7").unwrap();
+        let dark = look_of(&Palette::new(true, bright, 0.7), false, false);
+        assert_eq!(dark, Look { theme: look::Theme::Dark, accent: Accent([0x7a, 0xa2, 0xf7]), reduced_motion: false, transparency: true });
+        // On white it is painted darker, and that is what is said.
+        let light = look_of(&Palette::new(false, bright, 0.7), true, true);
+        assert!(light.theme == look::Theme::Light && light.accent != dark.accent && light.reduced_motion && !light.transparency);
+    }
 
     #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {

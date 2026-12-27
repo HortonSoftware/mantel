@@ -284,6 +284,20 @@ Running time makes the bar wake up once a second only while such a time is in si
 **Commands.** One that the manifest calls destructive is asked about first, in a menu, and only then sent as `confirmed`. How a command ended is said
 only when it went wrong. If the reply was lost, the bar says so and does not try again by itself. Nothing of it is written down anywhere.
 
+**Notices** stand in one list with the notifications of Windows, and come out through the same pill, so *Do not disturb*, a focus timer and a full
+screen count for them too. `core/notices.rs` decides what is listed, what comes out as a card and what is hidden because it was dismissed.
+
+- A dismissed one is out of sight at once, while its module is asked. If the module fails, or nobody knows, the bar subscribes to its items once more,
+  and what is still in that snapshot is in the list again. Nothing is said about it and no card comes out. *Clear everything* does the same with each.
+- Which cards have come out is in `cards.json`, as numbers made from the ids: an id could say something about the person.
+- What reaches the PC twice, through Windows and through a module, is one line only if the app has the same name, the words are the same and the times
+  are less than a minute apart, one for one. The line of the module stays, because it has the buttons; dismissing it removes the other too. If the card
+  of Windows was out first, what is done with it is done with that line: a click asks the module, and the cross dismisses both. Windows
+  passes on nothing that would identify a message, so another name for the app, words cut off or translated on one side, or a phone that is more than
+  a minute late are two lines. If the copy of Windows comes only after the notice was dismissed, it shows as well.
+
+**How it looks.** The bar tells Core its theme, accent, movement and transparency as they are painted, when it connects and when one of them changes.
+
 Pictures are read only from drives: a path into the network would make Windows sign in at whatever computer the module names.
 
 ## New versions
@@ -299,6 +313,7 @@ In `%LOCALAPPDATA%\Mantel` (or the folder in `MANTEL_HOME`):
 |---|---|
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
+| `cards.json` | which cards of modules have come out |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `claude.json` | the last plan limits Claude Code reported |
@@ -314,7 +329,8 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `mantel --try` starts beside the taskbar and takes no keys.
 - `mantel --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`…
-  With made-up modules: `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`.
+  With made-up modules: `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`, `notices`, `notices-more`,
+  `pill-notice`, `pill-notice-plain`.
 - `mantel --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `MANTEL_HOME` is the data folder. Two copies with different folders can run at once.
