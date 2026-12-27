@@ -17,6 +17,7 @@ pub mod seen;
 mod view;
 pub mod window;
 pub mod words;
+pub mod work;
 
 /// Whoever panicked while holding it has left nothing half done that matters here.
 pub(crate) fn lock<T: ?Sized>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
