@@ -227,7 +227,7 @@ pub(crate) mod tests {
         let mut w = Writer::new(file, tracks).unwrap();
         let (mut v, mut s) = (Part::new(0), Part::new(1));
         packets.iter().for_each(|p| v.add(&p.data, 3000, p.key));
-        sound.iter().for_each(|p| s.add(p, 1024, true));
+        sound.iter().for_each(|p| s.add(&p.1, 1024, true));
         w.add(&[v, s]).unwrap();
         {
             let mut r = Reader::video(&path, Form::Colours).unwrap();

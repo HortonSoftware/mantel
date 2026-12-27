@@ -24,7 +24,7 @@ serde_json.workspace = true
 # shows the video in the window for trimming.
 windows = { workspace = true, features = [
   "Graphics_Capture", "Media_Core", "Media_Playback", "Win32_Graphics_Direct3D_Fxc", "Win32_Media_MediaFoundation",
-  "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
+  "Win32_System_Com_StructuredStorage", "Win32_System_Performance", "Win32_System_Variant", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture",
 ] }
 windows-core.workspace = true
 windows-numerics.workspace = true

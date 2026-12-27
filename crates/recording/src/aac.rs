@@ -16,6 +16,7 @@ pub struct Aac {
     mft: IMFTransform,
     left: Vec<i16>,
     time: i64,
+    out: i64,
 }
 impl Aac {
     pub fn new() -> Result<Aac> {
@@ -41,11 +42,11 @@ impl Aac {
             mft.SetOutputType(0, &out, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            Ok(Aac { mft, left: vec![], time: 0 })
+            Ok(Aac { mft, left: vec![], time: 0, out: 0 })
         }
     }
-    /// Left and right in turn. Gives the packets that are ready.
-    pub fn put(&mut self, sound: &[f32]) -> Result<Vec<Vec<u8>>> {
+    /// Left and right in turn. Gives the packets that are ready and which ones they are, because it always keeps the last two.
+    pub fn put(&mut self, sound: &[f32]) -> Result<Vec<(i64, Vec<u8>)>> {
         self.left.extend(sound.iter().map(|v| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16));
         let mut out = vec![];
         let whole = self.left.len() / (PACKET * 2) * (PACKET * 2);
@@ -65,16 +66,20 @@ impl Aac {
                 self.mft.ProcessInput(0, &s, 0)?;
             }
             while let Some(p) = self.take()? {
-                out.push(p);
+                out.push((self.out, p));
+                self.out += 1;
             }
         }
         self.left.drain(..whole);
         Ok(out)
     }
     /// What is left. Only for the end of a sound that is not live.
-    pub fn end(&mut self) -> Result<Vec<Vec<u8>>> {
+    pub fn end(&mut self) -> Result<Vec<(i64, Vec<u8>)>> {
         unsafe { self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)? };
-        std::iter::from_fn(|| self.take().transpose()).collect()
+        let from = self.out;
+        let rest: Vec<_> = std::iter::from_fn(|| self.take().transpose()).collect::<Result<_>>()?;
+        self.out += rest.len() as i64;
+        Ok((from..).zip(rest).collect())
     }
     fn take(&self) -> Result<Option<Vec<u8>>> {
         unsafe {
