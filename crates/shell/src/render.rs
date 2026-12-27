@@ -180,6 +180,24 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
             }
         }
+        "settings-modules" | "settings-modules-off" | "settings-modules-menu" | "settings-modules-hear" => {
+            if !name.ends_with("off") {
+                installed(st, name.ends_with("hear"));
+            }
+            st.core_beside = true;
+            let at = ("capture".to_string(), "shoot".to_string());
+            if name.ends_with("hear") {
+                st.hearing = Some(Hearing { module: at.0.clone(), id: at.1.clone(), unfit: true });
+                st.editing = Some(("capture".into(), "folder".into()));
+                st.drafts.insert(Field::Module, TextBox::new("C:\\Pictures\\Harbour"));
+                st.field = Some(Field::Module);
+            }
+            if name.ends_with("menu") {
+                What::Menu(Menu::Shortcut(at.0, at.1))
+            } else {
+                What::Settings(Page::Modules)
+            }
+        }
         "about" => What::Settings(Page::About),
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
@@ -375,6 +393,39 @@ fn modules(st: &mut State) {
     st.ext.hear(News::Items("sync".into(), read(&sync)));
     // They stand before what the day has made up.
     (st.code, st.toast, st.timer) = (None, None, None);
+}
+
+/// Made-up modules in every state that the settings can show. `few`: only so much that the shortcuts are in the picture.
+fn installed(st: &mut State, few: bool) {
+    use serde_json::json;
+    use smooth_core::ext::{self, News};
+    let read = |v| ext::installed(&v);
+    let mut all = json!({
+        "capture": { "state": "on", "name": "Capture", "version": "1.0.0" },
+        "google": { "state": "off", "name": "Google", "version": "1.0.0" },
+        "library": { "state": "starting", "name": "Library", "version": "1.0.0" },
+        "sync": { "state": "held", "name": "Sync", "version": "1.0.0", "why": "it ended by itself with 1" }
+    });
+    let mut settings = json!([
+        { "key": "format", "title": "Format", "value": { "type": "string", "enum": ["PNG", "JPEG", "WebP"] }, "default": "PNG" },
+        { "key": "pointer", "title": "Pointer in the picture", "about": "Also in recordings", "value": { "type": "boolean" }, "default": true },
+        { "key": "wait", "title": "Seconds before the picture", "value": { "type": "integer", "minimum": 0 }, "default": 3 },
+        { "key": "folder", "title": "Folder", "value": { "type": "string" }, "default": "C:\\Pictures\\Harbour and everything around it" },
+        { "key": "monitor", "title": "Monitor", "value": { "type": "string", "enum": ["The one with the pointer", "The one with the active window", "All of them"] }, "default": "All of them" }
+    ]);
+    if let (true, Some(m), Some(s)) = (few, all.as_object_mut(), settings.as_array_mut()) {
+        m.retain(|id, _| id == "capture");
+        s.drain(..3);
+    }
+    st.ext.hear(News::Installed(read(all)));
+    st.ext.hear(News::Settings("capture".into(), serde_json::from_value(settings).unwrap_or_default()));
+    let shortcuts = json!({ "capture": {
+        "record": { "title": "Record the screen", "keys": "Ctrl+Shift+R", "state": "on" },
+        "shoot": { "title": "Take a picture", "keys": "Ctrl+Shift+S", "state": "taken", "own": true },
+        "text": { "title": "Read the text in a picture", "state": "none" },
+        "window": { "title": "Take a picture of a window", "keys": "Ctrl+Alt+W", "state": "taken", "by": "Library" }
+    } });
+    st.ext.hear(News::Shortcuts(serde_json::from_value(shortcuts).unwrap_or_default()));
 }
 
 /// Made-up notices of two modules among those of Windows. One of them Windows has as well.

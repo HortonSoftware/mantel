@@ -1,6 +1,6 @@
 # Core
 
-A small program in the background that starts the modules, passes calls and topics between them and the bar, and keeps the settings. How they talk is in [PROTOCOL.md](PROTOCOL.md). The bar is not started by Core and works without it.
+A small program in the background that starts the modules, passes calls and topics between them and the bar, and keeps the settings. How they talk is in [PROTOCOL.md](PROTOCOL.md). The bar starts it if it stands beside the bar, and works without it.
 
 ## Command line
 
@@ -25,6 +25,7 @@ The answer of a call goes to standard output, progress and errors beside it. Exi
 | `modules\<id>\module.json` | A module, with its program. The folder is called like the id, so no id is there twice |
 | `data\<id>\` | What the module keeps |
 | `settings\<id>.json` | Only what differs from the defaults |
+| `shortcuts.json` | The keys that the person has chosen |
 | `core.json` | Which modules are off, and the version of their data |
 | `log\core.log`, `core.old.log` | 256 KB each: names, states and codes, never contents |
 

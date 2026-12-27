@@ -79,6 +79,10 @@ pub enum Menu {
     Tray(Option<u32>, String),
     /// Asks before a module does something that cannot be undone.
     Sure(Ask),
+    /// The choices of a setting: module and key.
+    Setting(String, String),
+    /// What can be done with a shortcut: module and id.
+    Shortcut(String, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,11 +96,12 @@ pub enum Page {
     Keys,
     Ai,
     Feeds,
+    Modules,
     Privacy,
     About,
 }
 impl Page {
-    pub const ALL: [Page; 11] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Ai, Page::Feeds, Page::Modules, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -125,6 +130,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The setting of a module that `State::editing` names.
+    Module,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -245,6 +252,21 @@ pub enum Act {
     Ask(Ask),
     /// The same, after the question.
     Sure(Ask),
+    /// Start Core, which is not there.
+    StartCore,
+    /// Type a new value for a setting of a module.
+    EditSetting(String, String),
+    /// The next keys are for this shortcut.
+    Hear(String, String),
+}
+
+/// A shortcut that waits for its new keys.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hearing {
+    pub module: String,
+    pub id: String,
+    /// The last ones cannot be had.
+    pub unfit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -426,6 +448,11 @@ pub struct State {
     pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
+    /// Core stands beside this program and can be started.
+    pub core_beside: bool,
+    /// Module and key.
+    pub editing: Option<(String, String)>,
+    pub hearing: Option<Hearing>,
 }
 
 impl State {
@@ -509,6 +536,9 @@ impl State {
             main: 0,
             claude_ready: false,
             autostart: false,
+            core_beside: false,
+            editing: None,
+            hearing: None,
         }
     }
     pub fn today(&self) -> Date {

@@ -47,6 +47,7 @@ pub mod topic {
     pub const EXT_PANELS: u32 = 1 << 26;
     pub const EXT_TABS: u32 = 1 << 27;
     pub const EXT_MENU: u32 = 1 << 28;
+    pub const EXT_SETTINGS: u32 = 1 << 29;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -103,8 +104,10 @@ pub fn topics(w: &What) -> u32 {
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
+        What::Menu(Menu::Setting(..) | Menu::Shortcut(..)) => VIEW | EXT_SETTINGS,
         What::Menu(_) => VIEW | EXT_MENU | ICONS,
         What::Tip(_) => 0,
+        What::Settings(Page::Modules) => VIEW | EDIT | EXT_SETTINGS,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS,
     }
 }

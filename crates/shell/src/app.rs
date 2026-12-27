@@ -11,6 +11,7 @@ use crate::surface::{Place, Poke, LEAP};
 use crate::views::{module, topic};
 use crate::win::{self, Call, Ev};
 use mantel_protocol::look::{self, Accent, Look};
+use mantel_protocol::names::CORE;
 use mantel_protocol::pipe::PipeName;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
@@ -250,7 +251,15 @@ pub struct App {
 
 /// The topics of what changed in the modules.
 fn bits(c: smooth_core::ext::Changed) -> u32 {
-    let all = [(c.islands, topic::EXT_ISLANDS), (c.pill, topic::EXT_PILL), (c.panels, topic::EXT_PANELS), (c.tabs, topic::EXT_TABS), (c.menu, topic::EXT_MENU), (c.notices, topic::NOTES)];
+    let all = [
+        (c.islands, topic::EXT_ISLANDS),
+        (c.pill, topic::EXT_PILL),
+        (c.panels, topic::EXT_PANELS),
+        (c.tabs, topic::EXT_TABS),
+        (c.menu, topic::EXT_MENU),
+        (c.notices, topic::NOTES),
+        (c.settings, topic::EXT_SETTINGS),
+    ];
     all.into_iter().filter(|x| x.0).fold(0, |a, x| a | x.1)
 }
 
@@ -357,6 +366,7 @@ impl App {
             quit: false,
             smooth: win::smooth(),
         };
+        a.st.core_beside = a.core.there();
         a.tidy();
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
@@ -1172,8 +1182,10 @@ impl App {
             }
             Msg::Module(Told::Ended(a, o)) => {
                 if let Some(why) = smooth_core::ext::said(&o) {
-                    let name = st.ext.name(&a.module).to_string();
-                    self.say(&format!("{name}: {}", a.label), &why);
+                    let name = st.ext.name(&a.module);
+                    // Core itself is no name that anybody knows.
+                    let what = if a.module == CORE { a.label.clone() } else { format!("{name}: {}", a.label) };
+                    self.say(&what, &why);
                 }
             }
             Msg::Module(Told::Dismissed(at, time, o)) => {
@@ -1841,6 +1853,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
+                self.st.hearing = None;
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
@@ -1868,6 +1881,7 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.forget_password();
+        self.st.hearing = None;
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }

@@ -6,7 +6,9 @@ use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
 use mantel_protocol::message::ItemRef;
+use mantel_protocol::{json, names, Value};
 use smooth_core::edit::TextBox;
+use smooth_core::ext::Ask;
 use smooth_core::i18n::tr;
 use smooth_core::notices::Entry;
 use smooth_core::removal::Remove;
@@ -27,6 +29,18 @@ pub struct At {
     pub y: f32,
 }
 
+/// What the settings ask Core for. `label` stands before the reason if it does not work.
+pub fn core(label: &str, command: &str, input: Value) -> Ask {
+    Ask { module: names::CORE.into(), label: label.into(), command: command.into(), input }
+}
+pub fn setting(module: &str, title: &str, key: &str, value: Value) -> Ask {
+    core(title, names::SETTINGS_SET, json!({ "module": module, "key": key, "value": value }))
+}
+/// No keys at all are an empty text, and `None` are those the module came with.
+pub fn shortcut(module: &str, title: &str, id: &str, keys: Option<&str>) -> Ask {
+    core(title, names::SHORTCUT_SET, json!({ "module": module, "shortcut": id, "keys": keys }))
+}
+
 impl App {
     pub fn show_desktop(&mut self) {
         self.close(false);
@@ -38,6 +52,10 @@ impl App {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
             self.close_menu();
+        }
+        // Whoever does something else has thought better of it.
+        if self.st.hearing.take().is_some() {
+            self.dirty |= topic::VIEW;
         }
         match self.st.for_both(a) {
             Act::None | Act::Slide(_) => {}
@@ -185,6 +203,21 @@ impl App {
                 } else {
                     self.modules.ask(a, false);
                 }
+            }
+            Act::StartCore => self.core.start(),
+            Act::EditSetting(module, key) => {
+                self.set_field(None);
+                let now = self.st.ext.installed().get(&module).and_then(|m| m.setting(&key)).map(|s| smooth_core::ext::value(s.1));
+                self.st.drafts.insert(Field::Module, TextBox::new(&now.unwrap_or_default()));
+                self.show_focus(None);
+                (self.st.editing, self.st.hearing) = (Some((module, key)), None);
+                self.set_field(Some(Field::Module));
+                self.dirty |= topic::VIEW;
+            }
+            Act::Hear(module, id) => {
+                self.set_field(None);
+                self.st.hearing = Some(Hearing { module, id, unfit: false });
+                self.dirty |= topic::VIEW;
             }
             Act::Sure(a) => {
                 wins::let_forward();
@@ -656,7 +689,7 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Name | Field::Font | Field::Github | Field::Module => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -670,6 +703,16 @@ impl App {
                 // A pasted address of the profile is fine too.
                 let name = t.trim_end_matches('/').rsplit(['/', '@']).next().unwrap_or("").to_string();
                 self.set(|c| c.feeds.github = name)
+            }
+            Field::Module => {
+                let Some((module, key)) = self.st.editing.take() else { return };
+                self.dirty |= topic::VIEW;
+                let Some((s, now, control)) = self.st.ext.installed().get(&module).and_then(|m| m.setting(&key)) else { return };
+                // Core looks whether it fits, and what it says about it is shown.
+                if t != smooth_core::ext::value(now).trim() {
+                    let ask = setting(&module, &s.title, &key, smooth_core::ext::typed(control, &t));
+                    self.modules.ask(ask, false);
+                }
             }
             _ => {}
         }

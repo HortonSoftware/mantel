@@ -5,10 +5,10 @@
 //! again and again whether it is there.
 use mantel_protocol::item::Items;
 use mantel_protocol::look::Look;
-use mantel_protocol::message::ItemRef;
-use mantel_protocol::names::{topic, ModuleInput, SearchInput, CORE, ITEMS, LOOK_SET, MODULES, MODULE_MANIFEST, QUIT};
+use mantel_protocol::message::{code, ItemRef};
+use mantel_protocol::names::{topic, ModuleInput, ModuleState, ModuleStatus, SearchInput, ShortcutEnded, Shortcuts, CORE, ITEMS, LOOK_SET, MODULES, MODULE_MANIFEST, QUIT, SHORTCUTS, SHORTCUT_ENDED};
 use mantel_protocol::pipe::{connect_when_up, PipeName, Stopper, HELLO_TIME};
-use mantel_protocol::{json, names, Call, Connection, Ended, Handler, Hello, Manifest, Outcome, Role, Update, Value};
+use mantel_protocol::{json, names, Call, Connection, Ended, Handler, Hello, Manifest, Outcome, Reply, Role, Update, Value};
 use smooth_core::ext::{self, item::Row, Ask, News};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -36,6 +36,8 @@ struct Inbox {
     /// The last of each topic that was not looked at yet.
     modules: Option<Arc<Value>>,
     items: BTreeMap<String, Arc<Value>>,
+    shortcuts: Option<Arc<Value>>,
+    settings: BTreeMap<String, Arc<Value>>,
     ended: bool,
     /// Modules whose items the bar wants to hear once more, even if nothing is different.
     again: BTreeSet<String>,
@@ -43,6 +45,12 @@ struct Inbox {
     visible: Vec<ItemRef>,
     searching: Vec<u64>,
     stopped: bool,
+}
+
+impl Inbox {
+    fn nothing_new(&self) -> bool {
+        self.modules.is_none() && self.items.is_empty() && self.again.is_empty() && self.shortcuts.is_none() && self.settings.is_empty() && !self.ended && !self.stopped
+    }
 }
 
 struct Inner {
@@ -186,6 +194,10 @@ impl Ear {
         let mut i = self.0.lock();
         if name == MODULES {
             i.modules = Some(data);
+        } else if name == SHORTCUTS {
+            i.shortcuts = Some(data);
+        } else if let Some(module) = name.strip_prefix("core/settings.") {
+            i.settings.insert(module.into(), data);
         } else if let Some((module, ITEMS)) = names::split_topic(name) {
             i.items.insert(module.into(), data);
         }
@@ -199,6 +211,17 @@ impl Handler for Ear {
     }
     fn topic_closed(&self, _: &Connection, topic: &str, _: &str, _: &str) {
         self.put(topic, Arc::new(Value::Null));
+    }
+    /// Core tells what became of a shortcut, because nobody has clicked anything.
+    fn call(&self, _: &Connection, call: Call, reply: Reply) {
+        match (call.command.as_str(), serde_json::from_value::<ShortcutEnded>(call.input)) {
+            (SHORTCUT_ENDED, Ok(e)) => {
+                let ask = Ask { module: e.module, label: e.title, command: String::new(), input: Value::Null };
+                (self.0.tell)(Told::Ended(ask, e.outcome));
+                reply.finish(Outcome::ok(Value::Null));
+            }
+            _ => reply.finish(Outcome::failed(code::UNKNOWN_COMMAND, "The bar has no such command.")),
+        }
     }
     fn ended(&self, _: &Connection, _: Ended) {
         self.0.lock().ended = true;
@@ -222,8 +245,9 @@ impl Inner {
             }
             {
                 let mut i = self.lock();
-                (i.modules, i.ended) = (None, false);
+                (i.modules, i.shortcuts, i.ended) = (None, None, false);
                 i.items.clear();
+                i.settings.clear();
                 i.again.clear();
             }
             let began = Instant::now();
@@ -257,15 +281,18 @@ impl Inner {
             conn.visible(visible);
         }
         conn.subscribe(MODULES);
+        conn.subscribe(SHORTCUTS);
+        let mut installed: BTreeMap<String, ModuleStatus> = BTreeMap::new();
+        let mut shortcuts = Shortcuts::new();
         let mut on: BTreeMap<String, (String, String)> = BTreeMap::new();
         let mut shown: BTreeMap<String, Items> = BTreeMap::new();
         // Asked for once more, and not here yet.
         let mut awaited: BTreeSet<String> = BTreeSet::new();
         loop {
-            let (modules, items, again, over) = {
+            let (modules, items, again, keys, settings, over) = {
                 let i = self.lock();
-                let mut i = self.moved.wait_while(i, |i| i.modules.is_none() && i.items.is_empty() && i.again.is_empty() && !i.ended && !i.stopped).unwrap_or_else(|e| e.into_inner());
-                (i.modules.take(), std::mem::take(&mut i.items), std::mem::take(&mut i.again), i.ended || i.stopped)
+                let mut i = self.moved.wait_while(i, |i| i.nothing_new()).unwrap_or_else(|e| e.into_inner());
+                (i.modules.take(), std::mem::take(&mut i.items), std::mem::take(&mut i.again), i.shortcuts.take(), std::mem::take(&mut i.settings), i.ended || i.stopped)
             };
             if over {
                 break;
@@ -288,6 +315,31 @@ impl Inner {
                     }
                     on = now;
                 }
+                let all = ext::installed(&m);
+                if all != installed || all.is_empty() {
+                    (self.tell)(Told::News(News::Installed(all.clone())));
+                    for id in installed.keys().filter(|id| !all.contains_key(*id)) {
+                        conn.unsubscribe(&names::settings_topic(id));
+                    }
+                    for (id, s) in &all {
+                        let old = installed.get(id);
+                        if old.is_none() {
+                            conn.subscribe(&names::settings_topic(id));
+                        }
+                        // Core reads a manifest again when it starts the module.
+                        if old.is_none_or(|o| o.version != s.version || o.state != s.state && s.state == ModuleState::On) {
+                            self.look_up_settings(conn, id);
+                        }
+                    }
+                    installed = all;
+                }
+            }
+            if let Some(new) = keys.and_then(|k| serde_json::from_value::<Shortcuts>((*k).clone()).ok()).filter(|k| *k != shortcuts) {
+                shortcuts = new;
+                (self.tell)(Told::News(News::Shortcuts(shortcuts.clone())));
+            }
+            for (id, data) in settings.into_iter().filter(|(id, _)| installed.contains_key(id)) {
+                (self.tell)(Told::News(News::Values(id, (*data).clone())));
             }
             for (id, data) in items.into_iter().filter(|(id, _)| on.contains_key(id)) {
                 let new = ext::read(&data);
@@ -312,24 +364,33 @@ impl Inner {
         (self.tell)(Told::News(News::Gone));
     }
 
+    fn look_up_settings(&self, conn: &Connection, id: &str) {
+        let (tell, id) = (self.tell.clone(), id.to_string());
+        manifest(conn, &id.clone(), move |m| tell(Told::News(News::Settings(id.clone(), m.settings))));
+    }
+
     /// Which commands a module has, and which of them need a question first.
     fn look_up(&self, conn: &Connection, id: &str) {
         let (tell, id) = (self.tell.clone(), id.to_string());
-        conn.call_then(Call::new(CORE, MODULE_MANIFEST, json!(ModuleInput { module: id.clone() })), move |u| {
-            if let Update::Done(Outcome::Ok { value }) = u {
-                if let Ok(m) = serde_json::from_value::<Manifest>(value) {
-                    tell(Told::News(News::Commands(id.clone(), m.commands)));
-                }
-            }
-        });
+        manifest(conn, &id.clone(), move |m| tell(Told::News(News::Commands(id.clone(), m.commands))));
     }
+}
+
+fn manifest(conn: &Connection, id: &str, then: impl Fn(Manifest) + Send + 'static) {
+    conn.call_then(Call::new(CORE, MODULE_MANIFEST, json!(ModuleInput { module: id.into() })), move |u| {
+        if let Update::Done(Outcome::Ok { value }) = u {
+            if let Ok(m) = serde_json::from_value::<Manifest>(value) {
+                then(m);
+            }
+        }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use mantel_protocol::pipe::Listener;
-    use mantel_protocol::{Hub, Reply, Server};
+    use mantel_protocol::{Hub, Server};
     use std::sync::mpsc::{channel, Receiver, Sender};
 
     const SOON: Duration = Duration::from_secs(10);
@@ -360,6 +421,7 @@ mod tests {
             reply.finish(match call.command.as_str() {
                 MODULE_MANIFEST => Outcome::ok(json!({
                     "id": "demo", "name": "Demo", "version": "1.0.0", "protocol": { "major": 1, "minor": 0 }, "program": "demo.exe", "data_version": 1,
+                    "settings": [{ "key": "step", "title": "Step", "value": { "type": "integer" }, "default": 1 }],
                     "commands": [{ "name": "find", "about": "Finds.", "search": true }, { "name": "delete", "about": "Deletes.", "destructive": true }]
                 })),
                 LOOK_SET => Outcome::ok(Value::Null),
@@ -385,9 +447,15 @@ mod tests {
         let (tx, rx) = channel();
         let tx = Mutex::new(tx);
         let c = Client::start(Some(name.clone()), move |t| {
-            let _ = tx.lock().unwrap().send(t);
+            if !for_the_settings(&t) {
+                let _ = tx.lock().unwrap().send(t);
+            }
         });
         (c, rx)
+    }
+    /// A test of its own looks at these.
+    fn for_the_settings(t: &Told) -> bool {
+        matches!(t, Told::News(News::Installed(_) | News::Settings(..) | News::Values(..) | News::Shortcuts(_)))
     }
     fn text(s: &str) -> Value {
         json!({ "i": { "item": "island", "label": "Demo", "parts": [{ "part": "text", "text": s }] } })
@@ -464,6 +532,36 @@ mod tests {
         c.hub.set(MODULES, demo("on")).unwrap();
         assert!(matches!(told.recv_timeout(SOON).unwrap(), Told::News(News::On(m)) if m.len() == 1));
         drop(bar);
+    }
+    #[test]
+    fn the_settings_hear_of_every_module_and_of_a_shortcut_that_led_to_nothing() {
+        let name = PipeName::for_test("bar-settings");
+        let (c, _server, _seen) = core(&name);
+        c.hub.set(MODULES, demo("off")).unwrap();
+        c.hub.set("core/settings.demo", json!({ "step": 2 })).unwrap();
+        c.hub.set(SHORTCUTS, json!({ "demo": { "go": { "title": "Go", "keys": "Ctrl+Alt+G", "state": "off" } } })).unwrap();
+        let (tx, told) = channel();
+        let tx = Mutex::new(tx);
+        let _bar = Client::start(Some(name), move |t| tx.lock().unwrap().send(t).unwrap_or(()));
+        let mut m = smooth_core::ext::Modules::default();
+        let known = |m: &smooth_core::ext::Modules| m.installed().get("demo").is_some_and(|d| !d.shortcuts.is_empty() && d.setting("step").is_some_and(|s| s.1 == &json!(2)));
+        while !known(&m) {
+            if let Told::News(n) = told.recv_timeout(SOON).unwrap() {
+                m.hear(n);
+            }
+        }
+        assert!(!m.installed()["demo"].wanted());
+
+        let conn = c.conn.lock().unwrap().clone().unwrap();
+        let ended = json!({ "module": "demo", "title": "Go", "outcome": { "status": "failed", "code": "x", "message": "No room." } });
+        assert_eq!(conn.call(Call::new("bar", SHORTCUT_ENDED, ended)).wait_for(SOON), Some(Outcome::ok(Value::Null)));
+        while let Ok(t) = told.recv_timeout(SOON) {
+            if let Told::Ended(a, o) = t {
+                assert_eq!((a.module.as_str(), a.label.as_str(), ext::said(&o)), ("demo", "Go", Some("No room.".into())));
+                return;
+            }
+        }
+        panic!("it did not say so");
     }
     #[test]
     fn a_notice_that_could_not_be_dismissed_is_told_again() {

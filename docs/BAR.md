@@ -272,6 +272,15 @@ Core, whether it is missing, slow or dies: then only what modules show is missin
 and then sleeps until that event is set, which costs nothing. The event belongs to whoever has it open, so one that Core left behind when it died is found out by a
 try that fails, and reset. Only a Core that is there but refuses or breaks off is tried again and again, after 1, 2, 4… seconds and at most every five minutes.
 
+**Starting Core.** If `mantel-core.exe` stands beside the bar, the bar starts it (`companion.rs`), outside of any job, so that ending one does not end the other. It
+comes again after a crash, after one second and then five, but not a third time within ten minutes; the modules page has a button for that. When the person quits, the
+taskbar comes back first, then Core is asked to quit, and is ended only if it does not within six and a half seconds. When the bar crashes, Core stays and the next bar finds it;
+that bar did not start it, so it does not start it again if it crashes too. A bar with `--try` starts no Core, because Core takes keys. Neither does one with `MANTEL_HOME` but no `MANTEL_PIPE`.
+
+**The modules page** in the settings shows what Core says: on and off, the settings of the manifest and the shortcuts. The bar keeps none of it and checks nothing;
+Core refuses what does not fit, and the pill says why. A setting that is a list has no control yet.
+Keys that another program has registered never reach the page, so they cannot be chosen by pressing them.
+
 **Where things go.** The islands of all modules share one piece of glass at the end of the row, up to 30 % of the screen and 280 units for each; what does not fit is left out. The pill
 gets 420 units, or 40 % of a narrow screen. In a line that is too long, text gets narrower first, then what is only to be read goes, and buttons last. What does not fit
 at the end of a row stands below its title. The most
@@ -329,7 +338,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `mantel --try` starts beside the taskbar and takes no keys.
 - `mantel --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`…
-  With made-up modules: `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`, `notices`, `notices-more`,
+  With made-up modules: `settings-modules`, `settings-modules-off`, `settings-modules-menu`, `settings-modules-hear`, `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`, `notices`, `notices-more`,
   `pill-notice`, `pill-notice-plain`.
 - `mantel --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.

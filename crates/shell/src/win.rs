@@ -196,6 +196,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     return LRESULT(0);
                 }
             }
+            // This key tells only when it is let go.
+            WM_KEYUP | WM_SYSKEYUP if w.0 as u16 == VK_SNAPSHOT.0 => push(Ev::Key(VK_SNAPSHOT.0)),
             WM_SYSCOMMAND | WM_CLOSE => return LRESULT(0),
             WM_IME_SETCONTEXT => {
                 // We draw the composition string inline; keep only the candidate list window.
