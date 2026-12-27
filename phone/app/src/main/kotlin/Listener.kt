@@ -45,6 +45,13 @@ class Listener : NotificationListenerService() {
         mantel.loop.run { it.removed(key) }
     }
 
+    /** Presses a button of one that is still there. */
+    fun press(key: String, act: String, text: String?): String {
+        val s = getActiveNotifications(arrayOf(key))?.firstOrNull() ?: return "missing"
+        val f = Buttons.of(s).firstOrNull { it.act.id == act } ?: return "newer"
+        return if (Buttons.press(this, f, text)) "done" else "refused"
+    }
+
     /** Only what matters. None: an app may put anything into a notification, also what cannot be read. */
     private fun seen(s: StatusBarNotification, ranking: RankingMap?): Seen? = runCatching {
         val n = s.notification
@@ -54,6 +61,7 @@ class Listener : NotificationListenerService() {
         val flags = n.flags
         val goesOn = flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE) != 0 ||
             n.category == Notification.CATEGORY_TRANSPORT || x.containsKey(Notification.EXTRA_MEDIA_SESSION)
+        val (lines, mine) = Buttons.lines(n)
         val rank = Ranking().takeIf { ranking?.getRanking(s.key, it) == true }
         fun words(vararg which: String) = which.firstNotNullOfOrNull { k -> x.getCharSequence(k)?.toString()?.trim()?.ifEmpty { null } }
         Seen(
@@ -68,8 +76,11 @@ class Listener : NotificationListenerService() {
             clearable = s.isClearable,
             leftOut = goesOn || system(s) || (own && trial == null),
             quiet = rank != null && (rank.importance < NotificationManager.IMPORTANCE_DEFAULT || !rank.matchesInterruptionFilter()),
-            once = flags and Notification.FLAG_ONLY_ALERT_ONCE != 0,
+            // What the person has just written is no news either.
+            once = mine || flags and Notification.FLAG_ONLY_ALERT_ONCE != 0,
             trial = trial,
+            acts = if (goesOn) emptyList() else Buttons.of(s).map { it.act },
+            lines = lines,
         )
     }.getOrNull()
     /** Of the phone itself and not of an app. Those have small numbers. */

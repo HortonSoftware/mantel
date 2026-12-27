@@ -292,7 +292,19 @@ impl App {
             }
             // It stays in the list: only the module knows whether that settles it.
             Act::Notice(to, ask) => {
+                let first = ask.as_ref().and_then(|a| self.st.asks_first(&to, a));
                 self.st.drop_card(&to);
+                if let Some(f) = first {
+                    self.st.tab = Tab::Notes;
+                    // One that opened by itself has no keyboard yet.
+                    if self.panel() != Some(&What::Home) || self.soft {
+                        self.act(Act::Open(What::Home), at);
+                    }
+                    self.set_field(Some(f));
+                    self.reveal = true;
+                    self.dirty |= topic::VIEW;
+                    return;
+                }
                 let twin = self.st.twin(&to).and_then(|id| self.st.notes.iter().find(|n| n.id == id)).cloned();
                 match (ask, twin) {
                     (Some(a), _) => self.act(Act::Ask(a), at),
@@ -559,6 +571,11 @@ impl App {
         if let Some(id) = self.st.twin(at) {
             self.dismiss(id);
         }
+        // The keyboard goes with it, or it would type into nothing.
+        let here = self.st.notice(at).and_then(|n| self.st.answering(at, n)).map(|a| a.0);
+        if here.is_some() && self.st.field == here {
+            self.set_field(None);
+        }
         if let Some((ask, time)) = self.st.dismiss_notice(at) {
             self.modules.dismiss(at.clone(), time, &ask);
         }
@@ -694,6 +711,12 @@ impl App {
                     });
                 } else if !from.is_empty() {
                     self.say(tr("There is no such file"), &from);
+                }
+            }
+            Field::Typed(_) => {
+                if let Some(a) = self.st.send_typed(f) {
+                    self.modules.ask(a, false);
+                    self.dirty |= topic::EDIT;
                 }
             }
             Field::Name | Field::Font | Field::Github | Field::Module => self.set_field(None),

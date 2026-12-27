@@ -1,7 +1,8 @@
 //! Finds the phone and stays with it. One thread connects and listens, one looks after what is due; both sleep otherwise.
 
 use crate::alarm::Alarm;
-use crate::desk::{Answer, At, Desk, Out};
+use crate::clip::{Board, Clip, Memory};
+use crate::desk::{Answer, At, Desk, Fate, Out, Tell};
 use crate::keep::{self, Identity, Kept, Paired};
 use crate::pair::{resolve, Found};
 use crate::record::{Record, Side};
@@ -10,6 +11,7 @@ use crate::tls::{Fail, Wire};
 use crate::when::{now, SECOND};
 use crate::{lock, show};
 use mantel_protocol::{names, Hub};
+use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -45,15 +47,20 @@ pub struct Engine {
     start: Instant,
     /// What the phone calls us.
     name: String,
+    board: Box<dyn Board>,
 }
 
 impl Engine {
+    /// With a clipboard of its own, so that no test ever reaches that of the person.
     pub fn open(folder: PathBuf, name: String) -> io::Result<Engine> {
+        Self::with_board(folder, name, Box::new(Memory::default()))
+    }
+    pub fn with_board(folder: PathBuf, name: String, board: Box<dyn Board>) -> io::Result<Engine> {
         let kept = keep::open(&folder)?;
         let record = Record::open(&folder);
         let desk = Desk::new(record.seen());
         let inner = Inner { kept, desk, wire: None, tries: 0, hurry: false, last: None, trouble: None, no_gmail: false };
-        let e = Engine { folder, inner: Mutex::new(inner), record: Mutex::new(record), hub: Hub::new(), link: Alarm::new()?, clock: Alarm::new()?, start: Instant::now(), name };
+        let e = Engine { folder, inner: Mutex::new(inner), record: Mutex::new(record), hub: Hub::new(), link: Alarm::new()?, clock: Alarm::new()?, start: Instant::now(), name, board };
         lock(&e.record).add(Side::Pc, [Line { n: 0, at: now(), what: What::Start, ms: None, state: None, trial: false }]);
         e.show(&lock(&e.inner));
         Ok(e)
@@ -84,8 +91,14 @@ impl Engine {
     /// Something happens at the desk, and what follows from it is done.
     fn act(&self, f: impl FnOnce(&mut Desk, At) -> Vec<Out>) {
         let mut s = lock(&self.inner);
-        for out in f(&mut s.desk, self.at()) {
+        let mut todo = VecDeque::from(f(&mut s.desk, self.at()));
+        while let Some(out) = todo.pop_front() {
             match out {
+                Out::Copy { n, text, secret } => {
+                    let clip = Clip { text, secret };
+                    let ok = self.board.write(&clip);
+                    todo.extend(s.desk.copied(n, ok, clip.about(), self.at()));
+                }
                 Out::Say(what) => {
                     if let Some(w) = &s.wire {
                         // If it fails the line is closed, and whoever listens to it hears that.
@@ -135,7 +148,7 @@ impl Engine {
                 lock(&self.record).add(Side::Pc, [l]);
             }
         }
-        s.desk = Desk::new(s.desk.seen);
+        s.desk.give_up(at);
         let _ = keep::write(&self.folder, &s.kept);
     }
 
@@ -159,6 +172,28 @@ impl Engine {
     }
     pub fn hide(&self, id: &str, answer: Answer) {
         self.act(|d, at| d.hide(id, at, answer));
+    }
+    pub fn answer(&self, id: &str, act: &str, text: Option<String>, tell: Tell) {
+        // One of our own has a single button.
+        if let Some(text) = self.with(|s| s.desk.unsent(id)) {
+            let done = self.board.write(&Clip { text, secret: false });
+            return tell(if done { Fate::Done } else { Fate::Not("Another program is using the clipboard.") });
+        }
+        let Ok(once) = keep::random::<12>() else { return tell(Fate::Not("Windows gives no random numbers.")) };
+        self.act(|d, at| d.answer(id, act, text, keep::hex(&once), at, tell));
+    }
+    pub fn ring(&self, on: bool, answer: Answer) {
+        self.act(|d, at| d.ring(on, at, answer));
+    }
+    /// Gives the phone what is copied here. Only when the person asks for it.
+    pub fn send_clip(&self, answer: Answer) {
+        let Some(clip) = self.board.read() else { return answer(Err("No text is copied.")) };
+        self.act(|d, at| d.give(clip.text, clip.secret, at, answer));
+    }
+    /// Like `send_clip`, with a text of the test.
+    #[doc(hidden)]
+    pub fn give_text(&self, text: &str, answer: Answer) {
+        self.act(|d, at| d.give(text.into(), false, at, answer));
     }
     /// Told once what the phone has noted is here, or could not be had.
     pub fn fresh(&self, answer: Answer) {

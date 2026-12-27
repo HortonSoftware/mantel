@@ -1,0 +1,41 @@
+{"about": "The phone rings until somebody stops it on either side, or the line breaks. The second time it may not."}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
+{"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"on": "pc", "do": {"ring": true}}
+{"pc": {"kind": "ring", "n": 1, "on": true}}
+{"on": "phone", "do": {"rang": [true]}}
+{"phone": {"kind": "ringing", "on": true}}
+{"on": "pc", "do": {"answered": "ok", "ringing": true}}
+{"on": "phone", "do": {"silence": true}}
+{"phone": {"kind": "ringing", "on": false}}
+{"on": "phone", "do": {"rang": [false]}}
+{"on": "pc", "do": {"ringing": false}}
+{"on": "pc", "do": {"ring": true}}
+{"pc": {"kind": "ring", "n": 2, "on": true}}
+{"phone": {"kind": "ringing", "on": true}}
+{"on": "pc", "do": {"answered": "ok", "ringing": true}}
+{"on": "pc", "do": {"ring": false}}
+{"pc": {"kind": "ring", "n": 3, "on": false}}
+{"phone": {"kind": "ringing", "on": false}}
+{"on": "phone", "do": {"rang": [true, false]}}
+{"on": "pc", "do": {"answered": "ok", "ringing": false}}
+{"on": "pc", "do": {"ring": true}}
+{"pc": {"kind": "ring", "n": 4, "on": true}}
+{"phone": {"kind": "ringing", "on": true}}
+{"on": "pc", "do": {"answered": "ok"}}
+{"on": "phone", "do": {"rang": [true]}}
+{"cut": "while it rings"}
+{"on": "phone", "do": {"rang": [false]}}
+{"on": "pc", "do": {"ringing": false}}
+{"on": "pc", "do": {"ring": true}}
+{"on": "pc", "do": {"answered": "failed"}}
+{"on": "phone", "do": {"may": false}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 1, "can": ["answer", "ring", "clip"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
+{"phone": {"kind": "record", "lines": [{"n": 2, "at": 1790000000000, "what": "down", "state": "awake"}, {"n": 3, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"on": "pc", "do": {"ring": true}}
+{"pc": {"kind": "ring", "n": 5, "on": true}}
+{"phone": {"kind": "ringing", "on": false, "may": false}}
+{"on": "pc", "do": {"answered": "failed", "ringing": false}}
+{"on": "phone", "do": {"rang": [true]}}

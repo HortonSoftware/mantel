@@ -79,7 +79,7 @@ fn row(l: &Load) -> Part {
 }
 fn notice(l: &Load, time: u64) -> Notice {
     let n = &l.news;
-    let button = |label: &str, icon: &str, command: &str| NoticeButton { label: label.into(), icon: glyph(icon), role: ButtonRole::Normal, action: act(command, l.id) };
+    let button = |label: &str, icon: &str, command: &str| NoticeButton { label: label.into(), icon: glyph(icon), role: ButtonRole::Normal, action: act(command, l.id), field: None };
     let steam = matches!(n.source, Source::Steam(_));
     let buttons = match n.state {
         State::Done if steam => vec![button("Show in Steam", "open", "show")],

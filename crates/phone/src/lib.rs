@@ -5,11 +5,13 @@
 //! - [`desk`]: what there is and what was dismissed, without a line or a clock of its own.
 //! - [`engine`]: connecting, and when what is done. [`alarm`]: sleeping until a time or a word.
 //! - [`record`]: when the link was up and how long a dismissal took. [`keep`]: what lies on the disk, protected by Windows.
+//! - [`clip`]: text on the clipboard, only when somebody asks for it.
 //! - [`show`]: what the bar gets. [`module`]: the commands. [`window`]: the one window.
 //!
 //! What the notifications say is only in memory. Nothing here writes a log.
 
 pub mod alarm;
+pub mod clip;
 pub mod desk;
 pub mod engine;
 pub mod keep;

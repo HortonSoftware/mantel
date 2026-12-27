@@ -1,7 +1,7 @@
 {
   "id": "phone",
   "name": "Phone",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "protocol": { "major": 1, "minor": 1 },
   "program": "mantel-phone.exe",
   "data_version": 1,
@@ -15,6 +15,23 @@
       "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 128 } } },
       "sensitive": true
     },
+    {
+      "name": "answer",
+      "about": "Presses a button of a notification on the phone, with the text it asks for. Only while the phone is there, and never twice.",
+      "input": {
+        "type": "object",
+        "required": ["id", "act"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "act": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "value": { "type": "string", "maxLength": 4000 }
+        }
+      },
+      "sensitive": true
+    },
+    { "name": "ring", "about": "Lets the phone ring, also when it is silent, until somebody stops it or for two minutes.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "stop_ring", "about": "Stops the ringing.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "send_clip", "about": "Puts the text that is copied here on the clipboard of the phone.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "test", "about": "For ten hours, has the phone post two silent notifications every 20 minutes, and dismisses one here and one there.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "stop_test", "about": "Ends the test.", "input": { "type": "object", "additionalProperties": false } },
     {

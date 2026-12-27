@@ -3,7 +3,8 @@ use super::bar::{greeting, music_color};
 use crate::state::*;
 use crate::ui::*;
 use mantel_protocol::glyph::find;
-use mantel_protocol::item::Mark;
+use mantel_protocol::item::{Mark, NoticeButton};
+use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::date::{clock, countdown, minutes};
 use smooth_core::ext::Ask;
@@ -18,7 +19,7 @@ const LIST: f32 = 186.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    let ours = [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)];
+    let ours = [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications || matches!(st.field, Some(Field::Typed(_))), Tab::Notes)];
     ours.into_iter().filter(|t| t.0).map(|t| t.1).chain(st.ext.tabs().map(|t| Tab::Module(t.0))).collect()
 }
 /// The tab on show; the chosen one may have been switched off.
@@ -122,7 +123,7 @@ pub fn draw(ui: &mut Ui) {
             }
         } else {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
-            ui.out.body = Some((list, tall(st, &on) + extra));
+            ui.out.body = Some((list, tall(st, ui.p.shared(), &on, list.w) + extra));
         }
     }
     if h.calendar {
@@ -272,14 +273,35 @@ fn rows(st: &State, t: &Tab) -> usize {
 }
 /// A notification, and one with buttons below it.
 const NOTE: f32 = 62.0;
-fn entry_height(st: &State, e: &Entry) -> f32 {
-    let buttons = matches!(e, Entry::Module { at, .. } if st.notice(at).is_some_and(|n| !n.buttons.is_empty()));
-    NOTE + if buttons { 36.0 } else { 0.0 }
+/// The words of a notification: two lines, or what was said before while an answer is being written.
+const WORDS: f32 = 32.0;
+const SAID: f32 = 66.0;
+/// Beside the words are the icon and the cross.
+const BESIDE: f32 = 82.0;
+fn entry_height(st: &State, sh: &Shared, e: &Entry, w: f32) -> f32 {
+    let Entry::Module { at, .. } = e else { return NOTE };
+    let Some(n) = st.notice(at).filter(|n| !n.buttons.is_empty()) else { return NOTE };
+    let Some((f, b)) = st.answering(at, n) else { return NOTE + 36.0 };
+    let words = said(sh, b, w - BESIDE).map_or(WORDS, |s| s.1);
+    let why = st.sent.get(&f).is_some_and(|s| s.why.is_some());
+    NOTE - WORDS + words + 36.0 + 42.0 + if why { 20.0 } else { 0.0 }
+}
+/// What was said before, as much of the end of it as there is room for, and how high that is.
+fn said(sh: &Shared, b: &NoticeButton, w: f32) -> Option<(String, f32)> {
+    let lines = &b.field.as_ref()?.lines;
+    let of = |from: usize| {
+        let t = lines[from..].join("\n");
+        let h = sh.measure(&t, 12.0, 400, Some(w)).1.ceil() + 2.0;
+        (t, h)
+    };
+    let last = lines.len().checked_sub(1)?;
+    let (t, h) = (0..=last).map(of).find(|(_, h)| *h <= SAID).unwrap_or_else(|| of(last));
+    Some((t, h.clamp(WORDS, SAID)))
 }
 /// All rows of a tab.
-fn tall(st: &State, t: &Tab) -> f32 {
+fn tall(st: &State, sh: &Shared, t: &Tab, w: f32) -> f32 {
     match t {
-        Tab::Notes => st.history.iter().map(|e| entry_height(st, e)).sum(),
+        Tab::Notes => st.history.iter().map(|e| entry_height(st, sh, e, w)).sum(),
         t => rows(st, t) as f32 * row_height(t),
     }
 }
@@ -358,9 +380,10 @@ pub fn body(ui: &mut Ui) {
         }
         Tab::Notes => {
             for e in &st.history {
-                let mut r = a.cut_top(entry_height(st, e));
+                let sh = ui.p.shared();
+                let mut r = a.cut_top(entry_height(st, sh, e, a.w));
                 let hit = rect(r.x, r.y + 1.0, r.w, r.h - 2.0);
-                let below = r.y + NOTE + 1.0;
+                let mut below = r.y + NOTE + 1.0;
                 r.h = NOTE;
                 // One or the other: a notification of Windows, or a notice of a module.
                 let (mut note, mut notice) = (None, None);
@@ -398,15 +421,36 @@ pub fn body(ui: &mut Ui) {
                     w = w.max(r.right() - 4.0 - (end - 10.0 - from));
                 }
                 ui.text(title, rect(r.x, r.y + 6.0, r.w - w - 8.0, 20.0), 13.0, 600, c.text);
-                let body = if body.is_empty() { app.clone() } else { body.replace('\n', " ") };
-                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+                let answer = notice.and_then(|(at, n)| st.answering(at, n));
+                let before = answer.and_then(|(_, b)| said(sh, b, r.w));
+                let (body, high) = match before {
+                    Some(s) => s,
+                    None if body.is_empty() => (app.clone(), WORDS),
+                    None => (body.replace('\n', " "), WORDS),
+                };
+                below += high - WORDS;
+                ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, high), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
                 if let Some(n) = note {
                     ui.sender(n, icon);
                 }
                 if let Some((at, n)) = notice {
                     super::module::sender(ui, n, icon);
-                    let sh = ui.p.shared();
                     super::module::notice_buttons(ui, sh, at, n, rect(r.x, below, r.w, 26.0), r.w);
+                }
+                if let Some((f, b)) = answer {
+                    let mut line = rect(r.x, below + 34.0, r.w, 34.0);
+                    let sent = st.sent.get(&f);
+                    let send = line.cut_right(34.0);
+                    line.cut_right(6.0);
+                    if sent.is_some_and(|s| s.ask.is_some()) || st.draft(f).trim().is_empty() {
+                        ui.p.icon(g::SEND, send, 15.0, c.faint);
+                    } else {
+                        ui.icon_button(send, g::SEND, tr("Send"), Act::Submit(f));
+                    }
+                    ui.field(line, f, b.field.as_ref().map_or("", |f| &f.label), None, 13.0);
+                    if let Some(why) = sent.and_then(|s| s.why.as_ref()) {
+                        ui.text(why, rect(line.x + 2.0, line.bottom() + 3.0, r.w - 2.0, 16.0), 11.5, 400, c.bad);
+                    }
                 }
             }
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);

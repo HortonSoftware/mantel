@@ -43,6 +43,54 @@ fn the_checker_of_mantel_is_content() {
 }
 
 #[test]
+fn only_the_person_speaks_for_the_person() {
+    for command in ["answer", "send_clip", "ring"] {
+        assert!(module::may(command, "bar") && module::may(command, "core"));
+        assert!(["tool", "capture", ""].iter().all(|from| !module::may(command, from)), "{command}");
+    }
+    assert!(module::may("stop_ring", "tool") && module::may("record", "tool"));
+}
+
+/// What the bar shows of a phone with everything. With MANTEL_PICTURES it is kept there, for `mantel --render notes out.png items=…`.
+#[test]
+fn a_phone_with_everything_is_shown() {
+    let (manifest, _) = Manifest::read(module::MANIFEST).unwrap();
+    let folder = folder("shown");
+    let engine = Engine::open(folder.clone(), "PC".into()).unwrap();
+    let now = mantel_phone::when::now();
+    let at = mantel_phone::desk::At { clock: now, run: 0 };
+    engine.change(|s| {
+        s.kept.phone = Some(Paired { print: "00".repeat(32), name: "My phone".into(), addresses: vec![] });
+        s.desk.hear(serde_json::from_value(json!({ "kind": "hello", "version": 1, "name": "My phone", "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"] })).unwrap(), at);
+        let acts = json!([{ "id": "r", "label": "Reply", "text": true }, { "id": "m", "label": "Mark as read" }]);
+        s.desk.hear(
+            serde_json::from_value(json!({ "kind": "all", "notices": [
+                { "id": "a", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Or coffee?", "lines": ["You: At the pier", "Tea?", "Or coffee?"], "acts": acts, "time": now - 60_000, "stamp": 1, "dismissable": true },
+                { "id": "b", "app": "Chat", "package": "example.chat", "title": "Harbour", "text": "The boat leaves at 4:00 PM", "lines": ["Olek: The boat leaves at 4:00 PM"], "acts": acts, "time": now - 600_000, "stamp": 1, "dismissable": true }
+            ] })).unwrap(),
+            at,
+        );
+        s.desk.hear(Say::Ringing { on: true, may: true }, at);
+        s.desk.copied(1, true, "Second pier".into(), at);
+    });
+    let all = engine.with(|s| show::items(s, now));
+    assert!(item::check(&all, &manifest).is_empty());
+    let panel = serde_json::to_string(&all["panel"]).unwrap();
+    assert!(panel.contains("The phone rings") && panel.contains("stop_ring") && !panel.contains("\"Ring\""));
+    let Item::Notice(copied) = &all["n-own-copied"] else { panic!() };
+    assert_eq!((copied.show, copied.text.as_deref()), (Show::Card, Some("Second pier")));
+    if let Some(to) = std::env::var_os("MANTEL_PICTURES") {
+        std::fs::write(Path::new(&to).join("phone-items.json"), json!({ "id": "phone", "name": "Phone", "items": all }).to_string()).unwrap();
+    }
+    engine.change(|s| drop(s.desk.hear(Say::Ringing { on: false, may: true }, at)));
+    if let Some(to) = std::env::var_os("MANTEL_PICTURES") {
+        let all = engine.with(|s| show::items(s, now));
+        std::fs::write(Path::new(&to).join("phone-quiet.json"), json!({ "id": "phone", "name": "Phone", "items": all }).to_string()).unwrap();
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn the_items_fit_the_manifest_and_the_line() {
     let (manifest, found) = Manifest::read(module::MANIFEST).unwrap();
     assert!(found.is_empty(), "{found:?}");
@@ -68,16 +116,16 @@ fn the_items_fit_the_manifest_and_the_line() {
     let notices: Vec<_> = (0..300u64)
         .map(|i| {
             let package = if i < 5 { "com.google.android.gm" } else { "example.mail" };
-            json!({ "id": format!("{i:024}"), "app": "Mail", "package": package, "title": long[..800], "text": long, "time": 1_790_000_000_000 - i, "stamp": 1, "dismissable": true })
+            json!({ "id": format!("{i:024}"), "app": "Mail", "package": package, "title": long[..800], "text": long, "lines": vec![long.clone(); 9], "acts": [{ "id": "r", "label": "Reply", "text": true }, { "id": "m", "label": "Mark as read" }, { "id": "x", "label": long[..400] }, { "id": "y", "label": "Mute" }], "time": 1_790_000_000_000 - i, "stamp": 1, "dismissable": true })
         })
         .collect();
     let at = Default::default();
     engine.change(|s| {
-        s.desk.hear(serde_json::from_value(json!({ "kind": "hello", "version": 1, "name": "Phone", "access": false, "unrestricted": false })).unwrap(), at);
+        s.desk.hear(serde_json::from_value(json!({ "kind": "hello", "version": 1, "name": "Phone", "access": false, "unrestricted": false, "can": ["answer", "ring", "clip"] })).unwrap(), at);
         s.desk.hear(serde_json::from_value(json!({ "kind": "all", "notices": notices })).unwrap(), at);
         let quiet = json!({ "id": "q", "app": "", "package": "example.shop", "title": "", "time": 1_790_000_000_001u64, "stamp": 1, "dismissable": true, "quiet": true });
         s.desk.hear(Say::Posted { n: 1, notice: serde_json::from_value(quiet).unwrap() }, at);
-        let loud = json!({ "id": "l", "app": "Mail", "package": "example.mail", "title": "Boat", "time": 1_790_000_000_002u64, "stamp": 1, "dismissable": true });
+        let loud = json!({ "id": "l", "app": "Mail", "package": "example.mail", "title": "Boat", "text": "Noon?", "lines": ["Hello", "Noon?"], "acts": [{ "id": "to-robin", "label": "Reply", "text": true }], "time": 1_790_000_000_002u64, "stamp": 1, "dismissable": true });
         s.desk.hear(Say::Posted { n: 2, notice: serde_json::from_value(loud).unwrap() }, at);
         s.desk.start_test(at);
     });
@@ -88,6 +136,16 @@ fn the_items_fit_the_manifest_and_the_line() {
     let gmail = format!("n-{:024}", 0);
     assert_eq!(shows(&gmail).unwrap().0, Show::History);
     assert!(serde_json::to_string(&all).unwrap().contains("Test until "));
+    let Some(Item::Notice(boat)) = all.get("n-l") else { panic!() };
+    let reply = &boat.buttons[0];
+    let field = reply.field.as_ref().unwrap();
+    assert_eq!((boat.text.as_deref(), field.id.as_str(), &field.lines[..]), (Some("Hello\nNoon?"), "to-robin", &["Hello".to_string(), "Noon?".into()][..]));
+    assert_eq!(reply.action.input, json!({ "id": "l", "act": "to-robin" }));
+    // The newest have everything, and the last ones still can be read and dismissed.
+    let rich = all.values().filter(|i| matches!(i, Item::Notice(n) if n.buttons.len() == 3)).count();
+    assert!(rich > 5 && rich < 100, "{rich}");
+    let panel = serde_json::to_string(&all["panel"]).unwrap();
+    assert!(panel.contains("\"Ring\"") && panel.contains("Copy to phone"));
     engine.no_gmail(true);
     assert!(!fits(1).contains_key(&gmail));
     std::fs::remove_dir_all(folder).unwrap();

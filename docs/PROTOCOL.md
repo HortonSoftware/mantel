@@ -227,7 +227,7 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 | `panel` | `title`, `parts` |
 | `tab` | `title`, `glyph` or `picture`, `parts` |
 | `menu_line` | `title`, `icon`, `action` |
-| `notice` | `source`, `title`, `text`, `icon`, `time`, `group`, `show`: `card`, `history`, `buttons` (up to 3: `label`, `icon`, `role`, `action`), `action`, `dismiss` |
+| `notice` | `source`, `title`, `text`, `icon`, `time`, `group`, `show`: `card`, `history`, `buttons` (up to 3: `label`, `icon`, `role`, `action`, `field`), `action`, `dismiss` |
 
 | `part` | Fields |
 | --- | --- |
@@ -257,6 +257,7 @@ Something that has happened, in the history of notifications. What goes on right
 - `show`: `card` comes out by itself, `history` does not and is the default. `card` is only for what has just happened: everything that a first or late look brings along is `history`.
 - A card comes out once for an id and its `time`, and the bar remembers that when it starts anew. A new `time` lets it come out again. The bar may keep cards back: what happened more than ten minutes ago, more than three of a module in half a minute, all but the newest of a `group` that come together, and what Windows has shown already. Those are only in the history, and do not come out later.
 - Dismissing calls `dismiss`, and changes nothing by itself: the notice goes when the module takes it out of its items. The bar hides it at once, and shows it again, without a card, if the call ends in anything but `ok`. A click and the buttons do not dismiss, unless the module does so. The command of `dismiss` cannot be `destructive`.
+- A button with a `field` asks for a line of text first and adds it to the input of its action as `value`: `{"id":"harbour","label":"Reply to Ola","lines":["Where are you?"]}`. `lines` (up to 10, oldest first) is what was said before; the bar shows it while somebody types. `id` says what the text is for: text that was begun stays with it, also over a new version of the notice, and is never sent for another id. The bar asks once. The text goes when the call ends with `ok`, and otherwise stays there together with the reason.
 - The module keeps the list, up to 100. Of more, the bar has the newest.
 
 ## Files

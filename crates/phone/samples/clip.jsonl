@@ -1,0 +1,34 @@
+{"about": "Text that somebody copied, both ways, each time because somebody pressed for it."}
+{"on": "phone", "do": {"give": {"text": "x"}}}
+{"on": "phone", "do": {"given": ["away"]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
+{"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"on": "phone", "do": {"give": {"text": "Second pier, 4:00 PM"}}}
+{"phone": {"kind": "clip", "n": 1, "text": "Second pier, 4:00 PM"}}
+{"on": "pc", "do": {"copies": ["Second pier, 4:00 PM"]}}
+{"pc": {"kind": "taken", "n": 1, "ok": true}}
+{"on": "phone", "do": {"given": ["done"]}}
+{"on": "pc", "do": {"texts": {"own-copied": "Second pier, 4:00 PM"}}}
+{"on": "phone", "do": {"give": {"text": "made-up secret", "secret": true}}}
+{"phone": {"kind": "clip", "n": 2, "text": "made-up secret", "secret": true}}
+{"pc": {"kind": "taken", "n": 2, "ok": true}}
+{"on": "pc", "do": {"copies": ["made-up secret"], "texts": {"own-copied": ""}}}
+{"on": "phone", "do": {"given": ["done"]}}
+{"on": "phone", "do": {"give": {"text": ""}}}
+{"on": "phone", "do": {"given": ["empty"]}}
+{"on": "pc", "do": {"give": {"text": "From here\nand on"}}}
+{"pc": {"kind": "clip", "n": 1, "text": "From here\nand on"}}
+{"on": "phone", "do": {"copied": ["From here\nand on"]}}
+{"phone": {"kind": "taken", "n": 1, "ok": true}}
+{"on": "pc", "do": {"answered": "ok"}}
+{"on": "pc", "do": {"give": {"text": ""}}}
+{"on": "pc", "do": {"answered": "failed"}}
+{"on": "pc", "do": {"give": {"text": "Lost"}}}
+{"on": "phone", "do": {"give": {"text": "Lost, too"}}}
+{"cut": "both ways"}
+{"on": "pc", "do": {"answered": "failed", "copies": []}}
+{"on": "phone", "do": {"given": ["away"], "copied": []}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 1, "can": ["answer", "ring", "clip"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
+{"phone": {"kind": "record", "lines": [{"n": 2, "at": 1790000000000, "what": "down", "state": "awake"}, {"n": 3, "at": 1790000000000, "what": "up", "state": "awake"}]}}

@@ -100,7 +100,10 @@ class Screen : Activity() {
             val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", packageName, null))
             startActivity(i)
         }
-        if (!has(Manifest.permission.POST_NOTIFICATIONS)) button("Allow notifications for the test") { ask(Manifest.permission.POST_NOTIFICATIONS) }
+        if (!has(Manifest.permission.POST_NOTIFICATIONS)) button("Allow ringing and the test") { ask(Manifest.permission.POST_NOTIFICATIONS) }
+
+        if (mantel.loop.desk.ringing) button("Stop ringing") { mantel.loop.run { it.silence() } }
+        if (pc != null) button("Copy to the PC") { startActivity(Intent(this, GiveCopied::class.java)) }
 
         if (pin == null) button("Pair") { mantel.pair() } else button("Forget ${pin.name}") { mantel.forget() }
     }

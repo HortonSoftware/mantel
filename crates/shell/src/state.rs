@@ -6,10 +6,10 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
-use smooth_core::ext::item::Notice;
-use smooth_core::ext::item::Urgency;
+use smooth_core::ext::item::{Item, Items, Notice, NoticeButton, NoticeField, Urgency};
 use smooth_core::ext::{Ask, Modules};
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
 use smooth_core::notices::{Entry, Notices, Other};
 use smooth_core::stash::{Sort, Stash};
@@ -135,7 +135,27 @@ pub enum Field {
     Clips,
     /// The setting of a module that `State::editing` names.
     Module,
+    /// What a button of a notice asks for; see [`typed`].
+    Typed(u64),
 }
+
+/// The field of a button. Text that was begun belongs to what the module says it is for, and to nothing else.
+pub fn typed(at: &ItemRef, f: &NoticeField) -> Field {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    (&at.module, &at.item, &f.id).hash(&mut h);
+    Field::Typed(h.finish())
+}
+/// What became of the text of such a field.
+#[derive(Clone, Debug, Default)]
+pub struct Sent {
+    /// It is on its way.
+    pub ask: Option<Ask>,
+    /// Why it is still there.
+    pub why: Option<String>,
+}
+/// Fields that keep their text while they are closed.
+const BEGUN: usize = 50;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
@@ -465,6 +485,7 @@ pub struct State {
     pub month: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
+    pub sent: BTreeMap<Field, Sent>,
     pub results: Vec<Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
@@ -565,6 +586,7 @@ impl State {
             month: false,
             drafts: Default::default(),
             field: None,
+            sent: Default::default(),
             results: vec![],
             clips: vec![],
             sort: Sort::All,
@@ -607,6 +629,78 @@ impl State {
     pub fn newest(&self) -> usize {
         let kept = |id: &u64| self.stash.get(*id).is_some_and(|i| i.pinned);
         self.clips.iter().position(|id| !kept(id)).filter(|_| self.draft(Field::Clips).trim().is_empty()).unwrap_or(0)
+    }
+    /// The button that asks for this text, as long as there is one.
+    pub fn asks(&self, f: Field) -> Option<(ItemRef, &NoticeButton)> {
+        self.ext.notices().find_map(|(at, n)| {
+            let b = n.buttons.iter().find(|b| b.field.as_ref().is_some_and(|x| typed(&at, x) == f))?;
+            Some((at, b))
+        })
+    }
+    /// The field that this press has to open before anything is asked.
+    pub fn asks_first(&self, at: &ItemRef, ask: &Ask) -> Option<Field> {
+        let b = self.notice(at)?.buttons.iter().find(|b| Ask::new(&at.module, &b.label, &b.action) == *ask)?;
+        b.field.as_ref().map(|f| typed(at, f))
+    }
+    /// The button of a notice whose field is on show: somebody types there, or has left text in it.
+    pub fn answering<'n>(&self, at: &ItemRef, n: &'n Notice) -> Option<(Field, &'n NoticeButton)> {
+        let mut all = n.buttons.iter().filter_map(|b| Some((typed(at, b.field.as_ref()?), b)));
+        all.find(|(f, _)| self.field == Some(*f) || !self.draft(*f).is_empty())
+    }
+    /// What to ask for the text of this field. Never twice: only what has ended can be asked again.
+    pub fn send_typed(&mut self, f: Field) -> Option<Ask> {
+        let text = self.draft(f).trim().to_string();
+        if text.is_empty() || self.sent.get(&f).is_some_and(|s| s.ask.is_some()) {
+            return None;
+        }
+        let (at, b) = self.asks(f)?;
+        let ask = Ask::with(&at.module, &b.label, &b.action, text.into());
+        self.sent.insert(f, Sent { ask: Some(ask.clone()), why: None });
+        Some(ask)
+    }
+    /// A command has ended. Returns the field it came from.
+    pub fn typed_ended(&mut self, ask: &Ask, o: &mantel_protocol::Outcome) -> Option<Field> {
+        let f = *self.sent.iter().find(|(_, s)| s.ask.as_ref() == Some(ask))?.0;
+        match o {
+            mantel_protocol::Outcome::Ok { .. } => {
+                self.sent.remove(&f);
+                // Somebody may have typed on in the meantime.
+                if ask.input["value"].as_str() == Some(self.draft(f).trim()) {
+                    self.drafts.remove(&f);
+                }
+            }
+            o => {
+                let why = smooth_core::ext::said(o).unwrap_or_else(|| tr("That did not work").into());
+                self.sent.insert(f, Sent { ask: None, why: Some(why) });
+            }
+        }
+        Some(f)
+    }
+    /// Before the items of a module are heard: a notice that goes would take what somebody types there out of sight, so it stays
+    /// until that is gone or the person dismisses it. What is on its way is up to the module.
+    pub fn keep_begun(&self, module: &str, items: &mut Items) {
+        for (f, t) in &self.drafts {
+            let begun = matches!(f, Field::Typed(_)) && (self.field == Some(*f) || !t.is_empty());
+            if !begun || self.sent.get(f).is_some_and(|s| s.ask.is_some()) {
+                continue;
+            }
+            let Some((at, _)) = self.asks(*f).filter(|(at, _)| at.module == module && !items.contains_key(&at.item)) else { continue };
+            if let Some(n) = self.notice(&at) {
+                items.insert(at.item.clone(), Item::Notice(n.clone()));
+            }
+        }
+    }
+    /// Notices go, and what was typed for them would stay for ever.
+    pub fn forget_typed(&mut self) {
+        let gone: Vec<Field> = self.drafts.iter().filter(|(f, t)| matches!(f, Field::Typed(_)) && self.field != Some(**f) && t.is_empty()).map(|(f, _)| *f).collect();
+        let left: Vec<Field> = self.drafts.keys().filter(|f| matches!(f, Field::Typed(_)) && self.field != Some(**f) && !gone.contains(f) && self.asks(**f).is_none()).copied().collect();
+        let over = left.len().saturating_sub(BEGUN);
+        for f in gone.into_iter().chain(left.into_iter().take(over)) {
+            self.drafts.remove(&f);
+            if self.sent.get(&f).is_some_and(|s| s.ask.is_none()) {
+                self.sent.remove(&f);
+            }
+        }
     }
     /// The picture for an app or file, or nothing yet; a missing one is asked for.
     pub fn icon(&self, key: &str) -> Option<Rc<Bitmap>> {
@@ -1003,6 +1097,96 @@ mod tests {
         // A click on the line in the list takes the card along.
         st.drop_card(&n);
         assert!(st.cards.is_empty());
+    }
+    #[test]
+    fn what_was_typed_goes_once_and_stays_until_it_worked() {
+        use mantel_protocol::{json, Outcome};
+        use smooth_core::ext::{at, read, News};
+        let mut st = State::new(Default::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let notice = |to: &str| {
+            let button = json!({ "label": "Reply", "action": { "command": "answer", "input": { "to": to } }, "field": { "id": to, "label": "Reply" } });
+            read(&json!({ "a": { "item": "notice", "source": "Mail", "title": "Ola", "time": 5000, "buttons": [button], "dismiss": { "command": "hide" } } }))
+        };
+        st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+        st.ext.hear(News::Items("demo".into(), notice("ola")));
+        st.gather();
+        let a = at("demo", "a");
+        let press = |st: &State, to: &str| st.asks_first(&a, &Ask { module: "demo".into(), label: "Reply".into(), command: "answer".into(), input: json!({ "to": to }) });
+        let f = press(&st, "ola").unwrap();
+        st.field = Some(f);
+        assert!(st.send_typed(f).is_none(), "nothing was typed");
+        st.drafts.insert(f, TextBox::new(" I am coming "));
+        let ask = st.send_typed(f).unwrap();
+        assert_eq!(ask.input, json!({ "to": "ola", "value": "I am coming" }));
+        assert!(st.send_typed(f).is_none(), "a second Enter sends nothing");
+
+        for o in [Outcome::unavailable("The phone is not there."), Outcome::Uncertain { message: String::new() }, Outcome::Cancelled] {
+            assert_eq!(st.typed_ended(&ask, &o), Some(f));
+            assert!(st.draft(f) == " I am coming " && st.sent[&f].why.is_some(), "{o:?}");
+            assert_eq!(st.typed_ended(&ask, &o), None);
+            assert_eq!(st.send_typed(f).as_ref(), Some(&ask));
+        }
+        // The same line is about somebody else now. What was begun is not for them, and comes back with its own.
+        st.ext.hear(News::Items("demo".into(), notice("olek")));
+        let n = st.notice(&a).unwrap();
+        assert!(st.answering(&a, n).is_none() && press(&st, "olek").unwrap() != f && st.asks(f).is_none());
+        st.ext.hear(News::Items("demo".into(), notice("ola")));
+        assert!(st.answering(&a, st.notice(&a).unwrap()).is_some());
+
+        assert_eq!(st.typed_ended(&ask, &Outcome::ok(json!(null))), Some(f));
+        assert!(st.sent.is_empty() && !st.drafts.contains_key(&f));
+        // What was typed on in the meantime stays.
+        st.drafts.insert(f, TextBox::new("One"));
+        let ask = st.send_typed(f).unwrap();
+        st.drafts.insert(f, TextBox::new("One, and two"));
+        st.typed_ended(&ask, &Outcome::ok(json!(null)));
+        assert_eq!(st.draft(f), "One, and two");
+        // Empty fields go, and of texts whose notice is gone only the last few stay.
+        st.field = None;
+        (0..60).for_each(|i| drop(st.drafts.insert(Field::Typed(i), TextBox::new(if i < 5 { "" } else { "x" }))));
+        st.forget_typed();
+        assert!(st.drafts.len() == BEGUN + 1 && st.drafts.contains_key(&f));
+    }
+    #[test]
+    fn a_notice_stays_while_somebody_types_there() {
+        use mantel_protocol::json;
+        use smooth_core::ext::{at, read, News};
+        let mut st = State::new(Default::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let button = json!({ "label": "Reply", "action": { "command": "answer" }, "field": { "id": "ola", "label": "Reply" } });
+        let all = read(&json!({ "a": { "item": "notice", "source": "Mail", "title": "Ola", "time": 5000, "buttons": [button], "dismiss": { "command": "hide" } } }));
+        let a = at("demo", "a");
+        // The module says that there is nothing any more.
+        let gone = |st: &mut State| {
+            let mut none = Items::new();
+            st.keep_begun("other", &mut none);
+            assert!(none.is_empty());
+            st.keep_begun("demo", &mut none);
+            st.ext.hear(News::Items("demo".into(), none));
+            st.hear_notices(Some("demo"), 6000);
+            st.history.is_empty()
+        };
+        st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+        st.ext.hear(News::Items("demo".into(), all.clone()));
+        st.gather();
+        let f = typed(&a, st.notice(&a).unwrap().buttons[0].field.as_ref().unwrap());
+        st.field = Some(f);
+        st.drafts.insert(f, TextBox::default());
+        assert!(!gone(&mut st), "the keyboard is there");
+        st.field = None;
+        st.drafts.insert(f, TextBox::new("On my"));
+        assert!(!gone(&mut st) && st.answering(&a, st.notice(&a).unwrap()).is_some());
+        st.drafts.insert(f, TextBox::default());
+        assert!(gone(&mut st), "nothing is left of it");
+
+        st.ext.hear(News::Items("demo".into(), all.clone()));
+        st.drafts.insert(f, TextBox::new("On my way"));
+        st.send_typed(f).unwrap();
+        assert!(gone(&mut st), "the module knows what becomes of it");
+        st.sent.clear();
+        st.ext.hear(News::Items("demo".into(), all));
+        st.gather();
+        st.dismiss_notice(&a).unwrap();
+        assert!(gone(&mut st), "the person did not want it");
     }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {

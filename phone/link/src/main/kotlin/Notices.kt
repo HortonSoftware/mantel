@@ -23,11 +23,19 @@ data class Seen(
     /** The app says that a new version of it is no news. */
     val once: Boolean = false,
     val trial: String? = null,
+    /** Its buttons that the PC may press, the most useful first. */
+    val acts: List<Act> = emptyList(),
+    /** The last lines of a conversation, oldest first. */
+    val lines: List<String> = emptyList(),
 )
+
+/** `id`: made with `short` from what tells it from all others, also from the same button for another conversation. `text`: it asks for some. */
+data class Act(val id: String, val label: String, val text: Boolean = false)
 
 /** The same as the PC gets it. */
 data class Notice(val seen: Seen, val id: String, val time: Long) {
-    fun json(): JSONObject = JSONObject().apply {
+    /** `more`: with what only a newer PC knows. */
+    fun json(more: Boolean = true): JSONObject = JSONObject().apply {
         put("id", id)
         put("app", seen.app.cut(80))
         put("package", seen.pkg)
@@ -40,6 +48,11 @@ data class Notice(val seen: Seen, val id: String, val time: Long) {
         put("dismissable", seen.clearable)
         if (seen.quiet) put("quiet", true)
         seen.trial?.let { put("trial", it) }
+        if (!more) return@apply
+        if (seen.acts.isNotEmpty()) put("acts", JSONArray(seen.acts.map { a ->
+            JSONObject().put("id", a.id).put("label", a.label.cut(40)).apply { if (a.text) put("text", true) }
+        }))
+        if (seen.lines.isNotEmpty()) put("lines", JSONArray(seen.lines.takeLast(5).map { it.cut(300) }))
     }
 
     /** What the PC would see. The time alone does not count, unless the app wants to be noticed again. */
@@ -148,4 +161,12 @@ class Shelf {
     companion object { const val PATIENCE = 1500L }
 }
 
-fun List<Notice>.json() = JSONArray(map { it.json() })
+/** All in one line. The PC hangs up on one that is too long, so with very many only the newest have everything. */
+fun List<Notice>.json(more: Boolean = true): JSONArray {
+    var room = 300_000
+    val rich = sortedByDescending { it.time }.filter { n ->
+        val size = n.seen.lines.sumOf { it.length.coerceAtMost(300) + 8 } + n.seen.acts.sumOf { it.label.length + 80 }
+        (more && size <= room).also { if (it) room -= size }
+    }.mapTo(HashSet()) { it.id }
+    return JSONArray(map { it.json(it.id in rich) })
+}

@@ -68,6 +68,16 @@ class Pure {
         assertFalse(n.toString().contains("Robin"))
     }
 
+    @Test fun aLineWithEverythingStaysShortEnough() {
+        val long = "\uD83D\uDEA2".repeat(500)
+        val all = (0 until 300).map { Notice(one("$it").copy(text = "x", acts = listOf(Act("a", "Reply", true)), lines = List(9) { long }), "$it", it.toLong()) }
+        val json = all.json()
+        assertTrue(json.toString().toByteArray().size < 900_000)
+        assertEquals(5, json.getJSONObject(299).getJSONArray("lines").length(), "the newest has everything")
+        assertFalse(json.getJSONObject(0).has("acts"))
+        assertFalse(all.json(false).toString().contains("acts"))
+    }
+
     @Test fun onlyNearAddressesMayCall() {
         val near = listOf("127.0.0.1", "192.168.1.5", "10.1.2.3", "172.20.0.1", "169.254.3.4", "100.100.1.2", "fd7a:115c:a1e0::1", "fe80::1", "::1")
         val far = listOf("8.8.8.8", "100.128.0.1", "100.63.0.1", "2001:db8::1", "172.32.0.1")

@@ -1,8 +1,9 @@
 //! The commands, and the conversation with Core.
 
 use crate::alarm::Network;
+use crate::desk::Fate;
 use crate::engine::Engine;
-use crate::{lock, show, window, ID};
+use crate::{clip, lock, show, window, ID};
 use mantel_protocol::message::{code, ItemRef, Stop};
 use mantel_protocol::*;
 use std::error::Error;
@@ -30,6 +31,22 @@ fn answer(reply: Reply) -> crate::desk::Answer {
     })
 }
 
+fn told(reply: Reply) -> crate::desk::Tell {
+    Box::new(move |f| {
+        reply.finish(match f {
+            Fate::Done => Outcome::ok(Value::Null),
+            Fate::Not(why) => Outcome::failed("phone", why),
+            Fate::Unsure => Outcome::uncertain("The connection broke, and the phone does not say whether it was sent."),
+        })
+    })
+}
+
+/// `from` is what Core says about who asks. What speaks for the person, or gives away what they copied, takes a press in the bar or
+/// of a shortcut; no other module and no script may do it.
+pub fn may(command: &str, from: &str) -> bool {
+    !matches!(command, "answer" | "ring" | "send_clip") || matches!(from, names::BAR | names::CORE)
+}
+
 impl Handler for Side {
     fn started(&self, conn: &Connection) {
         conn.subscribe(names::LOOK);
@@ -46,11 +63,19 @@ impl Handler for Side {
         let e = &self.engine;
         let paired = e.with(|s| s.kept.phone.is_some());
         match call.command.as_str() {
+            name if !may(name, &call.from) => return reply.finish(Outcome::denied("Only the person can do that, in the bar.")),
             "pair" => self.window.open(),
             "forget" => e.forget(),
             "connect" | "test" if !paired => return reply.finish(Outcome::failed("not_paired", "No phone is paired.")),
             "connect" => e.now(),
             "hide" => return e.hide(call.input["id"].as_str().unwrap_or_default(), answer(reply)),
+            "answer" => {
+                let word = |key: &str| call.input[key].as_str();
+                return e.answer(word("id").unwrap_or_default(), word("act").unwrap_or_default(), word("value").map(Into::into), told(reply));
+            }
+            "ring" => return e.ring(true, answer(reply)),
+            "stop_ring" => return e.ring(false, answer(reply)),
+            "send_clip" => return e.send_clip(answer(reply)),
             "test" => e.test(true),
             "stop_test" => e.test(false),
             "record" => {
@@ -99,7 +124,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let launch = Launch::read(std::io::stdin())?;
     // Only the phone gets to see it.
     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
-    let engine = Arc::new(Engine::open(launch.data.clone().into(), name)?);
+    let engine = Arc::new(Engine::with_board(launch.data.clone().into(), name, Box::new(clip::Windows))?);
     let (over, wait) = channel();
     let stream = pipe::connect(&pipe::PipeName::named(&launch.pipe)?, SHORT)?;
     let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };

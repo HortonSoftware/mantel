@@ -4,7 +4,8 @@
 //! The PC connects and speaks first: `hello`, or `pair` with a phone that does not know it. The phone answers with its own
 //! `hello`, then `record` with what it noted since the PC last heard it, then `all`. After that both speak when they have
 //! something to say. A number `n` is given by the side that starts and comes back in the answer; each side counts its own.
-//! What a side does not know it passes over.
+//! What a side does not know it passes over. What came later is only said to a side whose `hello` names it in `can`; the first app
+//! names nothing there.
 
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,15 @@ pub const VERSION: u32 = 1;
 pub const PORT: u16 = 28417;
 /// In bytes. All notifications of a phone fit well into it.
 pub const MAX_LINE: usize = 1024 * 1024;
+
+/// What a side can do beyond the first version. Answers and other buttons of notifications, with the lines of a conversation.
+pub const ANSWER: &str = "answer";
+/// Ringing the phone.
+pub const RING: &str = "ring";
+/// Text that somebody has copied, both ways.
+pub const CLIP: &str = "clip";
+/// Letters in such a text. In JSON it still fits into a line.
+pub const MAX_CLIP: usize = 100_000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -34,6 +44,11 @@ pub enum Say {
         /// From the phone: whether Android lets it work while the phone is idle.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unrestricted: Option<bool>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        can: Vec<String>,
+        /// From the phone: another one each time the app starts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        life: Option<String>,
     },
     /// The phone does not want this conversation: `version`, `unknown` or `closed`.
     Refused {
@@ -72,6 +87,54 @@ pub enum Say {
         n: u64,
         how: How,
         state: State,
+    },
+
+    /// Presses a button of a notification, with the text it asks for. A reply only needs the same conversation, anything else
+    /// also the same stamp. `once` is random, and the phone does the same one only once.
+    Answer {
+        n: u64,
+        id: String,
+        stamp: u64,
+        act: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        once: String,
+    },
+    /// What became of an `answer`, after the line broke? `life`: of the app when it was said.
+    Asked {
+        n: u64,
+        once: String,
+        life: String,
+    },
+    /// To both of them.
+    Answered {
+        n: u64,
+        how: Went,
+    },
+
+    /// Ring, or stop it.
+    Ring {
+        n: u64,
+        on: bool,
+    },
+    /// After every `ring`, and when it has stopped. `may`: false if the phone is not allowed to.
+    Ringing {
+        on: bool,
+        #[serde(default = "yes", skip_serializing_if = "is_yes")]
+        may: bool,
+    },
+
+    /// Text for the clipboard of the other side. Somebody has pressed for each one.
+    Clip {
+        n: u64,
+        text: String,
+        /// It should not be seen.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        secret: bool,
+    },
+    Taken {
+        n: u64,
+        ok: bool,
     },
 
     Ping {
@@ -122,6 +185,13 @@ pub enum Say {
     Unknown,
 }
 
+fn yes() -> bool {
+    true
+}
+fn is_yes(b: &bool) -> bool {
+    *b
+}
+
 /// A notification of the phone.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
@@ -146,6 +216,41 @@ pub struct Notice {
     /// One for a test, not to be shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<Trial>,
+    /// Its buttons that can be pressed from here, the most useful first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acts: Vec<Act>,
+    /// The last lines of a conversation, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Act {
+    /// Another conversation has another one, also in the same notification.
+    pub id: String,
+    pub label: String,
+    /// It asks for text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text: bool,
+}
+
+/// How an `answer` went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Went {
+    /// The app on the phone has it. What it does with it nobody says.
+    Done,
+    /// The notification has gone.
+    Missing,
+    /// It is about something else now.
+    Newer,
+    /// The app does not take it any more.
+    Refused,
+    /// It never got here.
+    Never,
+    /// Nobody knows.
+    #[serde(other)]
+    Lost,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

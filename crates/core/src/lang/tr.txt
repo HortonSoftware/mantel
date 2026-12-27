@@ -30,6 +30,7 @@ day|days = gün
 account with limits|accounts with limits = limitli hesap
 reset left to use|resets left to use = kullanılabilir sıfırlama
 Windows did not allow it = Windows buna izin vermedi
+Send = Gönder
 Copied = Kopyalandı
 That did not work = Başarısız oldu
 Connected. The limits appear after its next answer. = Bağlandı. Limitler bir sonraki yanıtta görünecek.

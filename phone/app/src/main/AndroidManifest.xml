@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <!-- Only for the test over night. -->
+    <!-- For ringing, and for the test over night. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Without it Android does not say what the app of a notification is called. -->
     <uses-permission
@@ -40,6 +40,39 @@
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <!-- In the share menu. Only text, and only to the PC. -->
+        <activity
+            android:name=".Give"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/give"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Unseen">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+        <!-- Reads the clipboard, so only we may start it. -->
+        <activity
+            android:name=".GiveCopied"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Unseen" />
+        <service
+            android:name=".CopyTile"
+            android:exported="true"
+            android:icon="@drawable/sign"
+            android:label="@string/tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
         <service

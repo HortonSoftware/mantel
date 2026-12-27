@@ -130,7 +130,7 @@ fn mark(d: &Done) -> Option<Mark> {
 }
 fn notice(d: &Done) -> Notice {
     let there = d.result.as_ref().is_ok_and(Option::is_some);
-    let show = NoticeButton { label: "Show in folder".into(), icon: glyph("folder"), role: ButtonRole::Normal, action: of("show", d) };
+    let show = NoticeButton { label: "Show in folder".into(), icon: glyph("folder"), role: ButtonRole::Normal, action: of("show", d), field: None };
     Notice {
         source: "Send Files".into(),
         title: title(d).into(),

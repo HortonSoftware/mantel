@@ -5,20 +5,28 @@ import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.PersistableBundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.Os
 import android.system.OsConstants
+import android.widget.Toast
 import app.mantel.phone.link.Desk
 import app.mantel.phone.link.Door
 import app.mantel.phone.link.Loop
@@ -31,6 +39,7 @@ import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.Socket
+import java.util.UUID
 import java.util.concurrent.Executors
 
 /** Everything that is there once. The screen and the listener come and go. */
@@ -70,6 +79,13 @@ class Mantel : Application(), Phone {
             listOf(
                 NotificationChannel(STAY, "Connection", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) },
                 NotificationChannel(TEST, "Test", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) },
+                NotificationChannel(RING, "Ringing", NotificationManager.IMPORTANCE_HIGH).apply {
+                    // As loud as the alarm clock, which also rings when the phone is silent.
+                    val sound = RingtoneManager.getActualDefaultRingtoneUri(this@Mantel, RingtoneManager.TYPE_ALARM) ?: Settings.System.DEFAULT_ALARM_ALERT_URI
+                    setSound(sound, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                    vibrationPattern = longArrayOf(0, 600, 400)
+                    setShowBadge(false)
+                },
             ),
         )
         val idle = object : BroadcastReceiver() {
@@ -82,6 +98,10 @@ class Mantel : Application(), Phone {
             addAction(Intent.ACTION_SCREEN_ON)
         }
         registerReceiver(idle, which, RECEIVER_NOT_EXPORTED)
+        val quiet = object : BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) = loop.run { it.silence() }
+        }
+        registerReceiver(quiet, IntentFilter(QUIET), RECEIVER_NOT_EXPORTED)
         settle()
     }
 
@@ -163,6 +183,57 @@ class Mantel : Application(), Phone {
         return true
     }
     override fun endTrial() = TRIALS.forEach { notifications.cancel(it, 1) }
+    override val life = UUID.randomUUID().toString()
+    override fun press(key: String, act: String, text: String?) = runCatching { listener?.press(key, act, text) }.getOrNull() ?: "refused"
+
+    private val enough = Runnable { loop.run { it.silence() } }
+    // Handlers stand still while the phone sleeps, and it must not ring for ever.
+    private val ringing by lazy { power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mantel:ring").apply { setReferenceCounted(false) } }
+    override fun ring(on: Boolean): Boolean {
+        main.removeCallbacks(enough)
+        if (!on) {
+            notifications.cancel(RING, 1)
+            if (ringing.isHeld) ringing.release()
+            return true
+        }
+        if (!mayRing()) return false
+        val stop = PendingIntent.getBroadcast(this, 0, Intent(QUIET).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, RING).setSmallIcon(R.drawable.sign).setContentTitle("The PC is looking for this phone")
+            .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC).setContentIntent(stop).setDeleteIntent(stop)
+            .addAction(Notification.Action.Builder(null, "Stop", stop).build()).setTimeoutAfter(RINGS + 5000).build()
+        // Again and again, until it is gone.
+        n.flags = n.flags or Notification.FLAG_INSISTENT
+        ringing.acquire(RINGS + 5000)
+        notifications.notify(RING, 1, n)
+        main.postDelayed(enough, RINGS)
+        return true
+    }
+    private fun mayRing() = notifications.areNotificationsEnabled() && notifications.getNotificationChannel(RING)?.importance != NotificationManager.IMPORTANCE_NONE
+
+    private val clipboard by lazy { getSystemService(ClipboardManager::class.java) }
+    override fun copy(text: String, secret: Boolean) = runCatching {
+        val clip = ClipData.newPlainText("Mantel", text)
+        if (secret) clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+        clipboard.setPrimaryClip(clip)
+    }.isSuccess
+    /** Only works while something of ours is in front. None: no text. */
+    fun copied(): Pair<String, Boolean>? {
+        val clip = runCatching { clipboard.primaryClip }.getOrNull()?.takeIf { it.itemCount > 0 } ?: return null
+        val text = clip.getItemAt(0).text?.toString()?.ifEmpty { null } ?: return null
+        return text to (clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) ?: false)
+    }
+    override fun given(how: String) {
+        val words = when (how) {
+            "done" -> "Copied to the PC"
+            "away" -> "The PC is not connected"
+            "old" -> "Mantel on the PC is too old for that"
+            "empty" -> "No text is copied"
+            "long" -> "That is too long"
+            else -> "The PC did not take it"
+        }
+        main.post { Toast.makeText(this, words, Toast.LENGTH_SHORT).show() }
+    }
+
     override fun run() = SystemClock.elapsedRealtime()
     override fun changed() { main.post { screen?.invoke() } }
     override fun forgotten() {
@@ -175,6 +246,11 @@ class Mantel : Application(), Phone {
     companion object {
         const val STAY = "stay"
         const val TEST = "test"
+        const val RING = "ring"
+        /** Somebody has found the phone. */
+        const val QUIET = "app.mantel.phone.QUIET"
+        /** So long it rings at most. */
+        const val RINGS = 120_000L
         /** Which side dismisses it. */
         val TRIALS = listOf("here", "there")
         private val NOT_THESE = listOf("rmnet", "ccmni", "v4-", "dummy")

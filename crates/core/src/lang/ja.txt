@@ -30,6 +30,7 @@ day|days = {} 日
 account with limits|accounts with limits = 利用枠のあるアカウント {} 件
 reset left to use|resets left to use = リセットあと {} 回
 Windows did not allow it = Windowsに拒否されました
+Send = 送信
 Copied = コピーしました
 That did not work = うまくいきませんでした
 Connected. The limits appear after its next answer. = 接続しました。次の回答のあとに残量が表示されます。

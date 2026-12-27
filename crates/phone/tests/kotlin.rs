@@ -5,6 +5,7 @@
 //! cargo test -p mantel-phone --test kotlin -- --ignored
 //! ```
 
+use mantel_phone::desk::Fate;
 use mantel_phone::engine::Engine;
 use mantel_phone::module;
 use mantel_phone::pair::pair;
@@ -100,6 +101,71 @@ fn paired(android: bool) -> (Arc<Engine>, Phone, String, PathBuf) {
     engine.paired(found).unwrap();
     until("the link", || engine.with(|s| s.desk.up && s.desk.access == Some(true)));
     (engine, phone, port, folder)
+}
+
+/// Replies, ringing and what is copied, and a line that breaks right after the app has the reply.
+#[test]
+#[ignore = "needs Java and the app, see above"]
+fn replies_ringing_and_copies_with_the_real_app() {
+    let (engine, mut phone, port, folder) = paired(true);
+    phone.tell("chat a Coffee at noon?");
+    until("the chat", || engine.with(|s| s.desk.notices().count()) == 1);
+    let held = engine.with(|s| s.desk.notices().next().unwrap().notice.clone());
+    assert_eq!((held.lines.len(), held.acts.len()), (2, 2));
+    let answer = |act: &str, text: Option<&str>| {
+        let (to, fate) = channel();
+        engine.answer(&held.id, act, text.map(Into::into), Box::new(move |f| to.send(f).unwrap()));
+        fate
+    };
+    let soon = Duration::from_secs(20);
+    let fate = answer("to-robin", Some("Yes, at 4:00 PM \u{1F6A2}"));
+    // What Java writes to a pipe on Windows has not all letters.
+    assert!(phone.hears("press a ").starts_with("Yes, at 4:00 PM "));
+    assert_eq!(fate.recv_timeout(soon), Ok(Fate::Done));
+    let fate = answer("read", None);
+    assert_eq!(phone.hears("press a "), "read");
+    assert_eq!(fate.recv_timeout(soon), Ok(Fate::Done));
+
+    let ring = |on: bool| {
+        let (to, done) = channel();
+        engine.ring(on, Box::new(move |r| to.send(r).unwrap()));
+        assert_eq!(done.recv_timeout(soon), Ok(Ok(())));
+    };
+    ring(true);
+    phone.hears("ring true");
+    assert!(engine.with(|s| s.desk.ringing));
+    phone.tell("silence");
+    phone.hears("ring false");
+    until("the end of the ringing", || !engine.with(|s| s.desk.ringing));
+
+    phone.tell("give Harbour");
+    phone.hears("given done");
+    let (to, done) = channel();
+    engine.send_clip(Box::new(move |r| to.send(r).unwrap()));
+    assert_eq!(phone.hears("copy "), "7 Harbour");
+    assert_eq!(done.recv_timeout(soon), Ok(Ok(())));
+    // More than the first app takes in a line.
+    let long = "\u{1F6A2}".repeat(50_000);
+    let (to, done) = channel();
+    engine.give_text(&long, Box::new(move |r| to.send(r).unwrap()));
+    assert!(phone.hears("copy ").starts_with("100000 "));
+    assert_eq!(done.recv_timeout(soon), Ok(Ok(())));
+
+    phone.tell("breaks");
+    let fate = answer("to-robin", Some("Once"));
+    assert_eq!(phone.hears("press a "), "Once");
+    until("the break", || engine.with(|s| !s.desk.up));
+    assert!(fate.try_recv().is_err());
+    phone.tell(&format!("open {port}"));
+    assert_eq!(fate.recv_timeout(soon), Ok(Fate::Done));
+    // Nothing was pressed a second time.
+    phone.tell("remove a");
+    until("gone", || engine.with(|s| s.desk.notices().all(|h| h.notice.title == "Copied from the phone")));
+    while let Ok(l) = phone.said.try_recv() {
+        assert!(!l.starts_with("press"), "{l}");
+    }
+    engine.forget();
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 fn both(android: bool) {
