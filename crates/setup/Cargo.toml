@@ -1,0 +1,29 @@
+[package]
+name = "mantel-setup"
+description = "Installs Mantel as a whole, takes over from Smooth and Toru, goes back, updates and removes"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_setup"
+
+[[bin]]
+name = "mantel-setup"
+path = "src/main.rs"
+
+# Plays every program that the tests install, start and end. Never in a package.
+[[bin]]
+name = "mantel-setup-stand-in"
+path = "src/bin/stand-in.rs"
+
+[dependencies]
+mantel-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+# Writes the pictures of the window.
+mantel-capture = { path = "../capture" }

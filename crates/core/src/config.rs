@@ -162,6 +162,8 @@ pub struct General {
     pub clips_key: bool,
     pub clock: Clock,
     pub week_starts_monday: bool,
+    /// Look for new versions of Mantel. They are never installed unasked.
+    pub updates: bool,
     pub welcomed: bool,
 }
 
@@ -316,6 +318,7 @@ impl Default for General {
             clips_key: true,
             clock: Clock::Auto,
             week_starts_monday: true,
+            updates: true,
             welcomed: false,
         }
     }

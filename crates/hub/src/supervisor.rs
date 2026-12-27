@@ -274,12 +274,12 @@ impl Supervisor {
     // --- the folder ---
 
     fn folder(&self, id: &str) -> PathBuf {
-        self.shared.home.modules().join(id)
+        self.shared.home.module(id)
     }
 
     fn scan(&mut self) {
         let mut there: Vec<String> = Vec::new();
-        for e in std::fs::read_dir(self.shared.home.modules()).into_iter().flatten().flatten() {
+        for e in self.shared.home.modules().flat_map(std::fs::read_dir).flatten().flatten() {
             if let (true, Ok(name)) = (e.path().join(FILE).is_file(), e.file_name().into_string()) {
                 there.push(name);
             }
@@ -293,6 +293,7 @@ impl Supervisor {
             self.say(&id, "removed");
         }
         there.sort();
+        there.dedup();
         for id in there {
             self.read(&id);
         }

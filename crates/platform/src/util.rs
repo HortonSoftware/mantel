@@ -108,21 +108,12 @@ pub fn reg_set_text(root: HKEY, path: &str, name: &str, value: &str) -> Result<(
     let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
     unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_SZ.0, Some(v.as_ptr() as _), v.len() as u32 * 2).ok() }
 }
-pub fn reg_set_u32(root: HKEY, path: &str, name: &str, value: u32) -> Result<()> {
-    unsafe { RegSetKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name), REG_DWORD.0, Some(&value as *const _ as _), 4).ok() }
-}
 pub fn reg_delete(root: HKEY, path: &str, name: &str) {
     unsafe {
         let _ = RegDeleteKeyValueW(root, &HSTRING::from(path), &HSTRING::from(name));
     }
 }
 
-/// Removes a key and everything in it.
-pub fn reg_delete_tree(root: HKEY, path: &str) {
-    unsafe {
-        let _ = RegDeleteTreeW(root, &HSTRING::from(path));
-    }
-}
 /// The old eight-letter form of a path, which has no spaces; the path itself where there is none.
 pub fn short_path(p: &std::path::Path) -> String {
     let mut b = [0u16; 1024];

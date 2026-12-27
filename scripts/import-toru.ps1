@@ -2,6 +2,8 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\import-toru.ps1 [-To <folder>]
 #
+# mantel-setup runs it as well, from the folder tools of a package.
+#
 # Pictures are copied. Clips are large, so on the same drive they are not copied but get a second name (a hard link): deleting one in
 # Mantel leaves it in Toru, and the other way round. Mantel finds the files when it starts.
 # ASCII only, because Windows PowerShell 5.1 reads a script without a mark as something else.
@@ -11,7 +13,11 @@ param(
     [string] $Clips = (Join-Path ([Environment]::GetFolderPath('MyVideos')) 'Toru Replays')
 )
 $ErrorActionPreference = 'Stop'
-if (Get-Process 'mantel-core' -ErrorAction SilentlyContinue) { throw 'Mantel is running. Quit it first.' }
+# Core holds this file for as long as it runs. One with another folder, such as that of a trial, is not in the way.
+$lock = Join-Path $To 'core.lock'
+if (Test-Path -LiteralPath $lock) {
+    try { [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None').Close() } catch { throw 'Mantel is running. Quit it first.' }
+}
 
 # Where a file goes: its own name, or a numbered one if another file has that. Nothing if it is there already.
 function Get-Place([string] $folder, [string] $name, $file) {

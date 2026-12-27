@@ -20,6 +20,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
+use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store;
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
@@ -74,6 +75,8 @@ pub enum Tick {
     Files,
     /// Ask the modules what they find.
     Found,
+    /// Is there a newer version?
+    Versions,
     /// Something a module shows looks different by itself, such as running time.
     Modules,
     Towns,
@@ -292,6 +295,7 @@ impl App {
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         st.tried = crate::guard::tried();
+        st.installed = crate::install::setup().is_some();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -394,6 +398,7 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        a.versions();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
         }
@@ -658,6 +663,18 @@ impl App {
                 }
             }
             Tick::Haul => self.haul(),
+            Tick::Versions => {
+                if self.st.cfg.general.updates && !self.st.updating {
+                    let link = self.link.clone();
+                    // Whatever goes wrong is no news: it is asked again tomorrow.
+                    util::thread("versions", move || {
+                        if let Some(v) = crate::install::ask_setup("look").ok().filter(|v| !v.is_empty()) {
+                            link.send(Msg::Newer(v));
+                        }
+                    });
+                }
+                self.after(Tick::Versions, 24 * 3600 * 1000);
+            }
             Tick::Look => {
                 self.make_way();
                 self.look_around();
@@ -1103,6 +1120,20 @@ impl App {
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
+            }
+            Msg::Newer(v) => {
+                let mut m: Memory = store::load(&file("update.json"));
+                if Version::parse(&v).is_some_and(|v| m.tell(v)) {
+                    let _ = store::save(&file("update.json"), &m);
+                    self.say(tr("New version"), &format!("{} {v}", smooth_core::APP));
+                }
+                self.st.newer = Some(v);
+                self.dirty |= topic::VIEW;
+            }
+            Msg::NotUpdated(why) => {
+                self.st.updating = false;
+                self.say(tr("That did not work"), &why);
+                self.dirty |= topic::VIEW;
             }
             Msg::AppsChanged => {
                 self.apps_changed(1200);
@@ -2015,6 +2046,37 @@ impl App {
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to });
             self.dirty |= topic::NOTES;
         }
+    }
+    /// What has become of the last update, and when to look for the next one.
+    fn versions(&mut self) {
+        if !self.st.installed || self.run.hands_off {
+            return;
+        }
+        let mut m: Memory = store::load(&file("update.json"));
+        let (own, before) = (Version::own(), m.clone());
+        match m.begin(own) {
+            Some(News::Updated) => self.say(&tr("Mantel is now {}").replace("{}", &own.to_string()), ""),
+            Some(News::Failed(v)) => self.say(&tr("Mantel {} did not start").replace("{}", &v), &tr("So this is {} again").replace("{}", &own.to_string())),
+            None => {}
+        }
+        if m != before {
+            let _ = store::save(&file("update.json"), &m);
+        }
+        // Not among everything else that happens after signing in.
+        self.after(Tick::Versions, 5 * 60 * 1000);
+    }
+    /// `mantel-setup` closes this program once the new version lies ready, and starts it again.
+    pub fn update(&mut self) {
+        let Some(v) = self.st.newer.clone().filter(|_| !self.st.updating) else { return };
+        self.st.updating = true;
+        self.say(tr("Fetching the new version"), &v);
+        self.dirty |= topic::VIEW;
+        let link = self.link.clone();
+        util::thread("update", move || {
+            if let Err(e) = crate::install::ask_setup("update") {
+                link.send(Msg::NotUpdated(e));
+            }
+        });
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {

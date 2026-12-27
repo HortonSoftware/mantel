@@ -1,4 +1,5 @@
-# Puts Mantel into one folder: the bar, Core beside it, and the modules that are there already.
+# Puts Mantel into one folder: the bar, Core and mantel-setup beside it, the modules that are there already, and package.json, which names
+# the version and every file with its checksum. mantel-setup installs what that list names, and nothing else.
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\package.ps1
 #
@@ -18,8 +19,11 @@ if (-not $From) { $From = Join-Path $Root 'target\release' }
 # "-File" hands a list over as one text.
 $Modules = @($Modules | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
 
-$packages = @('smooth-shell', 'mantel-hub')
-$programs = @('mantel.exe', 'mantel-core.exe')
+$packages = @('smooth-shell', 'mantel-hub', 'mantel-setup')
+$programs = @('mantel.exe', 'mantel-core.exe', 'mantel-setup.exe')
+$version = Select-String -LiteralPath (Join-Path $Root 'Cargo.toml') -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
+if (-not $version) { throw 'Cargo.toml names no version.' }
+$version = $version.Matches[0].Groups[1].Value
 $found = @(); $missing = @()
 foreach ($id in $Modules) {
     # The samples lie deeper, in crates\check\samples, so they are never found. An id is a plain name, so nobody can point there.
@@ -38,11 +42,14 @@ foreach ($id in $Modules) {
 if (-not $NoBuild) {
     $words = @('build', '--release', '--locked', '--manifest-path', (Join-Path $Root 'Cargo.toml'))
     foreach ($p in $packages) { $words += @('-p', $p) }
+    # By name, because some packages have programs that are only for tests.
+    foreach ($p in $programs + @($found | ForEach-Object { $_.Program })) { $words += @('--bin', ($p -replace '\.exe$', '')) }
     & cargo $words
     if ($LASTEXITCODE -ne 0) { throw 'It could not be built.' }
 }
 
 # Put together beside the old one, so that a package is whole or not there.
+$Out = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location).ProviderPath, $Out)).TrimEnd('\')
 $new = "$Out.new"; $old = "$Out.old"
 foreach ($f in @($new, $old)) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Recurse -Force } }
 if ((Test-Path -LiteralPath $Out) -and (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1) -and -not (Test-Path -LiteralPath (Join-Path $Out 'mantel.exe'))) {
@@ -62,6 +69,12 @@ try {
         Copy-Program $m.Program $folder
         Copy-Item -LiteralPath $m.Manifest -Destination (Join-Path $folder 'module.json')
     }
+    New-Item -ItemType Directory -Path (Join-Path $new 'tools') | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'import-toru.ps1') -Destination (Join-Path $new 'tools\import-toru.ps1')
+    $files = @(Get-ChildItem -LiteralPath $new -Recurse -File | Sort-Object FullName | ForEach-Object {
+        [ordered] @{ path = $_.FullName.Substring($new.Length + 1).Replace('\', '/'); size = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower() }
+    })
+    [IO.File]::WriteAllText((Join-Path $new 'package.json'), (ConvertTo-Json ([ordered] @{ version = $version; files = $files }) -Depth 4))
     # Refused by Windows while something in it runs. Then the old one is still whole.
     if (Test-Path -LiteralPath $Out) { [IO.Directory]::Move($Out, $old) }
     try { [IO.Directory]::Move($new, $Out) } catch { if (Test-Path -LiteralPath $old) { [IO.Directory]::Move($old, $Out) }; throw }
@@ -71,5 +84,6 @@ try {
 if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
 
 Write-Host "$Out"
+Write-Host "  version: $version"
 Write-Host "  modules: $(if ($found) { ($found | ForEach-Object { $_.Id }) -join ', ' } else { 'none' })"
 if ($missing) { Write-Host "  not there yet: $($missing -join ', ')" }

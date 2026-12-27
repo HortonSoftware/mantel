@@ -484,6 +484,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantel-setup"
+version = "0.1.0"
+dependencies = [
+ "mantel-capture",
+ "mantel-kit",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

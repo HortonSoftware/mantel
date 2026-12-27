@@ -212,6 +212,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
         }
         "about" => What::Settings(Page::About),
+        "about-newer" | "bar-menu-newer" => {
+            (st.installed, st.newer) = (true, Some("9.9.9".into()));
+            if name == "about-newer" {
+                What::Settings(Page::About)
+            } else {
+                What::Menu(Menu::Bar)
+            }
+        }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {

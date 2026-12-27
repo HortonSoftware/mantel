@@ -448,7 +448,8 @@ fn link_target(lnk: &str) -> Option<String> {
 }
 
 /// Put a shortcut to a program in a folder.
-pub fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
+#[cfg(test)]
+fn write_link(at: &Path, exe: &str, args: &str, about: &str) -> Result<()> {
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         l.SetPath(&HSTRING::from(exe))?;

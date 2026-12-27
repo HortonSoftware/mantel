@@ -245,7 +245,8 @@ process means nothing. An app counts as gone when its entry is, and only then do
 Mantel's bar began as a copy of [Smooth](https://github.com/fursonek/smooth), and both can be installed. Everything Windows tells programs apart by
 has a name of its own here: the program, the data folder, the mutex, window classes and messages, the installed copy, its shortcut, the value that
 starts it with Windows and the status line for Claude Code. If Smooth's status line is there already, it counts as the user's own and goes on
-running behind ours. Settings of Smooth are not read.
+running behind ours. Settings of Smooth are read only once, when the person lets Mantel [take its place](INSTALL.md): `install.rs` copies them if
+Mantel has none, and never says what is in them.
 
 There is only one taskbar to hide, though, and one set of keys. While a window of Smooth exists, Mantel does not start (`--try` does), says so in one
 line and touches nothing; `core/beside.rs` decides it. If Smooth is started later, Mantel sees that within two seconds, at the look around it takes anyway: it lets go of
@@ -311,8 +312,9 @@ Pictures are read only from drives: a path into the network would make Windows s
 
 ## New versions
 
-Nothing looks for them, and nothing is downloaded. `core/release.rs` is what an updater can start from: comparing versions, and reading a release of GitHub so
-that a file without a checksum counts as none.
+`mantel-setup` looks for them, fetches and installs them, see [INSTALL.md](INSTALL.md). The bar only asks it: five minutes after the start and then once a day,
+if it is the installed copy. It says each version once, and offers it in its menu and under *About*. `core/release.rs` compares versions and remembers in `update.json`
+which one ran, was told, or did not start; the last is written by `mantel-setup`. When that starts a bar, `MANTEL_UP` names an event which the bar sets once it is there.
 
 ## Files
 
@@ -326,6 +328,7 @@ In `%LOCALAPPDATA%\Mantel` (or the folder in `MANTEL_HOME`):
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `claude.json` | the last plan limits Claude Code reported |
+| `update.json` | which versions ran, were told, or did not start |
 | `crash.txt` | the last panic, if there was one; it is not sent anywhere |
 
 Core and the modules keep theirs in the same folder ([CORE.md](CORE.md)). When the bar is removed with its settings, only what `store::erase` names goes, so a new
@@ -335,7 +338,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 ## Trying things
 
-- `scripts/package.ps1` builds the bar, Core and the modules that are there, and puts them into `dist/Mantel`. `scripts/try.ps1` tries that folder in place of Smooth and
+- `scripts/package.ps1` builds the bar, Core and the modules that are there, and puts them into `dist/Mantel`, the [package](INSTALL.md) that can also be installed. `scripts/try.ps1` tries that folder in place of Smooth and
   brings Smooth back when Mantel is quit, crashes or does not come up, and when the window of the script is closed. It says what it will do and waits for Enter. The trial has
   a data folder of its own, `%LOCALAPPDATA%\MantelTrial`, and does not offer what would outlive it: starting with Windows and connecting Claude Code. If ever there is no bar: `try.ps1 -Restore`. `scripts/try.test.ps1` goes through all of it with stand-ins.
 - `mantel --try` starts beside the taskbar and takes no keys.
@@ -352,5 +355,5 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Left out on purpose
 
 - An assistant to chat with: not before 1.0. It needs keys, a renderer for answers, and a good reason to be in a shell.
-- Updates that install themselves: a shell should not restart in the middle of something.
+- Updates that install themselves: a shell should not restart in the middle of something. It says that there is one, and waits.
 - Replacing Win+Tab and virtual desktops: Windows has no public interface for them.

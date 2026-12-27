@@ -1,21 +1,19 @@
-//! Everything written outside the data folder: starting with Windows, the installed copy, and
-//! the connection to Claude Code. All of it belongs to the current user and can be undone.
+//! What concerns the installed copy: starting with Windows, the way to `mantel-setup`, which installs, updates and removes it, and the
+//! connection to Claude Code. All that is written outside the data folder belongs to the current user and can be undone.
 use crate::guard;
-use crate::win::{call, Call};
+use smooth_core::config::Config;
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
 use smooth_core::APP;
-use smooth_platform::{apps, util};
+use smooth_platform::util;
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 use windows::core::{Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Done = windows::core::Result<()>;
@@ -23,7 +21,6 @@ type Done = windows::core::Result<()>;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
-const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Mantel";
 
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -59,100 +56,69 @@ pub fn set_autostart(on: bool) -> Done {
 fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
-fn home() -> PathBuf {
-    folder("LOCALAPPDATA", r"Programs\Mantel")
+/// The program that installs, updates and removes Mantel. Only for the copy that it has installed itself.
+pub fn setup() -> Option<PathBuf> {
+    let programs = folder("LOCALAPPDATA", "Programs");
+    let ours = !guard::tried() && exe().parent().is_some_and(|d| d == programs.join("Mantel"));
+    Some(programs.join(r"Mantel Setup\mantel-setup.exe")).filter(|p| ours && p.is_file())
 }
-fn shortcut() -> PathBuf {
-    folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Mantel.lnk")
-}
-
-/// Ask the running copy to leave, and wait until its file is free.
-fn stop(file: &Path) -> Done {
-    call(Call::Quit);
-    guard::release();
-    for _ in 0..60 {
-        if !file.exists() || std::fs::OpenOptions::new().write(true).open(file).is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
+/// Lets it do something, and gives what it said. If that is an update, nobody is here any more to hear it.
+pub fn ask_setup(words: &str) -> Result<String, String> {
+    let setup = setup().ok_or("mantel-setup.exe is missing")?;
+    let go = |flags: u32| Command::new(&setup).arg(words).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(flags).spawn();
+    // It goes on when this program ends, and also when a job does that this one is in.
+    let child = go(CREATE_NO_WINDOW.0 | CREATE_BREAKAWAY_FROM_JOB.0).or_else(|_| go(CREATE_NO_WINDOW.0)).map_err(|e| e.to_string())?;
+    let done = child.wait_with_output().map_err(|e| e.to_string())?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    if done.status.success() {
+        Ok(text(&done.stdout))
+    } else {
+        Err(text(&done.stderr))
     }
-    Err(wrong(tr("Mantel is still running")))
-}
-
-/// Copy this program to the user's programs, with a shortcut and an entry in Installed apps.
-pub fn install() -> Done {
-    lasting().map_err(wrong)?;
-    // Shortcuts are written by a COM object.
-    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
-    let (from, to) = (exe(), home().join("mantel.exe"));
-    if from != to {
-        stop(&to)?;
-        std::fs::create_dir_all(home()).map_err(wrong)?;
-        std::fs::copy(&from, &to).map_err(wrong)?;
-    }
-    let path = to.to_string_lossy();
-    apps::write_link(&shortcut(), &path, "", tr("A shell for Windows 11"))?;
-    let size = to.metadata().map(|m| m.len() / 1024).unwrap_or(0) as u32;
-    for (k, v) in [
-        ("DisplayName", APP),
-        ("DisplayVersion", env!("CARGO_PKG_VERSION")),
-        ("Publisher", env!("CARGO_PKG_AUTHORS")),
-        ("DisplayIcon", &path),
-        ("InstallLocation", &home().to_string_lossy()),
-        ("UninstallString", &format!("\"{path}\" --uninstall")),
-    ] {
-        util::reg_set_text(HKEY_CURRENT_USER, REMOVE, k, v)?;
-    }
-    for (k, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] {
-        util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
-    }
-    if from != to {
-        // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
-        }
-        Command::new(&to).spawn().map_err(wrong)?;
-    }
-    Ok(())
 }
 
-/// Undo all of it. Settings and lists are deleted only when the user says so.
-pub fn uninstall() -> Done {
-    lasting().map_err(wrong)?;
-    let ask = |text: &str, kind| unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(APP), kind | MB_SETFOREGROUND) };
-    if ask(tr("Remove Mantel from this computer?"), MB_YESNO | MB_ICONQUESTION) != IDYES {
-        return Ok(());
-    }
-    let to = home().join("mantel.exe");
-    call(Call::Quit);
-    guard::release();
-    std::thread::sleep(Duration::from_millis(1500));
-    guard::restore();
-    if claude_undo().is_ok() {
+/// Mantel is about to be removed, and nothing outside its folders may still name it. Settings and lists stay unless `all` is said.
+pub fn forget(all: bool) -> Result<(), String> {
+    lasting()?;
+    let line = claude_undo();
+    if line.is_ok() {
         // Both were only there to give the status line back.
         for f in [earlier_line(), before_us(&claude_settings())] {
             let _ = std::fs::remove_file(f);
         }
     }
-    set_autostart(false)?;
-    let _ = std::fs::remove_file(shortcut());
-    util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);
-    // A folder chosen by a variable may hold more than our files.
-    let ours = std::env::var_os("MANTEL_HOME").is_none() && util::data_dir().exists();
-    if ours && ask(tr("Delete your settings, notes and lists too?"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES {
-        smooth_core::store::erase(&util::data_dir());
-    } else if ours {
-        smooth_core::store::forget(&util::data_dir());
-    }
-    ask(tr("Mantel has been removed."), MB_OK | MB_ICONINFORMATION);
-    if exe() == to {
-        // A running program cannot delete itself, so a command does it a moment later:
-        // this one file, and its folder if nothing else is in it.
-        let line = format!("/C ping -n 4 127.0.0.1 >nul & del /q \"{}\" & rmdir \"{}\"", to.display(), home().display());
-        Command::new("cmd.exe").raw_arg(line).current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW.0).spawn().map_err(wrong)?;
+    let to = util::data_dir();
+    if all {
+        smooth_core::store::erase(&to)
     } else {
-        let _ = std::fs::remove_file(&to);
-        let _ = std::fs::remove_dir(home());
+        smooth_core::store::forget(&to)
+    }
+    line
+}
+
+/// Takes over the settings, to-dos and events of Smooth from its folder, where Mantel has none yet. Only reads there, and says nothing of
+/// what it has read: among the settings may be the private address of a calendar.
+pub fn adopt(from: &Path) -> Result<(), String> {
+    lasting()?;
+    adopt_into(from, &util::data_dir())
+}
+fn adopt_into(from: &Path, to: &Path) -> Result<(), String> {
+    let read = |name: &str| match std::fs::read(from.join(name)) {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{name}: {e}")),
+    };
+    if let (false, Some(b)) = (to.join("config.toml").exists(), read("config.toml")?) {
+        // Key by key: what Mantel does not know, or cannot read, is left out and costs nothing else.
+        Config::parse(String::from_utf8_lossy(&b).trim_start_matches('\u{feff}')).save(&to.join("config.toml")).map_err(|e| e.to_string())?;
+    }
+    for name in ["todos.json", "events.json"] {
+        if to.join(name).exists() {
+            continue;
+        }
+        if let Some(b) = read(name)?.filter(|b| serde_json::from_slice::<serde_json::Value>(b).is_ok()) {
+            write_atomic(&to.join(name), &b).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -165,7 +131,7 @@ pub fn say(text: &str) {
     tell(text, MB_ICONINFORMATION);
 }
 fn tell(text: &str, kind: MESSAGEBOX_STYLE) {
-    if std::env::var_os("MANTEL_TEST").is_some() {
+    if std::env::var_os("MANTEL_TEST").is_some() || guard::awaited() {
         return eprintln!("{text}");
     }
     unsafe {
@@ -303,7 +269,7 @@ pub fn claude_line() {
         }
     }
     let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
-    let ai = smooth_core::config::Config::load(&crate::app::file("config.toml")).ai;
+    let ai = Config::load(&crate::app::file("config.toml")).ai;
     let left = if ai.count == smooth_core::config::Count::Left { " left" } else { "" };
     let mut out = v.pointer("/model/display_name").and_then(|m| m.as_str()).unwrap_or("Claude").to_string();
     for w in plan.iter().flat_map(|p| &p.windows) {
@@ -345,6 +311,30 @@ mod tests {
             assert_eq!(std::fs::read_to_string(dir.join("settings.json")).unwrap(), before);
             assert!(!dir.join("settings.json.before-mantel").exists());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_smooth_has_comes_over_once_and_key_by_key() {
+        let dir = std::env::temp_dir().join(format!("mantel-adopt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::create_dir_all(&from).unwrap();
+        assert_eq!(adopt_into(&from, &to), Ok(()), "there is nothing, which is fine");
+        assert!(!to.join("config.toml").exists(), "so Mantel starts with its own");
+        let theirs = "[general]\nupdates = true\nsize = \"gigantic\"\nweek_starts_monday = false\nunknown = 3\n[dance]\nx = 1\n[feeds]\ncalendars = [\"https://example.com/a.ics\"]\n";
+        std::fs::write(from.join("config.toml"), theirs).unwrap();
+        std::fs::write(from.join("todos.json"), "[]").unwrap();
+        std::fs::write(from.join("events.json"), "[broken").unwrap();
+        assert_eq!(adopt_into(&from, &to), Ok(()));
+        let c = Config::load(&to.join("config.toml"));
+        assert_eq!((c.general.week_starts_monday, c.general.size, c.feeds.calendars.len()), (false, Config::default().general.size, 1));
+        assert!(to.join("todos.json").exists() && !to.join("events.json").exists());
+        assert_eq!(std::fs::read_to_string(from.join("config.toml")).unwrap(), theirs);
+        assert_eq!(std::fs::read_dir(&from).unwrap().count(), 3, "nothing is moved or renamed there");
+        std::fs::write(from.join("config.toml"), "[general]\nweek_starts_monday = true\n").unwrap();
+        assert_eq!(adopt_into(&from, &to), Ok(()));
+        assert!(!Config::load(&to.join("config.toml")).general.week_starts_monday, "what is there stays");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

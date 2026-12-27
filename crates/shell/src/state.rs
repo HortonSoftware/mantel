@@ -246,6 +246,8 @@ pub enum Act {
     Autostart(bool),
     Claude(Claude),
     ColorPicker,
+    /// Install the newer version.
+    Update,
     Quit,
     RestartExplorer,
     /// Something a module can do.
@@ -450,6 +452,10 @@ pub struct State {
     pub autostart: bool,
     /// A trial by `scripts/try.ps1`: whatever would still be there after it is not offered.
     pub tried: bool,
+    /// Installed by `mantel-setup`, which can also bring a newer version.
+    pub installed: bool,
+    pub newer: Option<String>,
+    pub updating: bool,
     /// Core stands beside this program and can be started.
     pub core_beside: bool,
     /// Module and key.
@@ -539,6 +545,9 @@ impl State {
             claude_ready: false,
             autostart: false,
             tried: false,
+            installed: false,
+            newer: None,
+            updating: false,
             core_beside: false,
             editing: None,
             hearing: None,

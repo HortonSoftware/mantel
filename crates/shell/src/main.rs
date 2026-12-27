@@ -34,14 +34,13 @@ const HELP: &str = "mantel [option]
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
-  --install     copy to your programs, with a shortcut
-  --uninstall   remove that copy
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
 const PATIENCE: Duration = Duration::from_secs(2);
 
 fn main() {
+    guard::listen();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
@@ -49,9 +48,10 @@ fn main() {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
-    let end = |r: windows::core::Result<()>| {
+    // For `mantel-setup`, which says the rest itself.
+    let end = |r: Result<(), String>| {
         if let Err(e) = r {
-            install::failed(&e);
+            eprintln!("{e}");
             std::process::exit(1);
         }
     };
@@ -71,13 +71,16 @@ fn main() {
         "--restore" if win::smooth() => println!("{}", win::smooth_has_it()),
         "--restore" => guard::restore(),
         "--quit" => {
+            if arg(1) == "whole" {
+                guard::release();
+            }
             // Come back only when it is gone, so that whatever follows can start a new one.
             if let Some(pid) = win::call(win::Call::Quit) {
                 guard::ended(pid, Duration::from_secs(10));
             }
         }
-        "--install" => end(install::install()),
-        "--uninstall" => end(install::uninstall()),
+        "--adopt" => end(install::adopt(std::path::Path::new(arg(1)))),
+        "--forget" => end(install::forget(arg(1) == "all")),
         "--mantel-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),
