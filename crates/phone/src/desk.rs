@@ -447,6 +447,8 @@ impl Desk {
                 trial: None,
                 acts: Vec::new(),
                 lines: Vec::new(),
+                site: None,
+                stays: false,
             });
         }
         vec![Out::Say(Say::Taken { n, ok })]

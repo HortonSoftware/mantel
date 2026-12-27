@@ -1,5 +1,5 @@
 {"about": "The first version of the module, which only the phone plays. It gets what it knows, and nothing is shared with it."}
-{"on": "phone", "do": {"listening": [{"key": "0|example.chat|5|tea|10104", "pkg": "example.chat", "app": "Chat", "title": "Robin", "text": "Tea?", "posted": 1790000000000, "acts": [{"id": "to-robin", "label": "Reply", "text": true}, {"id": "read", "label": "Mark as read"}], "lines": ["Tea?"]}]}}
+{"on": "phone", "do": {"listening": [{"key": "0|example.chat|5|tea|10104", "pkg": "example.chat", "app": "Chat", "title": "Robin", "text": "Tea?", "posted": 1790000000000, "acts": [{"id": "to-robin", "label": "Reply", "text": true}, {"id": "read", "label": "Mark as read"}], "lines": ["Tea?"], "site": "https://chat.example/", "stays": true}]}}
 {"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}

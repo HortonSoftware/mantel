@@ -22,6 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// Everything that arrives from other threads.
 pub enum Msg {
+    /// Whether the place that a notice leads to could be opened, and the version of it that this settles.
+    Led(mantel_protocol::message::ItemRef, Option<crate::state::Version>, bool),
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),

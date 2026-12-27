@@ -2,6 +2,7 @@
 
 use crate::desk::Held;
 use crate::engine::Inner;
+use crate::places::{link_in, of_app, whose};
 use crate::talk::{CLIP, RING};
 use crate::tls::Fail;
 use crate::when::clock;
@@ -10,7 +11,7 @@ use mantel_protocol::json;
 
 pub const ISLAND: &str = "island";
 pub const PANEL: &str = "panel";
-/// The phone sends up to a thousand. A hundred of these have to fit into the items, in any script.
+/// The phone sends up to a thousand. A hundred of these have to fit into the items, in any script; the newest get more if there is room.
 const LETTERS: usize = 300;
 /// What all notices may take together, in bytes. The rest of the items is small.
 const MOST: usize = MAX_ITEMS_BYTES - 16 * 1024;
@@ -44,7 +45,23 @@ fn buttons(h: &Held) -> Vec<NoticeButton> {
         let action = Action::with("answer", json!({ "id": h.notice.id, "act": a.id }));
         NoticeButton { icon: field.as_ref().and_then(|_| glyph("reply")), label, role: ButtonRole::Normal, action, field }
     };
-    h.notice.acts.iter().filter(|a| !a.label.trim().is_empty()).take(MAX_NOTICE_BUTTONS).map(one).collect()
+    // An address in the text has a button of its own that says whose it is. It never takes the place of one of the app: whoever wrote the
+    // text would decide that.
+    let link = link_in(&h.notice.text).and_then(|l| Some((l, whose(l)?))).map(|(l, label)| NoticeButton {
+        icon: glyph("link"),
+        label,
+        role: ButtonRole::Normal,
+        action: Action::with("follow", json!({ "link": l })),
+        field: None,
+    });
+    h.notice.acts.iter().filter(|a| !a.label.trim().is_empty()).map(one).chain(link).take(MAX_NOTICE_BUTTONS).collect()
+}
+/// Where a click leads. What we say ourselves is not on the phone, and an answer that was not sent would be lost with it.
+fn leads(h: &Held) -> Option<Leads> {
+    let n = &h.notice;
+    let to = if n.id.starts_with("own-") { Vec::new() } else { of_app(&n.package, n.site.as_deref()) };
+    // As after a tap on the phone. What cannot be dismissed there stays here, too.
+    (!to.is_empty()).then_some(Leads { to, settles: !n.stays && n.dismissable })
 }
 
 pub fn notice(h: &Held) -> Notice {
@@ -62,6 +79,7 @@ pub fn notice(h: &Held) -> Notice {
         show: if h.card { Show::Card } else { Show::History },
         buttons: Vec::new(),
         action: None,
+        leads: leads(h),
         dismiss: Action::with("hide", json!({ "id": n.id })),
     }
 }
@@ -152,6 +170,16 @@ pub fn items(s: &Inner, now: u64) -> Items {
         if !b.is_empty() && needs <= room {
             room -= needs;
             n.buttons = b;
+        }
+    }
+    // Then all of a long text, for when somebody opens it up.
+    for (h, n) in &mut shown {
+        let whole = Some(words(h));
+        let of = |t: &Option<String>| size(&|| serde_json::to_vec(t));
+        let more = of(&whole).saturating_sub(of(&n.text));
+        if more > 0 && more <= room {
+            room -= more;
+            n.text = whole;
         }
     }
     all.extend(shown.into_iter().map(|(h, n)| (format!("n-{}", h.notice.id), Item::Notice(n))));

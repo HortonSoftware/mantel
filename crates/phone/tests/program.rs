@@ -44,11 +44,56 @@ fn the_checker_of_mantel_is_content() {
 
 #[test]
 fn only_the_person_speaks_for_the_person() {
-    for command in ["answer", "send_clip", "ring"] {
+    for command in ["answer", "send_clip", "ring", "follow"] {
         assert!(module::may(command, "bar") && module::may(command, "core"));
         assert!(["tool", "capture", ""].iter().all(|from| !module::may(command, from)), "{command}");
     }
     assert!(module::may("stop_ring", "tool") && module::may("record", "tool"));
+}
+
+#[test]
+fn a_click_leads_to_the_same_service_and_a_link_has_its_own_button() {
+    let (manifest, _) = Manifest::read(module::MANIFEST).unwrap();
+    let folder = folder("leads");
+    let engine = Engine::open(folder.clone(), "PC".into()).unwrap();
+    let at = Default::default();
+    let one = |id: &str, package: &str, more: serde_json::Value| {
+        let mut n = json!({ "id": id, "app": "App", "package": package, "title": "Ola", "text": "Look: https://harbour.example/plan.", "time": 1_790_000_000_000u64, "stamp": 1, "dismissable": true });
+        n.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        n
+    };
+    let act = |id: &str| json!({ "id": id, "label": id });
+    engine.change(|s| {
+        // As an app of version 0.2.0 says it: without `site` and `stays`.
+        s.desk.hear(serde_json::from_value(json!({ "kind": "hello", "version": 1, "name": "Phone", "can": ["answer", "ring", "clip"] })).unwrap(), at);
+        let all = [
+            one("old", "com.discord", json!({ "acts": [{ "id": "r", "label": "Reply", "text": true }, act("a")] })),
+            one("full", "com.discord", json!({ "acts": [act("a"), act("b"), { "id": "r", "label": "Reply", "text": true }] })),
+            one("stays", "com.discord", json!({ "stays": true })),
+            one("fixed", "com.discord", json!({ "dismissable": false })),
+            one("site", "com.android.chrome", json!({ "site": "https://tide.example/" })),
+            one("bad", "com.android.chrome", json!({ "site": "https://a@tide.example/" })),
+            one("nowhere", "example.app", json!({ "text": "word ".repeat(180) })),
+        ];
+        s.desk.hear(serde_json::from_value(json!({ "kind": "all", "notices": all })).unwrap(), at);
+        s.desk.copied(1, true, "https://harbour.example/".into(), at);
+    });
+    let all = engine.with(|s| show::items(s, 1));
+    assert!(item::check(&all, &manifest).is_empty());
+    let of = |id: &str| if let Item::Notice(n) = &all[&format!("n-{id}")] { n } else { panic!() };
+    let leads = |id: &str| of(id).leads.as_ref().map(|l| (l.to.last().unwrap().link.as_deref().unwrap(), l.settles));
+    assert_eq!(leads("old"), Some(("https://discord.com/app", true)));
+    assert_eq!((leads("stays").unwrap().1, leads("fixed").unwrap().1), (false, false), "as after a tap on the phone");
+    assert_eq!(leads("site"), Some(("https://tide.example/", true)));
+    // The address in the text is never where the click leads.
+    assert!(["bad", "nowhere", "own-copied"].iter().all(|id| of(id).leads.is_none() && of(id).action.is_none()));
+    let labels = |id: &str| of(id).buttons.iter().map(|b| b.label.clone()).collect::<Vec<_>>();
+    assert_eq!(labels("full"), ["a", "b", "Reply"], "a link takes no place away");
+    assert_eq!(labels("old"), ["Reply", "a", "harbour.example"]);
+    let link = &of("old").buttons[2];
+    assert_eq!((link.action.command.as_str(), &link.action.input), ("follow", &json!({ "link": "https://harbour.example/plan" })));
+    assert_eq!(of("nowhere").text.as_ref().unwrap().len(), 899, "all of it, for when it is opened up");
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 /// What the bar shows of a phone with everything. With MANTEL_PICTURES it is kept there, for `mantel --render notes out.png items=…`.

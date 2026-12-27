@@ -205,6 +205,7 @@ fn notices(s: &State, all: &mut Items, mails: &[&crate::mail::Mail], now: u64, z
             show: show(&id, m.time),
             buttons: vec![small("Mark read", "mail-open", "mark_read"), small("Archive", "archive", "archive")],
             action: Some(Action::with("open_mail", which.clone())),
+            leads: None,
             dismiss: hide(&id),
         };
         all.insert(id, Item::Notice(notice));
@@ -228,6 +229,7 @@ fn notices(s: &State, all: &mut Items, mails: &[&crate::mail::Mail], now: u64, z
             show: show(&id, time),
             buttons: Vec::new(),
             action: e.link.is_some().then(|| Action::with("open_event", json!({ "calendar": a.calendar, "id": e.id }))),
+            leads: None,
             dismiss: hide(&id),
         };
         all.insert(id, Item::Notice(notice));
@@ -243,6 +245,7 @@ fn notices(s: &State, all: &mut Items, mails: &[&crate::mail::Mail], now: u64, z
             show: Show::Card,
             buttons: Vec::new(),
             action: None,
+            leads: None,
             dismiss: hide(id),
         };
         all.insert(id.clone(), Item::Notice(notice));

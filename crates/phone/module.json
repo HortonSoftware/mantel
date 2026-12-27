@@ -1,7 +1,7 @@
 {
   "id": "phone",
   "name": "Phone",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "protocol": { "major": 1, "minor": 1 },
   "program": "mantel-phone.exe",
   "data_version": 1,
@@ -27,6 +27,12 @@
           "value": { "type": "string", "maxLength": 4000 }
         }
       },
+      "sensitive": true
+    },
+    {
+      "name": "follow",
+      "about": "Opens an address from the text of a notification in the browser.",
+      "input": { "type": "object", "required": ["link"], "properties": { "link": { "type": "string", "minLength": 1, "maxLength": 2000 } }, "additionalProperties": false },
       "sensitive": true
     },
     { "name": "ring", "about": "Lets the phone ring, also when it is silent, until somebody stops it or for two minutes.", "input": { "type": "object", "additionalProperties": false } },

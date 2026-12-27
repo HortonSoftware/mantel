@@ -154,6 +154,10 @@ fn what_is_copied_goes_both_ways() {
     play("clip");
 }
 #[test]
+fn where_it_is_from_is_said_and_it_goes_like_any_other() {
+    play("place");
+}
+#[test]
 fn the_first_app_is_asked_for_nothing_new() {
     play("old-phone");
 }

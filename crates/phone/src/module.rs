@@ -3,7 +3,7 @@
 use crate::alarm::Network;
 use crate::desk::Fate;
 use crate::engine::Engine;
-use crate::{clip, lock, show, window, ID};
+use crate::{clip, lock, out, show, window, ID};
 use mantel_protocol::message::{code, ItemRef, Stop};
 use mantel_protocol::*;
 use std::error::Error;
@@ -41,10 +41,10 @@ fn told(reply: Reply) -> crate::desk::Tell {
     })
 }
 
-/// `from` is what Core says about who asks. What speaks for the person, or gives away what they copied, takes a press in the bar or
-/// of a shortcut; no other module and no script may do it.
+/// `from` is what Core says about who asks. What speaks for the person, gives away what they copied, or opens a page takes a press in
+/// the bar or of a shortcut; no other module and no script may do it.
 pub fn may(command: &str, from: &str) -> bool {
-    !matches!(command, "answer" | "ring" | "send_clip") || matches!(from, names::BAR | names::CORE)
+    !matches!(command, "answer" | "ring" | "send_clip" | "follow") || matches!(from, names::BAR | names::CORE)
 }
 
 impl Handler for Side {
@@ -73,6 +73,8 @@ impl Handler for Side {
                 let word = |key: &str| call.input[key].as_str();
                 return e.answer(word("id").unwrap_or_default(), word("act").unwrap_or_default(), word("value").map(Into::into), told(reply));
             }
+            "follow" if !out::open(call.input["link"].as_str().unwrap_or_default()) => return reply.finish(Outcome::failed("link", "This link cannot be opened.")),
+            "follow" => {}
             "ring" => return e.ring(true, answer(reply)),
             "stop_ring" => return e.ring(false, answer(reply)),
             "send_clip" => return e.send_clip(answer(reply)),

@@ -109,6 +109,7 @@ pub fn items(s: &Shown) -> Items {
                 show: Show::Card,
                 buttons: vec![NoticeButton { label: "Bring back".into(), icon: None, role: ButtonRole::Primary, action: Action::new("before.open"), field: None }],
                 action: None,
+                leads: None,
                 dismiss: Action::new("before.dismiss"),
             };
             out.insert("before".into(), Item::Notice(notice));

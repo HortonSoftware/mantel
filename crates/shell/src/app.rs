@@ -1151,6 +1151,7 @@ impl App {
                 self.dirty |= topic::ICONS;
             }
             Msg::Card(t) => self.told(t),
+            Msg::Led(at, settles, done) => self.led(&at, settles, done),
             Msg::Pressed(c, p) => self.pressed(&c, p, self.card_place(c.no)),
             Msg::Apps(v) => {
                 if st.apps == v {
@@ -1882,6 +1883,7 @@ impl App {
         self.focus = None;
         self.set_field(None);
         if fresh {
+            self.st.whole = None;
             self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());
         }
         if fresh || was {

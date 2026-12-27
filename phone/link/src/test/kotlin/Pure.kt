@@ -68,6 +68,12 @@ class Pure {
         assertFalse(n.toString().contains("Robin"))
     }
 
+    @Test fun aBrowserSaysWhichSiteItIs() {
+        for (t in listOf("p#https://harbour.example/#1news", "pb#https://harbour.example/#07", "n#https://harbour.example#token")) assertEquals("https://harbour.example/", site("com.android.chrome", t), t)
+        for (t in listOf(null, "", "news", "p#http://harbour.example/#1", "p#https://a@b.example/#1", "p#https://harbour.example/", "x p#https://harbour.example/#1")) assertNull(site("com.android.chrome", t), t)
+        assertNull(site("example.app", "p#https://harbour.example/#1"))
+    }
+
     @Test fun aLineWithEverythingStaysShortEnough() {
         val long = "\uD83D\uDEA2".repeat(500)
         val all = (0 until 300).map { Notice(one("$it").copy(text = "x", acts = listOf(Act("a", "Reply", true)), lines = List(9) { long }), "$it", it.toLong()) }

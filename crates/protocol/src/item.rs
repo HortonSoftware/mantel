@@ -20,6 +20,8 @@ pub const MAX_TEXT: usize = 4000;
 pub const MAX_NOTICES: usize = 100;
 pub const MAX_NOTICE_BUTTONS: usize = 3;
 pub const MAX_FIELD_LINES: usize = 10;
+/// Of the address of a website.
+pub const MAX_LINK: usize = 2000;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "item", rename_all = "snake_case")]
@@ -129,8 +131,46 @@ pub struct Notice {
     /// A click on it. Does not dismiss it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<Action>,
+    /// Where a click leads outside of the module, instead of `action`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leads: Option<Leads>,
     /// What the bar calls when the person dismisses it. There always is one, or it could never be got rid of.
     pub dismiss: Action,
+}
+
+/// Where a click on a notice leads. The bar opens it, because it knows which programs there are and which have a window already.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Leads {
+    /// The best first. The bar takes the first that is there; with none of them the click opens nothing.
+    pub to: Vec<Place>,
+    /// Once it is open, the notice is dismissed as if the person had done that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settles: bool,
+}
+/// One of the two. One that has neither is from a newer version, and is passed over.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    /// A program, if it is installed: its id under `shell:AppsFolder`, its package, or exactly its name in the Start menu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// A website, see [`host`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// Whose website this is, if it is one that may be opened: `http` or `https`, and a plain name on the internet. No name or password
+/// before it, no other port, no number for a name, nothing in the home network, no letters that look like others.
+pub fn host(link: &str) -> Option<&str> {
+    let after = |s: &str| link.get(..s.len()).filter(|l| l.eq_ignore_ascii_case(s)).map(|_| &link[s.len()..]);
+    let rest = after("https://").or_else(|| after("http://"))?;
+    if link.len() > MAX_LINK || !link.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}')) {
+        return None;
+    }
+    let name = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let label = |l: &str| !l.is_empty() && l.len() <= 63 && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let last = name.rsplit_once('.')?.1;
+    let near = ["local", "localhost", "internal", "lan", "home", "arpa"].iter().any(|n| last.eq_ignore_ascii_case(n));
+    (name.len() <= 253 && name.split('.').all(label) && last.as_bytes()[0].is_ascii_alphabetic() && !near).then_some(name)
 }
 
 /// Whether a notice comes out by itself.
@@ -514,6 +554,9 @@ impl Checker<'_> {
             self.action(&at, &b.action, Some(json!("Some text")));
         }
         n.action.iter().for_each(|a| self.action(at, a, None));
+        for l in n.leads.iter().flat_map(|l| &l.to).filter_map(|p| p.link.as_ref()).filter(|l| host(l).is_none()) {
+            self.error(at, format!("{} is no website that may be opened", l.chars().take(40).collect::<String>()));
+        }
         self.action(&format!("{at}.dismiss"), &n.dismiss, None);
         // Dismissing many at once cannot ask about each.
         if self.manifest.command(&n.dismiss.command).is_some_and(|c| c.destructive) {
@@ -742,6 +785,52 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plain_website_may_be_opened() {
+        for (good, name) in [("https://harbour.example/a?b=c#d", "harbour.example"), ("HTTP://www.Harbour.example", "www.Harbour.example"), ("https://a-b.example?x=y@z:1", "a-b.example")] {
+            assert_eq!(host(good), Some(name), "{good}");
+        }
+        let long = format!("https://harbour.example/{}", "a".repeat(MAX_LINK));
+        for bad in [
+            "",
+            "https://",
+            "https:harbour.example",
+            "harbour.example",
+            "ftp://harbour.example/",
+            "file:///C:/a",
+            "ms-settings:x",
+            "javascript:alert(1)",
+            "https://harbour",
+            "https://.example",
+            "https://a..example",
+            "https://bank.example@harbour.example/",
+            "https://bank.example\\@harbour.example/",
+            "https://harbour.example:81/",
+            "https://192.0.2.7/",
+            "https://0x7f.1/",
+            "https://[::1]/",
+            "https://localhost/",
+            "https://printer.local/",
+            "https://router.LAN/",
+            "https://harb\u{f6}ur.example/",
+            "https://harbour.example/a b",
+            "https://harbour.example/\n",
+            "https://harbour.example/\"x",
+            "\u{e9}https://harbour.example",
+            &long,
+        ] {
+            assert_eq!(host(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_place_of_a_newer_version_does_not_take_the_notice_along() {
+        let n = json!({ "item": "notice", "source": "Phone", "title": "Ola", "time": 1790000000000u64, "dismiss": { "command": "stop" }, "leads": { "to": [{ "star": "Vega" }, { "app": "Chat" }, { "link": "https://chat.example/" }], "settles": true } });
+        let Item::Notice(n) = serde_json::from_value(n).unwrap() else { panic!() };
+        let l = n.leads.unwrap();
+        assert!(l.settles && l.to[0] == Place::default() && l.to[1].app.as_deref() == Some("Chat") && l.to[2].link.is_some());
+    }
+
+    #[test]
     fn notices_are_checked_against_the_manifest() {
         let mut m = manifest();
         let mut bad = notices();
@@ -751,12 +840,13 @@ mod tests {
         bad["m7"]["icon"] = json!({ "glyph": "hologram" });
         bad["m7"]["action"]["command"] = json!("fly");
         bad["m7"]["buttons"] = json!(vec![notices()["m7"]["buttons"][0].clone(); 4]);
+        bad["m7"]["leads"] = json!({ "to": [{ "link": "file:///C:/a" }, { "link": "https://chat.example/" }] });
         bad["m8"]["dismiss"]["command"] = json!("swim");
         let found = check(&serde_json::from_value(bad).unwrap(), &m);
-        for part in ["who it is from", "screen readers", "milliseconds", "\"hologram\"", "\"fly\"", "at most 3", "\"swim\""] {
+        for part in ["who it is from", "screen readers", "milliseconds", "\"hologram\"", "\"fly\"", "at most 3", "\"swim\"", "no website"] {
             assert!(found.iter().any(|f| f.text.contains(part)), "{part}: {found:?}");
         }
-        assert_eq!((found.len(), found.iter().filter(|f| f.error).count()), (7, 6), "{found:?}");
+        assert_eq!((found.len(), found.iter().filter(|f| f.error).count()), (8, 7), "{found:?}");
 
         m.commands[0].destructive = true;
         let found = check(&serde_json::from_value(notices()).unwrap(), &m);

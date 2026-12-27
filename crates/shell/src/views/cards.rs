@@ -20,6 +20,8 @@ const MORE: f32 = 32.0;
 const LEFT: f32 = 62.0;
 const TEXT: f32 = W - LEFT - 46.0;
 const BODY_SIZE: f32 = 12.5;
+/// The sign that it leads somewhere, with the gap before it.
+const SIGN: f32 = 16.0;
 
 /// The numbers of the places, in the order they are drawn in.
 pub const BODY: Place = Place::Chrome(0);
@@ -70,7 +72,10 @@ pub fn draw(ui: &mut Ui, no: u64) {
     let title = if n.title.is_empty() { &n.app } else { &n.title };
     let all = [n.app.as_str(), title, &n.body].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(". ");
     let a = ui.p.area();
-    ui.spot(a, &all, super::radius(&What::Card(no), a.h), Act::Card(no, Tap::Open));
+    ui.spot(a, &all, super::radius(&What::Card(no), a.h), Act::Card(no, Tap::Open)).detail = match (&card.to, &card.notice) {
+        (To::Notice(at), Some(n)) => st.opens(at, n),
+        _ => String::new(),
+    };
 
     let icon = rect(15.0, 0.0, 34.0, H).center(34.0, 34.0);
     match (&card.notice, smooth_core::color::Color::parse(&n.body)) {
@@ -83,7 +88,13 @@ pub fn draw(ui: &mut Ui, no: u64) {
     }
     // The icon of a module does not say which app it speaks for.
     let from = if matches!(card.to, To::Notice(_)) && !n.body.is_empty() { ui.p.measure(&n.app, 11.5, 400).ceil().min(110.0) + 2.0 } else { 0.0 };
-    ui.text(title, rect(LEFT, 11.0, if from > 0.0 { TEXT - from - 10.0 } else { TEXT }, 20.0), 13.5, 600, c.text);
+    // A small sign says that a click opens something.
+    let sign = if st.card_leads(card) { SIGN } else { 0.0 };
+    let beside = from + sign;
+    ui.text(title, rect(LEFT, 11.0, if beside > 0.0 { TEXT - beside - 10.0 } else { TEXT }, 20.0), 13.5, 600, c.text);
+    if sign > 0.0 {
+        ui.p.icon(g::OPENS, rect(LEFT + TEXT - from - if from > 0.0 { 16.0 } else { 11.0 }, 15.5, 11.0, 11.0), 10.5, c.faint);
+    }
     if from > 0.0 {
         ui.right(&n.app, rect(LEFT + TEXT - from, 11.0, from, 20.0), 11.5, 400, c.faint);
     }

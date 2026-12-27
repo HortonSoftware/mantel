@@ -229,7 +229,7 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 | `panel` | `title`, `parts` |
 | `tab` | `title`, `glyph` or `picture`, `parts` |
 | `menu_line` | `title`, `icon`, `action`, `setup`: `true` if this has to be done before the module can be used. It then has a button in the settings, too |
-| `notice` | `source`, `title`, `text`, `icon`, `time`, `group`, `show`: `card`, `history`, `buttons` (up to 3: `label`, `icon`, `role`, `action`, `field`), `action`, `dismiss` |
+| `notice` | `source`, `title`, `text`, `icon`, `time`, `group`, `show`: `card`, `history`, `buttons` (up to 3: `label`, `icon`, `role`, `action`, `field`), `action`, `leads`, `dismiss` |
 
 | `part` | Fields |
 | --- | --- |
@@ -260,6 +260,8 @@ Something that has happened, in the history of notifications. What goes on right
 - A card comes out once for an id and its `time`, and the bar remembers that when it starts anew. A new `time` lets it come out again. The bar may keep cards back: what happened more than ten minutes ago, more than three of a module in half a minute, all but the newest of a `group` that come together, and what Windows has shown already. Those are only in the history, and do not come out later.
 - Dismissing calls `dismiss`, and changes nothing by itself: the notice goes when the module takes it out of its items. The bar hides it at once, and shows it again, without a card, if the call ends in anything but `ok`. A click and the buttons do not dismiss, unless the module does so. The command of `dismiss` cannot be `destructive`.
 - A button with a `field` asks for a line of text first and adds it to the input of its action as `value`: `{"id":"harbour","label":"Reply to Ola","lines":["Where are you?"]}`. `lines` (up to 10, oldest first) is what was said before; the bar shows it while somebody types. `id` says what the text is for: text that was begun stays with it, also over a new version of the notice, and is never sent for another id. The bar asks once. The text goes when the call ends with `ok`, and otherwise stays there together with the reason.
+- `leads` says where a click leads outside of the module, for a notice without an `action`: `{"to":[{"app":"com.example.chat"},{"link":"https://chat.example/"}],"settles":true}`. The bar opens the first that is there. `app` is an installed program: its id under `shell:AppsFolder`, its package, or exactly its name in the Start menu. `link` is `http` or `https` with a plain name on the internet, at most 2000 characters; anything else is passed over. With `settles` the bar calls `dismiss` once it is open, unless the notice says something else by then or an answer is begun. A bar from before `leads` passes over it.
+- A click on a notice with neither shows all of its text in the history. One that opens something has a small arrow.
 - The module keeps the list, up to 100. Of more, the bar has the newest.
 
 ## Files

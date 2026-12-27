@@ -222,6 +222,12 @@ pub struct Notice {
     /// The last lines of a conversation, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<String>,
+    /// The website that it is from, if a browser of the phone shows it for one. Since 0.3.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// A tap on the phone would leave it there. Since 0.3.0; before, nobody said so, and it goes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stays: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -48,7 +48,26 @@ notification has them. Enter sends. The other buttons of a notification, such as
 - A reply only goes to the conversation at which it was begun, also if the notification is about somebody else by then. The other buttons
   only work for the version that was seen.
 
-Other modules and scripts cannot answer, ring, or fetch what was copied here: that takes a press in the bar.
+Other modules and scripts cannot answer, open a link, ring, or fetch what was copied here: that takes a press in the bar.
+
+## Clicking on one
+
+Where the little arrow stands, a click opens something. The first of these that is there:
+
+1. The website it came from, if one of the known browsers of the phone says which that is.
+2. The program of the same service, if it is installed here. One that is open comes forward.
+3. The website of the service.
+
+- It is the same service, not the same conversation: Android does not tell other apps where a tap would lead.
+- Then it is dealt with as after a tap on the phone: dismissed there, unless a tap would have left it. Not if nothing could be opened,
+  and not while a reply is begun.
+- Without an arrow nothing opens and nothing is dismissed. The history shows all of its text.
+- A link in the text has a button of its own with the name of the website. The text comes from strangers, so a click beside it never goes
+  there. No button: links that are cut off, are not `http` or `https`, lead into a home network or to a bare number, or hide where they lead,
+  and links of a notification that has three buttons of its own already. A name that is too long for its button is cut only between its
+  parts, and never within the last two, or there is only a sign; pointing at it shows all of it.
+- Which app belongs to what is in `crates/phone/src/places.rs`. Services that are not there open nothing.
+- An app before 0.3.0 does not say which website it was, nor what a tap would leave. Everything else works with it.
 
 ## Ringing
 
@@ -189,4 +208,5 @@ the app, without Android.
 [restricted settings](https://support.google.com/android/answer/12623953) ·
 [replies](https://developer.android.com/reference/android/app/RemoteInput) ·
 [the clipboard](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste) ·
+[the website in a tag of Chrome](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/notifications/) ·
 [hidden codes](https://developer.android.com/about/versions/15/behavior-changes-all)
