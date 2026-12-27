@@ -109,15 +109,30 @@ fn white(device: &[u16; 32]) -> Option<f32> {
     }
 }
 
+impl Monitor {
+    /// What Windows Graphics Capture takes its pictures of.
+    pub fn item(&self) -> Result<GraphicsCaptureItem> {
+        unsafe { factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForMonitor(HMONITOR(self.handle as _)) }
+    }
+}
+/// The same for a window.
+pub fn window_item(handle: isize) -> Result<GraphicsCaptureItem> {
+    unsafe { factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(HWND(handle as _)) }
+}
+
 /// The windows that can be seen, the front one first, each as large as it looks. No names are read.
 pub fn windows() -> Vec<Area> {
+    handles().into_iter().map(|w| w.1).collect()
+}
+/// The same with the handle of each, for recording one of them.
+pub fn handles() -> Vec<(isize, Area)> {
     unsafe extern "system" fn one(w: HWND, to: LPARAM) -> BOOL {
         unsafe {
-            (*(to.0 as *mut Vec<Area>)).extend(seen(w));
+            (*(to.0 as *mut Vec<(isize, Area)>)).extend(seen(w).map(|a| (w.0 as isize, a)));
         }
         true.into()
     }
-    let mut out: Vec<Area> = vec![];
+    let mut out: Vec<(isize, Area)> = vec![];
     unsafe {
         let _ = EnumWindows(Some(one), LPARAM(&mut out as *mut _ as isize));
     }
@@ -155,9 +170,8 @@ pub fn freeze(monitors: &[Monitor]) -> Result<Shots> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let grab = Grab::new(D3D_DRIVER_TYPE_HARDWARE)?;
-        let make = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
         // All begin before the first is waited for, so that they show the same moment.
-        let begun: Vec<_> = monitors.iter().map(|m| grab.begin(&make.CreateForMonitor(HMONITOR(m.handle as _))?, m.white)).collect();
+        let begun: Vec<_> = monitors.iter().map(|m| grab.begin(&m.item()?, m.white)).collect();
         let shots = monitors.iter().zip(begun).map(|(m, b)| {
             let a = m.screen.area;
             let (w, h, bgra) = grab.finish(b?)?;

@@ -165,21 +165,26 @@ impl Gpu {
         unsafe { self.device.GetDeviceRemovedReason() }.is_err()
     }
 
-    /// An empty picture to copy others into.
-    pub fn picture(&self, w: u32, h: u32, light: bool) -> Result<Picture> {
-        self.make(w, h, light, None)
+    /// One that somebody else has made, such as Windows for a frame. It is not copied.
+    pub fn wrap(&self, texture: ID3D11Texture2D) -> Result<Picture> {
+        unsafe {
+            let (mut d, mut view) = (D3D11_TEXTURE2D_DESC::default(), None);
+            texture.GetDesc(&mut d);
+            self.device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+            Ok(Picture { texture, view: view.ok_or_else(Error::empty)?, w: d.Width, h: d.Height, light: d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT })
+        }
     }
     /// From pixels in memory, blue first.
     pub fn load(&self, w: u32, h: u32, bgra: &[u8]) -> Result<Picture> {
         assert_eq!(bgra.len(), w as usize * h as usize * 4);
-        self.make(w, h, false, Some(D3D11_SUBRESOURCE_DATA { pSysMem: bgra.as_ptr() as _, SysMemPitch: w * 4, SysMemSlicePitch: 0 }))
+        self.make(w, h, false, D3D11_SUBRESOURCE_DATA { pSysMem: bgra.as_ptr() as _, SysMemPitch: w * 4, SysMemSlicePitch: 0 })
     }
     /// Light, as half numbers: red, green, blue, nothing.
     pub fn load_light(&self, w: u32, h: u32, halves: &[u16]) -> Result<Picture> {
         assert_eq!(halves.len(), w as usize * h as usize * 4);
-        self.make(w, h, true, Some(D3D11_SUBRESOURCE_DATA { pSysMem: halves.as_ptr() as _, SysMemPitch: w * 8, SysMemSlicePitch: 0 }))
+        self.make(w, h, true, D3D11_SUBRESOURCE_DATA { pSysMem: halves.as_ptr() as _, SysMemPitch: w * 8, SysMemSlicePitch: 0 })
     }
-    fn make(&self, w: u32, h: u32, light: bool, data: Option<D3D11_SUBRESOURCE_DATA>) -> Result<Picture> {
+    fn make(&self, w: u32, h: u32, light: bool, data: D3D11_SUBRESOURCE_DATA) -> Result<Picture> {
         let d = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
@@ -193,7 +198,7 @@ impl Gpu {
         };
         unsafe {
             let (mut texture, mut view) = (None, None);
-            self.device.CreateTexture2D(&d, data.as_ref().map(|d| d as *const _), Some(&mut texture))?;
+            self.device.CreateTexture2D(&d, Some(&data), Some(&mut texture))?;
             let texture = texture.ok_or_else(Error::empty)?;
             self.device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
             Ok(Picture { texture, view: view.ok_or_else(Error::empty)?, w, h, light })
