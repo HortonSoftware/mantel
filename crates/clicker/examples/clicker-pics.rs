@@ -36,7 +36,7 @@ use windows::UI::Composition::ContainerVisual;
 fn main() -> Result<()> {
     let to = std::env::args().nth(1).map_or_else(|| PathBuf::from("target/pics"), PathBuf::from);
     std::fs::create_dir_all(&to).expect("the folder can be made");
-    system::prepare_thread()?;
+    let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
     let dir = std::env::temp_dir().join(format!("mantel-clicker-pics-{}", std::process::id()));
     for (look, dark) in [("dark", true), ("light", false)] {

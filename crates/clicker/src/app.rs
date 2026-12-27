@@ -7,7 +7,7 @@ use mantel_capture::freeze;
 use mantel_capture::overlay::{self, End};
 use mantel_capture::shots::Shots;
 use mantel_kit::compose::Gfx;
-use mantel_kit::system::{prepare_thread, System};
+use mantel_kit::system::{prepare_thread, Drawing, System};
 use mantel_kit::window::{Options, Window};
 use mantel_protocol::look::Look;
 use std::rc::Rc;
@@ -69,12 +69,14 @@ pub struct App {
     /// From the call until the frozen screens are gone again.
     choosing: bool,
     page: Option<Window<Page>>,
+    /// The last one, because all the others may draw.
+    _drawing: Drawing,
 }
 
 impl App {
     /// On the thread that will have the windows.
     pub fn new(model: Arc<Model>) -> Result<App> {
-        prepare_thread()?;
+        let drawing = prepare_thread()?;
         // SAFETY: the window belongs to this thread, and is gone when `run` returns.
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -84,7 +86,7 @@ impl App {
             let w = CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(instance), None)?;
             let (to, asks) = channel();
             let door = Door { to: Arc::new(Mutex::new(to)), window: w.0 as isize, shown: Arc::default() };
-            Ok(App { door, asks, model, gfx: None, system: System::new()?, look: None, choosing: false, page: None })
+            Ok(App { door, asks, model, gfx: None, system: System::new()?, look: None, choosing: false, page: None, _drawing: drawing })
         }
     }
     pub fn door(&self) -> Door {
@@ -202,4 +204,21 @@ impl App {
 unsafe extern "system" fn knocked(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // It only wakes the loop.
     unsafe { DefWindowProcW(w, m, wp, lp) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::tests::model;
+    use crate::store::tests::Folder;
+
+    /// Opens nothing: the only window is the one for messages.
+    #[test]
+    fn the_thread_can_draw_long_after_it_was_made_ready() {
+        let f = Folder::new();
+        let mut app = App::new(Arc::new(model(&f).0)).unwrap();
+        app.gfx().expect("for the window and the choosing of places");
+        app.gfx = None;
+        app.gfx().expect("and again, after everything was closed");
+    }
 }
