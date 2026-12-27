@@ -20,6 +20,8 @@ pub trait World {
     fn wait(&mut self, until: Duration) -> Option<Why>;
     /// Just before a click: whether there is anything against it.
     fn look(&mut self) -> Option<Why>;
+    /// Until when the person has the pointer, if they are moving it now. Always later than now.
+    fn theirs(&self) -> Option<Duration>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,11 +89,19 @@ fn clicking(plan: &Plan, finger: &mut Finger, world: &mut dyn World, chance: &mu
     let over = |own: bool| if own { Why::Done } else { Why::Most };
     let mut due = world.now();
     loop {
-        if let Some(why) = world.wait(due.min(limit)) {
-            return why;
-        }
-        if world.now() >= limit {
-            return over(matches!(plan.end, crate::plan::End::Seconds(_)));
+        let mut next = due;
+        loop {
+            if let Some(why) = world.wait(next.min(limit)) {
+                return why;
+            }
+            if world.now() >= limit {
+                return over(matches!(plan.end, crate::plan::End::Seconds(_)));
+            }
+            // At places each click puts the pointer back. Without this pause nobody would get as far as a corner or a Stop button.
+            match world.theirs() {
+                Some(t) if plan.at == At::Places => next = t,
+                _ => break,
+            }
         }
         if let Some(why) = world.look() {
             return why;
@@ -151,6 +161,8 @@ pub(crate) mod made_up {
         /// When what ends it.
         pub ends: Option<(Duration, Why)>,
         pub looks: Option<(Duration, Why)>,
+        /// The person moves the mouse from then until then.
+        pub theirs: Option<(Duration, Duration)>,
         pub no_press: bool,
         pub no_release: bool,
         pub no_go: bool,
@@ -228,6 +240,10 @@ pub(crate) mod made_up {
             let s = self.0.borrow();
             s.looks.filter(|l| l.0 <= s.now).map(|l| l.1)
         }
+        fn theirs(&self) -> Option<Duration> {
+            let s = self.0.borrow();
+            s.theirs.filter(|t| t.0 <= s.now && s.now < t.1).map(|t| t.1)
+        }
     }
     pub fn go(plan: &Plan, set: impl FnOnce(&mut State)) -> (Computer, Ended) {
         let c = Computer::default();
@@ -299,6 +315,23 @@ mod tests {
         assert_eq!((e.why, c.presses().len()), (Why::Place, 0), "it never clicks somewhere else");
         let (c, e) = go(&Plan { places: vec![], ..p }, |_| {});
         assert_eq!((e.why, c.presses().len()), (Why::Place, 0));
+    }
+    #[test]
+    fn the_pointer_is_not_pulled_out_of_a_hand() {
+        let p = Plan { at: At::Places, places: vec![(10, 20)], mouse_stops: false, ..plan(500.0, End::Never) };
+        let hand = Some((ms(100), ms(1500)));
+        let (c, e) = go(&p, |s| (s.theirs, s.ends) = (hand, Some((ms(2000), Why::Asked))));
+        let within = |d: &&(Duration, Did)| matches!(d.1, Did::Go(..)) && d.0 >= ms(100) && d.0 < ms(1500);
+        assert_eq!(c.0.borrow().did.iter().filter(within).count(), 0);
+        assert!(e.clicks > 250 && e.clicks <= 301, "it goes on after that, without a burst: {}", e.clicks);
+        // So the corner is reached, and it ends there.
+        let (c, e) = go(&p, |s| (s.theirs, s.ends) = (hand, Some((ms(400), Why::Corner))));
+        assert_eq!((e.why, c.0.borrow().now, c.free()), (Why::Corner, ms(400), true));
+        // The time that was set ends it all the same, and at the pointer nothing is pulled.
+        let (c, e) = go(&Plan { end: End::Seconds(1), ..p.clone() }, |s| s.theirs = hand);
+        assert_eq!((e.why, c.0.borrow().now), (Why::Done, ms(1000)));
+        let (_, e) = go(&Plan { at: At::Pointer, end: End::Seconds(1), ..p }, |s| s.theirs = hand);
+        assert_eq!(e.clicks, 500);
     }
     #[test]
     fn no_button_stays_down_whenever_it_is_stopped() {

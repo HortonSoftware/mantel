@@ -20,8 +20,8 @@ mantel-kit.workspace = true
 mantel-capture = { path = "../capture" }
 serde.workspace = true
 serde_json.workspace = true
-# StationsAndDesktops tells whether the lock screen is up, and WindowsProgramming how long the computer has slept.
-windows = { workspace = true, features = ["Win32_System_StationsAndDesktops", "Win32_System_WindowsProgramming"] }
+# StationsAndDesktops tells whether the lock screen is up, Power that the computer goes to sleep, and WindowsProgramming how long it slept.
+windows = { workspace = true, features = ["Win32_System_Power", "Win32_System_StationsAndDesktops", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
 # Runs the program as Core would.

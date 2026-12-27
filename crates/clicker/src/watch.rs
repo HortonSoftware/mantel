@@ -3,7 +3,7 @@
 //! more rights is in front. The thread sleeps until Windows has something to say.
 use crate::body::cornered;
 use crate::brake::{Brake, Why};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{RegisterSuspendResumeNotification, UnregisterSuspendResumeNotification, HPOWERNOTIFY};
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -58,6 +59,8 @@ pub struct Moves {
 }
 impl Moves {
     const FAR: i32 = 120;
+    /// Enough to say that a hand which had the pointer still has it, but more than a mouse that trembles by itself.
+    const STILL: i32 = 8;
     const SOON: Duration = Duration::from_millis(500);
 
     /// True once somebody uses it. Clicks count only from a device, or ours would. Our own output never moves the pointer in a way that
@@ -89,8 +92,12 @@ impl Ear {
         if cornered() {
             self.brake.pull(Why::Corner);
         }
-        if self.mouse && self.moves.used(self.begin.elapsed(), m) {
+        let used = self.moves.used(self.begin.elapsed(), m);
+        if used && self.mouse {
             self.brake.pull(Why::Mouse);
+        }
+        if used || (self.moves.far >= Moves::STILL && self.brake.theirs().is_some()) {
+            self.brake.leave_pointer();
         }
     }
     fn key(&self, code: u16, down: bool) {
@@ -123,6 +130,7 @@ impl Ear {
 
 thread_local! {
     static EAR: RefCell<Option<Ear>> = const { RefCell::new(None) };
+    static SLEEP: Cell<HPOWERNOTIFY> = const { Cell::new(HPOWERNOTIFY(0)) };
 }
 
 pub struct Watch {
@@ -183,6 +191,14 @@ unsafe fn open(key: StopKey, listens: bool) -> Result<HWND> {
         RegisterClassW(&class);
         // Only for messages: it is not on the desktop and can never be seen.
         let w = CreateWindowExW(WINDOW_EX_STYLE(0), class.lpszClassName, None, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(instance), None)?;
+        // A window that is only for messages is not told of sleep unless it asks.
+        match RegisterSuspendResumeNotification(HANDLE(w.0), DEVICE_NOTIFY_WINDOW_HANDLE) {
+            Ok(s) => SLEEP.set(s),
+            Err(e) => {
+                let _ = DestroyWindow(w);
+                return Err(e);
+            }
+        }
         let ready = WTSRegisterSessionNotification(w, NOTIFY_FOR_THIS_SESSION).and_then(|()| if listens { register(RIDEV_INPUTSINK, w) } else { Ok(()) });
         if let Err(e) = ready {
             let _ = DestroyWindow(w);
@@ -225,6 +241,13 @@ unsafe extern "system" fn procedure(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                 ear(|e| e.brake.pull(Why::Session));
                 LRESULT(0)
             }
+            // Before it sleeps, so that the button is up by then, or else after it.
+            WM_POWERBROADCAST => {
+                if [PBT_APMSUSPEND, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND].contains(&(wp.0 as u32)) {
+                    ear(|e| e.brake.pull(Why::Slept));
+                }
+                LRESULT(1)
+            }
             WM_CLOSE => {
                 let _ = UnregisterHotKey(Some(w), KEY);
                 let _ = WTSUnRegisterSessionNotification(w);
@@ -232,6 +255,7 @@ unsafe extern "system" fn procedure(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
                 LRESULT(0)
             }
             WM_DESTROY => {
+                let _ = UnregisterSuspendResumeNotification(SLEEP.take());
                 PostQuitMessage(0);
                 LRESULT(0)
             }
@@ -271,6 +295,36 @@ mod tests {
         assert!(!(0..500).any(|i| m.used(ms(i), Moved { real: false, by: (0, 0), pressed: true })), "our own clicks");
         assert!(m.used(ms(500), Moved { real: true, by: (0, 0), pressed: true }));
         assert!(Moves::default().used(ms(0), Moved { real: false, by: (i32::MIN, 300), pressed: false }), "a touch pad");
+    }
+    #[test]
+    fn a_hand_on_the_mouse_gets_the_pointer_even_if_it_does_not_stop_the_run() {
+        let brake = Brake::new().unwrap();
+        let mut e = Ear { brake: brake.clone(), key: StopKey::Esc, mouse: false, begin: Instant::now(), moves: Moves::default(), last: None };
+        let by = |x| Moved { real: true, by: (x, 0), pressed: false };
+        e.mouse(by(500));
+        assert_eq!(brake.theirs(), None, "before it clicks there is nothing to leave");
+        brake.go_live();
+        e.mouse(by(20));
+        assert_eq!(brake.theirs(), None, "a bump");
+        e.mouse(by(200));
+        let first = brake.theirs().expect("a throw");
+        e.moves = Moves::default();
+        std::thread::sleep(ms(5));
+        e.mouse(by(1));
+        assert_eq!(brake.theirs(), Some(first), "it trembles");
+        e.mouse(by(10));
+        assert!(brake.theirs().is_some_and(|t| t > first), "slowly on to a button");
+    }
+    #[test]
+    fn sleep_stops_it_and_a_change_of_the_battery_does_not() {
+        let brake = Brake::new().unwrap();
+        let w = Watch::new(brake.clone(), StopKey::Esc, true, false).unwrap();
+        // SAFETY: no pointers.
+        let tell = |what: u32| unsafe { SendMessageW(HWND(w.window as _), WM_POWERBROADCAST, Some(WPARAM(what as usize)), Some(LPARAM(0))) };
+        tell(PBT_APMPOWERSTATUSCHANGE);
+        assert_eq!(brake.pulled(), None);
+        tell(PBT_APMSUSPEND);
+        assert_eq!(brake.pulled(), Some(Why::Slept));
     }
     /// The window is only for messages and listens to neither keys nor mouse. Windows itself would send the same message.
     #[test]

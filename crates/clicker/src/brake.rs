@@ -57,6 +57,8 @@ pub struct Brake {
     bell: Owned<HANDLE>,
     /// It clicks. Before that, moving the mouse is how one gets to the place.
     live: AtomicBool,
+    /// Until then the hand of the person has the pointer.
+    theirs: Mutex<Option<Instant>>,
 }
 // SAFETY: the handle of an event may be used from any thread.
 unsafe impl Send for Brake {}
@@ -67,7 +69,7 @@ impl Brake {
         // It stays rung: whoever comes later must not sleep either.
         // SAFETY: the handle is new and ours.
         let bell = unsafe { Owned::new(CreateEventW(None, true, false, PCWSTR::null())?) };
-        Ok(Arc::new(Brake { why: Mutex::new(None), bell, live: AtomicBool::new(false) }))
+        Ok(Arc::new(Brake { why: Mutex::new(None), bell, live: AtomicBool::new(false), theirs: Mutex::new(None) }))
     }
     /// The first one counts.
     pub fn pull(&self, why: Why) {
@@ -84,6 +86,14 @@ impl Brake {
     pub fn go_live(&self) {
         self.live.store(true, Ordering::SeqCst);
     }
+    /// The person moves the pointer. For a moment nobody pulls it away.
+    pub fn leave_pointer(&self) {
+        const REST: Duration = Duration::from_secs(1);
+        *lock(&self.theirs) = Some(Instant::now() + REST);
+    }
+    pub fn theirs(&self) -> Option<Instant> {
+        lock(&self.theirs).filter(|t| *t > Instant::now())
+    }
 }
 
 /// The real time. It sleeps between clicks also when those are two milliseconds apart: the timer of Windows is good to about half of one.
@@ -92,6 +102,8 @@ pub struct Clock {
     timer: Owned<HANDLE>,
     begin: Instant,
     slept: u64,
+    /// [`slept`], but for tests.
+    sleep: fn() -> u64,
     look: Box<dyn Fn() -> Option<Why>>,
 }
 impl Clock {
@@ -99,7 +111,11 @@ impl Clock {
     pub fn new(brake: Arc<Brake>, look: Box<dyn Fn() -> Option<Why>>) -> Result<Clock> {
         // SAFETY: the handle is new and ours.
         let timer = unsafe { Owned::new(CreateWaitableTimerExW(None, PCWSTR::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0)?) };
-        Ok(Clock { brake, timer, begin: Instant::now(), slept: slept(), look })
+        Ok(Clock { brake, timer, begin: Instant::now(), slept: slept(), sleep: slept, look })
+    }
+    fn has_slept(&self) -> bool {
+        // The two times differ by a few milliseconds anyway.
+        (self.sleep)() > self.slept + 1000
     }
 }
 /// How long the computer has slept since it was started, in milliseconds: one of the two times stands still meanwhile.
@@ -116,32 +132,41 @@ impl World for Clock {
         self.begin.elapsed()
     }
     fn wait(&mut self, until: Duration) -> Option<Why> {
+        // The timer stands still while the computer sleeps, so after that a button would be held for all of the time that was left. The
+        // watch hears of sleep, but Windows does not promise to tell. So a long wait, and there is one only during a run, looks up.
+        const LOOK_UP: Duration = Duration::from_secs(1);
         loop {
             if let Some(w) = self.brake.pulled() {
                 return Some(w);
+            }
+            if self.has_slept() {
+                return Some(Why::Slept);
             }
             let left = until.saturating_sub(self.now());
             if left.is_zero() {
                 return None;
             }
             // Below zero: from now on, in steps of 100 ns.
+            let left = left.min(LOOK_UP);
             let due = -(left.as_nanos().div_ceil(100) as i64);
             // SAFETY: the handles are open, and the time lives through the call.
             unsafe {
                 if SetWaitableTimer(*self.timer, &due, 0, None, None, false).is_ok() {
                     WaitForMultipleObjects(&[*self.brake.bell, *self.timer], false, INFINITE);
                 } else {
-                    WaitForSingleObject(*self.brake.bell, left.as_millis().clamp(1, 60_000) as u32);
+                    WaitForSingleObject(*self.brake.bell, left.as_millis().max(1) as u32);
                 }
             }
         }
     }
     fn look(&mut self) -> Option<Why> {
-        // The two times differ by a few milliseconds anyway.
-        if slept() > self.slept + 1000 {
+        if self.has_slept() {
             return Some(Why::Slept);
         }
         (self.look)()
+    }
+    fn theirs(&self) -> Option<Duration> {
+        self.brake.theirs().map(|t| t.saturating_duration_since(self.begin))
     }
 }
 
@@ -151,5 +176,27 @@ impl Brake {
         // SAFETY: the handle is open.
         let rung = unsafe { WaitForSingleObject(*self.bell, time.as_millis() as u32) } == WAIT_OBJECT_0;
         self.pulled().filter(|_| rung)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sleep_ends_a_wait_and_not_only_the_next_click() {
+        static ASLEEP: AtomicBool = AtomicBool::new(false);
+        let mut c = Clock::new(Brake::new().unwrap(), Box::new(|| None)).unwrap();
+        c.slept = 0;
+        c.sleep = || if ASLEEP.load(Ordering::SeqCst) { 60_000 } else { 5 };
+        assert_eq!(c.wait(c.now() + Duration::from_millis(20)), None);
+        // In the middle of a button that is held for a minute.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(100));
+            ASLEEP.store(true, Ordering::SeqCst);
+        });
+        let begin = Instant::now();
+        assert_eq!(c.wait(c.now() + Duration::from_secs(60)), Some(Why::Slept));
+        assert!(begin.elapsed() < Duration::from_secs(20));
     }
 }

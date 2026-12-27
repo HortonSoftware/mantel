@@ -9,9 +9,9 @@ It clicks with the real mouse. To try it without that, set `MANTEL_TEST=1`: ever
 | | |
 | --- | --- |
 | The stop key | Esc, or F8, F9 or Pause in the settings. It is heard as raw input, whichever program has the keyboard, and is not taken away from that program. It also ends the seconds before the start. |
-| A corner of any screen | 8 pixels. Before each click, and as soon as the mouse moves. |
+| A corner of any screen | 8 pixels. Before each click, and as soon as the mouse moves. At places, the clicks wait while a hand moves the mouse and for a second after, so that it gets to a corner or a Stop button. |
 | The mouse | A button, the wheel, or a clear movement within half a second. Can be switched off in the window. |
-| The session | Locked, another user, a remote connection, sleep. |
+| The session | Locked, another user, a remote connection, sleep. A button that is held is let go before the computer sleeps, or about a second after it wakes. |
 | Stop | In the pill, the panel and the window, with the shortcut, and by any program that may call commands. |
 | The bar | If nothing shows that it runs, it does not run. |
 | Core or the module | Also if they crash. |
@@ -21,7 +21,7 @@ If the key cannot be heard or the helper cannot start, nothing starts. Nothing a
 
 ## The button is never left down
 
-Each press belongs to a value that lets go when it is dropped, so also after an error in the program. For a crash there is a helper, `mantel-clicker --mind <button>`, for as long as a run takes. It is outside Core's job and sleeps until its input ends. If that happens without a word that all is well, it lets go of the button; on the lock screen it tries again each second until it can.
+Each press belongs to a value that lets go when it is dropped, so also after an error in the program. It counts as let go only once Windows shows it as up; if it does not, the run ends and the helper below goes on. For a crash there is a helper, `mantel-clicker --mind <button>`, for as long as a run takes. It is outside Core's job and sleeps until its input ends. If that happens without a word that all is well, it lets go of the button; on the lock screen it tries again each second until it can.
 
 ## Who may start it
 
