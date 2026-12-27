@@ -71,7 +71,8 @@ impl Target {
 
 const FORMAT: FORMATETC = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
 
-fn paths(d: &IDataObject) -> Vec<PathBuf> {
+/// The files in it, or nothing if it is something else.
+pub fn paths(d: &IDataObject) -> Vec<PathBuf> {
     // SAFETY: the memory is only read, with the length Windows gives, and released once.
     unsafe {
         let Ok(mut m) = d.GetData(&FORMAT) else { return vec![] };

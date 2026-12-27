@@ -1,4 +1,4 @@
-//! A window for files and folders. It only looks: nothing here renames, moves, deletes or writes a file of the person.
+//! A window for files and folders. What is done to them is done by [`work`] alone; everything else only looks.
 //!
 //! [`seen`] says what the parts tell each other. [`disk`] reads folders and watches them, [`places`] knows where one can go, and
 //! [`pictures`] has icons and thumbnails, all away from the drawing thread. [`window`] opens windows, [`page`] is what happens in one and

@@ -101,6 +101,10 @@ impl Default for Options {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Handle(isize);
 impl Handle {
+    /// Of a window that was not made here.
+    pub fn of(window: HWND) -> Handle {
+        Handle(window.0 as isize)
+    }
     pub fn hwnd(&self) -> HWND {
         HWND(self.0 as _)
     }

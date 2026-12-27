@@ -4,7 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 use windows::core::*;
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
@@ -26,7 +26,25 @@ pub fn dropped(paths: &[PathBuf]) -> Vec<u8> {
 }
 /// Puts this on the clipboard in place of what was there.
 pub fn put(owner: Handle, format: CLIPBOARD_FORMAT, bytes: &[u8]) -> Result<()> {
+    put_all(owner, &[(format, bytes)])
+}
+/// The same thing in several forms.
+pub fn put_all(owner: Handle, forms: &[(CLIPBOARD_FORMAT, &[u8])]) -> Result<()> {
     // SAFETY: the memory is as large as what is written, and belongs to the clipboard once that has taken it.
+    with_clipboard(owner, || unsafe {
+        EmptyClipboard()?;
+        for (format, bytes) in forms {
+            let h = global(bytes)?;
+            SetClipboardData(format.0 as u32, Some(HANDLE(h.0))).inspect_err(|_| {
+                let _ = GlobalFree(Some(h));
+            })?;
+        }
+        Ok(())
+    })
+}
+/// While it is ours alone.
+pub fn with_clipboard<T>(owner: Handle, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    // SAFETY: closed again below.
     unsafe {
         // Another program may have it open for a moment.
         let mut tries = 0;
@@ -37,21 +55,24 @@ pub fn put(owner: Handle, format: CLIPBOARD_FORMAT, bytes: &[u8]) -> Result<()> 
             }
             std::thread::sleep(Duration::from_millis(15));
         }
-        let done = EmptyClipboard().and_then(|()| {
-            let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
-            let to = GlobalLock(h) as *mut u8;
-            if to.is_null() {
-                let _ = GlobalFree(Some(h));
-                return Err(Error::from_thread());
-            }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
-            let _ = GlobalUnlock(h);
-            SetClipboardData(format.0 as u32, Some(HANDLE(h.0))).map(drop).inspect_err(|_| {
-                let _ = GlobalFree(Some(h));
-            })
-        });
+        let done = f();
         CloseClipboard()?;
         done
+    }
+}
+/// These bytes in memory that can be handed to another program. Whoever takes it frees it.
+pub fn global(bytes: &[u8]) -> Result<HGLOBAL> {
+    // SAFETY: the memory is as large as what is written.
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let to = GlobalLock(h) as *mut u8;
+        if to.is_null() {
+            let _ = GlobalFree(Some(h));
+            return Err(Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+        let _ = GlobalUnlock(h);
+        Ok(h)
     }
 }
 /// Pulls out what `make` gives. Lasts until the person lets go. Called on the thread of the window, whose loop goes on inside.

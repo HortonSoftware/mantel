@@ -7,6 +7,7 @@ use crate::page::{Hands, Tell};
 use crate::path::{changed, ending};
 use crate::seen::{Item, Place};
 use crate::window::{self, Shared};
+use crate::work::exact;
 use mantel_kit::out as kit;
 use mantel_kit::window::Handle;
 use std::ffi::{OsStr, OsString};
@@ -17,10 +18,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Weak};
 use windows::core::*;
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, GlobalFree, CLIPBRD_E_CANT_OPEN, FILETIME, HANDLE, HWND};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, WIN32_FIND_DATAW};
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::{EmptyClipboard, GetClipboardSequenceNumber, RegisterClipboardFormatW};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::*;
 use windows::Win32::System::Threading::{CreateProcessW, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, PROCESS_INFORMATION, STARTUPINFOW};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -203,6 +206,112 @@ pub fn data(folder: &Path, items: &[Item]) -> Result<IDataObject> {
     }
 }
 
+/// Files that somebody has copied or cut, here or in another program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paste {
+    pub paths: Vec<PathBuf>,
+    /// They are to be moved, and not copied.
+    pub cut: bool,
+    /// Which one it was, of all that were ever on the clipboard. 0 if it is not from there.
+    stamp: u32,
+}
+fn format(name: PCWSTR) -> CLIPBOARD_FORMAT {
+    // SAFETY: a text that lives forever.
+    CLIPBOARD_FORMAT(unsafe { RegisterClipboardFormatW(name) } as u16)
+}
+fn form(f: CLIPBOARD_FORMAT) -> FORMATETC {
+    FORMATETC { cfFormat: f.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
+}
+/// What is in there, if it is files. Also for what is let go over a window. The thread needs COM.
+pub fn pasted_from(data: &IDataObject) -> Option<Paste> {
+    let paths = mantel_kit::dropped::paths(data);
+    // SAFETY: the memory is read only as far as it goes, and released once.
+    let effect = unsafe {
+        data.GetData(&form(format(CFSTR_PREFERREDDROPEFFECT))).ok().and_then(|mut m| {
+            let h = m.u.hGlobal;
+            let p = if GlobalSize(h) >= 4 { GlobalLock(h) as *const u32 } else { std::ptr::null() };
+            let v = (!p.is_null()).then(|| p.read_unaligned());
+            if v.is_some() {
+                let _ = GlobalUnlock(h);
+            }
+            ReleaseStgMedium(&mut m);
+            v
+        })
+    };
+    // Without a word about it nothing is taken away from anybody.
+    let cut = effect.is_some_and(|e| e & DROPEFFECT_MOVE.0 != 0 && e & DROPEFFECT_COPY.0 == 0);
+    (!paths.is_empty()).then_some(Paste { paths, cut, stamp: 0 })
+}
+fn with_ole<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    // SAFETY: undone below on the same thread, after everything that came from it is gone.
+    unsafe {
+        OleInitialize(None)?;
+        let r = f();
+        OleUninitialize();
+        r
+    }
+}
+fn clipboard() -> Result<IDataObject> {
+    let mut tries = 0;
+    loop {
+        // Another program may have it open for a moment.
+        // SAFETY: a plain question.
+        match unsafe { OleGetClipboard() } {
+            Err(e) if e.code() == CLIPBRD_E_CANT_OPEN && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            r => return r,
+        }
+    }
+}
+fn stamp() -> u32 {
+    // SAFETY: a plain question.
+    unsafe { GetClipboardSequenceNumber() }
+}
+/// What pasting would do now. Not for every painting: the program that has copied it may have to be asked.
+pub fn pasted() -> Option<Paste> {
+    with_ole(|| {
+        let at = stamp();
+        let p = pasted_from(&clipboard()?);
+        // Changed in between, so it is not known what belongs together.
+        Ok(p.filter(|_| at == stamp()).map(|p| Paste { stamp: at, ..p }))
+    })
+    .ok()
+    .flatten()
+}
+/// Files for a move by whoever pastes them. Until then nothing happens to them.
+pub fn put_cut(window: Handle, paths: &[PathBuf]) -> std::result::Result<(), String> {
+    let forms: [(_, &[u8]); 2] = [(CF_HDROP, &kit::dropped(paths)), (format(CFSTR_PREFERREDDROPEFFECT), &DROPEFFECT_MOVE.0.to_le_bytes())];
+    kit::put_all(window, &forms).map_err(|e| e.message())
+}
+/// Tells whoever has cut them, or pulled them out, that it is over and that nothing is left to be done. It does not say "move": the shell's
+/// own objects take that for "delete what is at the old place now".
+pub fn tell_moved(data: &IDataObject) {
+    for name in [CFSTR_PERFORMEDDROPEFFECT, CFSTR_PASTESUCCEEDED] {
+        let Ok(h) = kit::global(&DROPEFFECT_NONE.0.to_le_bytes()) else { return };
+        // SAFETY: the memory belongs to the other side once it has taken it, and otherwise still to us.
+        unsafe {
+            if data.SetData(&form(format(name)), &STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, ..Default::default() }, true).is_err() {
+                let _ = GlobalFree(Some(h));
+            }
+        }
+    }
+}
+/// After something that was cut has been moved, all of it: its source is told, and it is taken off the clipboard, since it cannot be pasted
+/// again. If there is something else on it by now, or one of them is still where it was, nothing happens. Says whether it was taken off.
+pub fn cut_is_done(window: Handle, paste: &Paste) -> bool {
+    if !paste.cut || paste.stamp == 0 || stamp() != paste.stamp || paste.paths.iter().any(|p| !matches!(exact::look(p), Ok(None))) {
+        return false;
+    }
+    let _ = with_ole(|| {
+        tell_moved(&clipboard()?);
+        Ok(())
+    });
+    // SAFETY: open, and only if nobody was faster.
+    kit::with_clipboard(window, || if stamp() == paste.stamp { unsafe { EmptyClipboard() }.map(|()| true) } else { Ok(false) }).unwrap_or(false)
+}
+
 /// `/select,` shows it among its neighbours. A quote cannot be in a path.
 fn explorer(line: OsString) -> io::Result<()> {
     Command::new("explorer.exe").raw_arg(line).creation_flags(CREATE_BREAKAWAY_FROM_JOB.0).spawn().map(drop)
@@ -339,7 +448,6 @@ impl Hands for Told {
 mod tests {
     use super::*;
     use crate::made::item;
-    use windows::Win32::Foundation::GlobalFree;
     use windows::Win32::System::Memory::*;
 
     fn scratch(name: &str) -> PathBuf {

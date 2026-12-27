@@ -1,22 +1,53 @@
 //! What is done to files, as the window asks for it. The window knows only this, so its tests do nothing to any file.
 //!
 //! All of it is done by Windows itself (`IFileOperation`), which asks before it replaces something, asks for the rights of an
-//! administrator, and knows the Recycle Bin. Nothing here deletes, replaces or moves a file by other means.
+//! administrator, and knows the Recycle Bin. Nothing here deletes, replaces or moves a file by other means. The one exception is a folder
+//! that we made and that is still empty: Windows can take away a folder only if it is empty, in one step, so nothing can get lost with it.
+//!
+//! Each job is a process of its own: this program once more, with a word, see [`engine`]. The reasons:
+//! - Copy hooks and other shell extensions run inside of whoever copies. One that hangs or crashes takes one job with it, and no window.
+//! - A job is not cut in half when windows close, or when Core stops or updates the module. It lives outside of Core's job object, goes on
+//!   to its end, and still asks its questions. Only its undo is lost then, because the list of those lives here.
+//! - Starting one takes a fraction of a second, and there is nothing to keep alive, to share or to restart.
+mod back;
+pub mod bin;
+mod deed;
+pub mod engine;
+pub mod exact;
+mod real;
+mod wire;
+
+pub use deed::{Deed, Did};
+pub use exact::wrong_name;
+pub use real::Real;
+
 use crate::seen::Told;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
-    Copy { what: Vec<PathBuf>, to: PathBuf },
-    Move { what: Vec<PathBuf>, to: PathBuf },
+    Copy {
+        what: Vec<PathBuf>,
+        to: PathBuf,
+    },
+    Move {
+        what: Vec<PathBuf>,
+        to: PathBuf,
+    },
     /// Into the Recycle Bin. What cannot go there is never deleted for good without a question.
     Recycle(Vec<PathBuf>),
     /// For good. The window has asked before.
     Erase(Vec<PathBuf>),
-    Rename { what: PathBuf, name: OsString },
+    Rename {
+        what: PathBuf,
+        name: OsString,
+    },
     /// A new, empty folder. If there is one of this name, it gets a number.
-    Folder { inside: PathBuf, name: OsString },
+    Folder {
+        inside: PathBuf,
+        name: OsString,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
