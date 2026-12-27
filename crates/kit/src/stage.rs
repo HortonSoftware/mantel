@@ -71,6 +71,8 @@ pub struct Stage {
     pub root: ContainerVisual,
     glass: Glass,
     sheet: Sheet,
+    /// For what paints itself, such as a video: over the view and under a popup. In pixels.
+    pub guests: ContainerVisual,
     popup: Option<(Id, Glass, Sheet)>,
     /// Closed, but still fading out.
     old: Vec<Glass>,
@@ -94,6 +96,8 @@ impl Stage {
         let glass = Glass::new(gfx, (1.0, 1.0))?;
         let sheet = Sheet::new(gfx)?;
         glass.content.Children()?.InsertAtTop(&sheet.root)?;
+        let guests = c.CreateContainerVisual()?;
+        glass.content.Children()?.InsertAtTop(&guests)?;
         let top = c.CreateContainerVisual()?;
         root.Children()?.InsertAtTop(&glass.root)?;
         root.Children()?.InsertAtTop(&top)?;
@@ -103,6 +107,7 @@ impl Stage {
             root,
             glass,
             sheet,
+            guests,
             popup: None,
             old: vec![],
             strips: HashMap::new(),

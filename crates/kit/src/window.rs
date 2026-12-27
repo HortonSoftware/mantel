@@ -29,6 +29,7 @@ use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::Ime::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::UI::Composition::ContainerVisual;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 
 /// What a program has to say about its window.
@@ -41,6 +42,8 @@ pub trait App: 'static {
     fn key(&mut self, _key: Key, _mods: Mods, _st: &mut State, _window: Handle) -> bool {
         false
     }
+    /// Put what paints itself, such as a video, into this visual, in pixels, with `scale` of them to a unit. Called after each view.
+    fn guests(&mut self, _gfx: &Rc<Gfx>, _place: &ContainerVisual, _scale: f32) {}
     /// A context menu is wanted for something, at this point. Show it with [`Ui::popup`].
     fn menu(&mut self, _id: Id, _action: Self::Action, _x: f32, _y: f32) {}
     /// Colours and sizes, if they are not to be taken from Windows.
@@ -562,6 +565,7 @@ impl<P: App> Host<P> {
             let area = title_area(ui, size, &o.title, &o.words, maximised, o.resizable);
             app.view(ui, area);
         })?;
+        app.guests(&self.gfx, &self.stage.guests, self.scale);
         self.uia.publish(Tree::new(&self.options.title, &self.rec, &self.state, self.scale));
         self.compose_at_caret();
         Ok(())

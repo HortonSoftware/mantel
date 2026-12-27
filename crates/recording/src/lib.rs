@@ -12,3 +12,4 @@ pub mod video;
 pub mod trim;
 pub mod store;
 pub mod live;
+pub mod trimmer;

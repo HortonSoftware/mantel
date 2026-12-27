@@ -259,6 +259,15 @@ impl<A: Clone> Ui<'_, '_, A> {
         (s.action, s.radius, s.range) = (Some(action), r.h / 2.0, Some(range));
     }
 
+    /// Something that is pulled along `way`, such as the end of a part that is marked there. It is painted by the program, in `grip`,
+    /// and may lie on another one. Its value comes like that of a slider.
+    pub fn grip(&mut self, id: impl Into<Id>, way: Rect, grip: Rect, name: &str, range: Range, action: A) {
+        // The way of a slider begins and ends half its height within it.
+        let h = 2.0;
+        let s = self.spot(id.into(), rect(way.x - h / 2.0, way.cy() - h / 2.0, way.w + h, h), Role::Slider, name);
+        (s.action, s.reach, s.radius, s.range) = (Some(action), grip, grip.w.min(grip.h) / 2.0, Some(range));
+    }
+
     /// One of a few. The place of the chosen one comes as [`crate::Value::Pick`].
     pub fn choice(&mut self, id: impl Into<Id>, r: Rect, name: &str, options: &[&str], chosen: usize, action: A) {
         let id = id.into();
