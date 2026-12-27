@@ -60,6 +60,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantel-google"
+version = "0.1.0"
+dependencies = [
+ "mantel-check",
+ "mantel-kit",
+ "mantel-protocol",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "mantel-hub"
 version = "0.1.0"
 dependencies = [

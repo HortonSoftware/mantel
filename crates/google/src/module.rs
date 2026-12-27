@@ -1,0 +1,220 @@
+//! The commands, and the conversation with Core.
+
+use crate::alarm::{Alarm, Line};
+use crate::engine::{chance, refused, Engine, No, Sight, World};
+use crate::http::WinHttp;
+use crate::outbox::Due;
+use crate::sign::{mail_page, Places};
+use crate::when::{now, read_day, Moment, Zone};
+use crate::{lock, show, window};
+use mantel_protocol::message::{code, ItemRef, Stop};
+use mantel_protocol::*;
+use std::error::Error;
+use std::os::windows::process::CommandExt;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW};
+
+/// How long the person has in the browser.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
+const SHORT: Duration = Duration::from_secs(5);
+
+/// Opens a page in the browser of the person. Outside of our job, or the browser would close when the module is switched off.
+fn browse(url: &str) -> std::io::Result<()> {
+    let folder = std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;
+    let program = std::path::Path::new(&folder).join("System32").join("rundll32.exe");
+    std::process::Command::new(program).arg("url.dll,FileProtocolHandler").arg(url).creation_flags(CREATE_BREAKAWAY_FROM_JOB.0 | CREATE_NO_WINDOW.0).spawn().map(drop)
+}
+
+pub struct Side {
+    engine: Arc<Engine>,
+    window: Arc<window::Setup>,
+    over: Mutex<Sender<()>>,
+}
+
+fn answer(r: Result<Value, No>) -> Outcome {
+    match r {
+        Ok(v) => Outcome::ok(v),
+        Err(No(code, text)) => Outcome::failed(code, text),
+    }
+}
+
+fn day(text: &str) -> Result<i64, No> {
+    read_day(text).ok_or(No(code::BAD_INPUT, "A day is written like 2026-12-27."))
+}
+
+/// All that is done at once. None: there is no such command.
+pub fn command(e: &Engine, name: &str, input: &Value) -> Option<Outcome> {
+    let text = |key: &str| input[key].as_str();
+    // Core has checked that they are there.
+    let must = |key: &str| text(key).unwrap_or("");
+    let moment = |key: &str| text(key).map(|t| Moment::read(t, e.world.zone).ok_or(No(code::BAD_INPUT, "A time is written like 2026-12-27T16:00."))).transpose();
+    let done = |r: Result<(), No>| r.map(|()| Value::Null);
+    let id = must("id");
+    Some(answer(match name {
+        "set_client" => done(e.set_client(id, must("secret"))),
+        "cancel_sign_in" => {
+            e.cancel_sign_in();
+            Ok(Value::Null)
+        }
+        "refresh" => done(e.refresh()),
+        "hide" => done(e.hide(id)),
+        "mark_read" => done(e.read_mail(id, true)),
+        "mark_unread" => done(e.read_mail(id, false)),
+        "archive" => done(e.archive(id)),
+        "open_mail" => done(e.open(e.with(|s| s.inbox.mails.iter().find(|m| m.id == id).map(|m| mail_page(s.kept.owner.as_deref(), &m.thread))))),
+        "open_event" => done(e.open(e.with(|s| s.calendars.get(must("calendar"))?.events.get(id)?.link.clone()))),
+        "open_task" => done(e.open(e.with(|s| s.lists.get(must("list"))?.tasks.get(id)?.link.clone()))),
+        "tick_task" => done(e.set_task(must("list"), id, Some(input["value"] == true), None, None)),
+        "add_task" => text("due").map(day).transpose().and_then(|due| e.add_task(text("list"), must("title"), due)).map(|id| json!({ "id": id })),
+        "change_task" => {
+            let due = match text("due") {
+                None => Ok(None),
+                Some("") => Ok(Some(Due::Never)),
+                Some(d) => day(d).map(|d| Some(Due::On(d))),
+            };
+            done(due.and_then(|due| e.set_task(must("list"), id, None, text("title"), due)))
+        }
+        "delete_task" => done(e.delete_task(must("list"), id)),
+        "add_event" => moment("start").and_then(|start| {
+            let start = start.ok_or(No(code::BAD_INPUT, "It needs a start."))?;
+            e.add_event(text("calendar"), must("title"), start, moment("end")?).map(|id| json!({ "id": id }))
+        }),
+        "change_event" => done(moment("start").and_then(|start| e.set_event(must("calendar"), id, text("title"), start, moment("end")?))),
+        "delete_event" => done(e.delete_event(must("calendar"), id)),
+        _ => return None,
+    }))
+}
+
+impl Side {
+    fn sign_in(&self, reply: Reply) {
+        let engine = self.engine.clone();
+        std::thread::spawn(move || {
+            let result = engine.sign_in(PATIENCE, |cancel| {
+                reply.progress(None, Some("Waiting for the browser"));
+                reply.on_cancel(move || cancel.cancel());
+            });
+            reply.finish(match result {
+                Ok(()) => Outcome::ok(Value::Null),
+                Err(crate::sign::Refusal::Cancelled) => Outcome::Cancelled,
+                Err(why) => refused(why),
+            });
+        });
+    }
+}
+
+impl Handler for Side {
+    fn started(&self, conn: &Connection) {
+        conn.subscribe(names::LOOK);
+    }
+    fn changed(&self, _: &Connection, _: &str, _: u64, data: &Arc<Value>) {
+        self.window.look(Look::read(data));
+    }
+    fn call(&self, _: &Connection, call: Call, reply: Reply) {
+        match call.command.as_str() {
+            "set_up" => {
+                self.window.open();
+                reply.finish(Outcome::ok(Value::Null));
+            }
+            "sign_in" if self.engine.with(|s| s.client.is_none()) => {
+                self.window.open();
+                reply.finish(Outcome::ok(Value::Null));
+            }
+            "sign_in" => self.sign_in(reply),
+            // It asks Google, so it must not hold up the others.
+            "sign_out" => {
+                let (engine, client) = (self.engine.clone(), call.input["client"] == true);
+                std::thread::spawn(move || {
+                    reply.finish(match engine.sign_out(client) {
+                        Ok(true) => Outcome::ok(Value::Null),
+                        Ok(false) => Outcome::failed("not_withdrawn", "Signed out here, but Google could not be told. Remove Mantel at myaccount.google.com/connections."),
+                        Err(No(code, text)) => Outcome::failed(code, text),
+                    });
+                });
+            }
+            name => reply.finish(command(&self.engine, name, &call.input).unwrap_or_else(|| Outcome::failed(code::UNKNOWN_COMMAND, "Google has no such command."))),
+        }
+    }
+    fn subscribe(&self, conn: &Connection, topic: &str) {
+        if self.engine.world.hub.subscribe(topic, conn).is_none() {
+            conn.closed_topic(topic, code::UNKNOWN_TOPIC, "There is no such topic here.");
+        }
+    }
+    fn unsubscribe(&self, conn: &Connection, topic: &str) {
+        self.engine.world.hub.unsubscribe(topic, conn);
+    }
+    fn visible(&self, _: &Connection, items: Vec<ItemRef>) {
+        self.engine.sight(match () {
+            _ if items.iter().any(|i| i.item == show::PANEL) => Sight::Panel,
+            _ if items.is_empty() => Sight::Nothing,
+            _ => Sight::Something,
+        });
+    }
+    fn stop(&self, conn: &Connection, _: Stop) {
+        conn.close();
+    }
+    /// Whatever is under way is on the disk, so nothing has to be waited for.
+    fn ended(&self, _: &Connection, _: Ended) {
+        let _ = lock(&self.over).send(());
+    }
+}
+
+/// One thread asks Google, and one looks after the reminders. So these are in time also while Google does not answer.
+pub fn run_by(engine: Arc<Engine>, alarm: Arc<Alarm>, clock: Arc<Alarm>) {
+    let e = engine.clone();
+    std::thread::spawn(move || loop {
+        let next = e.tick();
+        clock.sleep(next);
+    });
+    std::thread::spawn(move || loop {
+        let next = engine.turn();
+        alarm.sleep(next);
+    });
+}
+
+/// The program.
+pub fn run() -> Result<(), Box<dyn Error>> {
+    let launch = Launch::read(std::io::stdin())?;
+    let alarm = Arc::new(Alarm::new()?);
+    let clock = Arc::new(Alarm::new()?);
+    let (bell, both, wound) = (alarm.clone(), clock.clone(), clock.clone());
+    let engine = Arc::new(Engine::new(World {
+        web: Box::new(WinHttp::default()),
+        places: Places::google(),
+        folder: launch.data.clone().into(),
+        hub: Hub::new(),
+        zone: Zone::Windows,
+        now: Box::new(now),
+        chance: Box::new(chance),
+        open: Box::new(browse),
+        wake: Box::new(move || {
+            bell.ring();
+            both.ring();
+        }),
+        wound: Box::new(move || wound.ring()),
+    }));
+    let told = engine.clone();
+    // Without it a request that fails says the same.
+    let _line = Line::listen(move |up| told.line(up));
+
+    let (over, wait) = channel();
+    let window = Arc::new(window::Setup::new(engine.clone()));
+    let stream = pipe::connect(&pipe::PipeName::named(&launch.pipe)?, SHORT)?;
+    let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };
+    let side = Side { engine: engine.clone(), window, over: Mutex::new(over) };
+    Connection::open(stream.ends()?, &Hello::new("Google", env!("CARGO_PKG_VERSION"), role), Arc::new(side), SHORT)?;
+
+    run_by(engine, alarm, clock);
+    // The end of the program ends whatever is still being asked.
+    let _ = wait.recv();
+    Ok(())
+}
+
+/// For the window: signs in without anybody waiting for the answer. What went wrong shows there.
+pub fn sign_in_from_window(engine: &Engine) -> Result<(), &'static str> {
+    engine.sign_in(PATIENCE, |_| ()).map_err(|r| r.text())
+}
+
+/// The manifest, for the checks.
+pub const MANIFEST: &str = include_str!("../module.json");
