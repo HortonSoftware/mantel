@@ -4,6 +4,7 @@ use crate::desk::Held;
 use crate::engine::Inner;
 use crate::tls::Fail;
 use crate::when::clock;
+use crate::talk::{CLIP, RING};
 use mantel_protocol::item::*;
 use mantel_protocol::json;
 
@@ -11,6 +12,8 @@ pub const ISLAND: &str = "island";
 pub const PANEL: &str = "panel";
 /// The phone sends up to a thousand. A hundred of these have to fit into the items, in any script.
 const LETTERS: usize = 300;
+/// What all notices may take together, in bytes. The rest of the items is small.
+const MOST: usize = MAX_ITEMS_BYTES - 16 * 1024;
 
 fn glyph(name: &str) -> Option<Mark> {
     Some(Mark::Glyph(name.into()))
@@ -25,6 +28,25 @@ fn cut(text: &str, most: usize) -> String {
     }
 }
 
+/// What it says: of a conversation the last two lines, if they are short enough to be read at a glance.
+fn words(h: &Held) -> String {
+    match &h.notice.lines[..] {
+        [.., a, b] if a.chars().count() + b.chars().count() <= 90 && !a.contains('\n') && !b.contains('\n') => format!("{a}\n{b}"),
+        _ => h.notice.text.trim().into(),
+    }
+}
+/// The buttons of a notification, the one for an answer with the last lines of the conversation.
+fn buttons(h: &Held) -> Vec<NoticeButton> {
+    let one = |a: &crate::talk::Act| {
+        let label = cut(a.label.trim(), 24);
+        let lines = &h.notice.lines[h.notice.lines.len().saturating_sub(5)..];
+        let field = a.text.then(|| NoticeField { id: a.id.clone(), label: label.clone(), lines: lines.iter().filter(|l| !l.trim().is_empty()).map(|l| cut(l, LETTERS)).collect() });
+        let action = Action::with("answer", json!({ "id": h.notice.id, "act": a.id }));
+        NoticeButton { icon: field.as_ref().and_then(|_| glyph("reply")), label, role: ButtonRole::Normal, action, field }
+    };
+    h.notice.acts.iter().filter(|a| !a.label.trim().is_empty()).take(MAX_NOTICE_BUTTONS).map(one).collect()
+}
+
 pub fn notice(h: &Held) -> Notice {
     let n = &h.notice;
     let or = |a: &str, b: &str| if a.trim().is_empty() { b.to_string() } else { cut(a, 120) };
@@ -32,7 +54,7 @@ pub fn notice(h: &Held) -> Notice {
     Notice {
         title: or(&n.title, &source),
         source,
-        text: Some(cut(n.text.trim(), LETTERS)).filter(|t| !t.is_empty()),
+        text: Some(cut(&words(h), LETTERS)).filter(|t| !t.is_empty()),
         icon: glyph("phone"),
         // The clock of a phone that has just started may be anywhere.
         time: n.time.max(100_000_000_000),
@@ -88,6 +110,17 @@ pub fn items(s: &Inner, now: u64) -> Items {
             if !up {
                 parts.push(button("Try now", ButtonRole::Normal, "connect"));
             }
+            if s.desk.can(RING) {
+                if s.desk.ringing {
+                    let stop = button("Stop", ButtonRole::Primary, "stop_ring");
+                    parts.push(Part::Row(Row { id: "ring".into(), title: "The phone rings".into(), icon: glyph("bell"), parts: vec![stop], ..Row::default() }));
+                } else {
+                    parts.push(button("Ring", ButtonRole::Normal, "ring"));
+                }
+            }
+            if s.desk.can(CLIP) {
+                parts.push(button("Copy to phone", ButtonRole::Normal, "send_clip"));
+            }
             match s.desk.test.filter(|t| t.until > now) {
                 Some(t) => {
                     let stop = button("Stop", ButtonRole::Normal, "stop_test");
@@ -99,7 +132,7 @@ pub fn items(s: &Inner, now: u64) -> Items {
             if s.trouble == Some(Fail::Refused) && !up {
                 parts.push(button("Pair again", ButtonRole::Primary, "pair"));
             }
-            parts.push(button("Forget this phone", ButtonRole::Danger, "forget"));
+            parts.push(button("Forget", ButtonRole::Danger, "forget"));
         }
     }
     let sign = if notes.is_empty() { "phone" } else { "warning" };
@@ -109,6 +142,18 @@ pub fn items(s: &Inner, now: u64) -> Items {
 
     let mut held: Vec<&Held> = s.desk.notices().filter(|h| !(s.no_gmail && h.notice.package == "com.google.android.gm")).collect();
     held.sort_by_key(|h| std::cmp::Reverse(h.notice.time));
-    all.extend(held.into_iter().take(MAX_NOTICES).map(|h| (format!("n-{}", h.notice.id), Item::Notice(notice(h)))));
+    let mut shown: Vec<(&Held, Notice)> = held.into_iter().take(MAX_NOTICES).map(|h| (h, notice(h))).collect();
+    let size = |v: &dyn Fn() -> serde_json::Result<Vec<u8>>| v().map_or(0, |b| b.len() + 200);
+    let mut room = MOST.saturating_sub(shown.iter().map(|(_, n)| size(&|| serde_json::to_vec(n))).sum());
+    // The newest first: they are the ones to be answered.
+    for (h, n) in &mut shown {
+        let b = buttons(h);
+        let needs = size(&|| serde_json::to_vec(&b));
+        if !b.is_empty() && needs <= room {
+            room -= needs;
+            n.buttons = b;
+        }
+    }
+    all.extend(shown.into_iter().map(|(h, n)| (format!("n-{}", h.notice.id), Item::Notice(n))));
     all
 }

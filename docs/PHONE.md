@@ -1,6 +1,6 @@
 # Phone
 
-The notifications of an Android phone in Mantel. Dismissed on one side, gone on the other. Android 13 or newer.
+The notifications of an Android phone in Mantel. Dismissed on one side, gone on the other, and answered from the PC. Android 13 or newer.
 
 Built and tried against a made-up phone on one computer. **Not yet tried with a real one**; the test below is for that.
 
@@ -19,7 +19,7 @@ Built and tried against a made-up phone on one computer. **Not yet tried with a 
 | *Allow reading notifications* | Everything else depends on it. |
 | *Allow the home network* | Android 17 and newer: the PC could not reach the phone otherwise. |
 | *Allow working in the background* | Being there while the phone sleeps. |
-| *Allow notifications for the test* | Only the test below. |
+| *Allow ringing and the test* | Ringing the phone from the PC, and the test below. |
 
 If Android calls the first one a *restricted setting*: Settings, Apps, Mantel, the three dots at the top, *Allow restricted settings*,
 then try again. It does that for apps that were installed from a file.
@@ -33,9 +33,41 @@ then try again. It does that for apps that were installed from a file.
 
 After three minutes, or one try, the phone does not let anybody pair any more until *Pair* is pressed again.
 
+## Answering
+
+*Reply* at a notification, on its card or in the history, opens a field there, with the last lines of the conversation as far as the
+notification has them. Enter sends. The other buttons of a notification, such as *Mark as read*, do what they do on the phone.
+
+- Up to three buttons, the reply first. Left out are those that open something on the phone, want it unlocked, or call somebody.
+- **Sent** means that the app on the phone has taken the text. Whether it got to the other person, only that app knows.
+- **Not sent**: the text stays in the field, with the reason. If the notification has gone meanwhile, the text is in one of its own,
+  *Not sent*.
+- **Never twice.** If the connection breaks on the way, the PC asks the phone afterwards whether it had the reply, and does not say it
+  again. If that cannot be found out within a minute, it says so and leaves it to you.
+- A reply only goes to the conversation at which it was begun, also if the notification is about somebody else by then. The other buttons
+  only work for the version that was seen.
+
+## Ringing
+
+*Ring* in the Phone panel, while the phone is connected. It rings as loud as its alarm clock, also when it is silent, until somebody
+presses *Stop* on either side, for two minutes at most. It ends with the connection, too. If the volume of the alarms is down, or Do not
+disturb holds back alarms, it is as quiet as those.
+
+## What was copied
+
+Text only, up to 100,000 characters, and each time only because somebody pressed for it.
+
+- **To the PC**: share a text to *Mantel*; or *Copy to the PC* in the app, or as a tile in the quick settings, for what was copied last.
+  Android does not let an app read that in the background. A notice says that it has come.
+- **To the phone**: *Copy to phone* in the Phone panel.
+- What a program has marked as secret stays marked on the other side, and is not shown.
+
+Files are not sent this way. They would need pieces, a place to be saved and a way to stop, next to replies that must not wait; *Send
+Files* is there for them.
+
 ## The test over night
 
-1. Connected, and the four buttons gone? Then press *Test overnight* in the Phone panel.
+1. Connected, and the four *Allow* buttons gone? Then press *Test overnight* in the Phone panel.
 2. Lay the phone on the table, screen off and **not charging**. On a charger it hardly ever goes into its deep sleep.
 3. Leave the PC on; it must not go to sleep.
 4. In the morning, in a terminal, from the folder of Mantel (for a trial with `scripts\try.ps1`, `%LOCALAPPDATA%\MantelTrial`):
@@ -84,6 +116,7 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
 - Codes for signing in, which Android 15 and newer hide from apps like this, stay hidden.
 - One that the phone does not let go of is only hidden on the PC.
 - If it has changed since the PC saw it, it is not dismissed, and the new one is shown.
+- Of a conversation the last two lines, if they are short. What you write yourself on the phone does not come out as a card.
 - *Leave out Gmail* in the settings is for those who have the Google module signed in. Mantel does not find that out by itself.
 
 ## When something is wrong
@@ -94,12 +127,15 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
 | *Not connected*, and the phone is at home | *Try now*. The PC tries less and less often, at last every 5 minutes. If the phone has got another address in the home network, pair again, or give it a fixed one in the router. |
 | *The phone does not know this PC any more* | *Pair again*. |
 | *Another device answers at the address of the phone* | The same. Nothing was told to the other device. |
+| *The app on the phone is too old for that* | Install the new app over it. The pairing stays. |
+| *On the phone, Mantel may not post notifications* | *Allow ringing and the test* on the phone. |
 | It ends whenever the phone sleeps | *Allow working in the background*. With Tailscale, its app needs the same: Settings, Apps, Tailscale, Battery, Unrestricted. Some makers have a list of sleeping apps of their own on top. |
 
 ## What is kept
 
 - **PC**, in the data folder of the module: `phone.dat` (our key and certificate, the name, addresses and certificate print of the
   phone), protected by Windows for your user, and `record.jsonl`. Notifications are only in memory.
+- Replies and copied text are only in memory, on both sides, and never in a log.
 - **Phone**: the key in Android's key store, which never gives it out; the name and certificate print of the PC; `record.jsonl`. It
   is left out of backups.
 - `record.jsonl` has times, durations and whether the phone was idle. No contents, names of apps, or addresses. A few thousand lines
@@ -117,6 +153,9 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
 - **The six digits** follow the order of Bluetooth's Numeric Comparison: the phone is bound to a random number before the PC says its own.
   Somebody in between has one chance in a million each time *Pair* is pressed. `crates/phone/src/pair.rs` has the details.
 - **What is said** is one JSON object on each line. `crates/phone/samples` has recorded conversations that both sides play in their tests.
+- **Old and new go together.** Both say in their first line what they can do beyond the first version, and nothing else is asked of them.
+- **At most once**: the PC gives each reply a random name. The phone notes it before it presses anything, and never presses twice for one
+  name. After a break the PC only asks about the name. An app that has started anew meanwhile says that it does not know.
 - **Nothing asks at intervals.** Windows makes sure every 5 minutes that a silent phone is still there; that wakes neither program.
   The PC tries at once when an address of its own comes or goes.
 - **Dismissed while the phone is away**: said again when it is back. That is only in memory, so it is lost when the module ends.
@@ -145,4 +184,6 @@ the app, without Android.
 [the home network](https://developer.android.com/privacy-and-security/local-network-permission) ·
 [visible services](https://developer.android.com/develop/background-work/services/fgs/service-types) ·
 [restricted settings](https://support.google.com/android/answer/12623953) ·
+[replies](https://developer.android.com/reference/android/app/RemoteInput) ·
+[the clipboard](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste) ·
 [hidden codes](https://developer.android.com/about/versions/15/behavior-changes-all)

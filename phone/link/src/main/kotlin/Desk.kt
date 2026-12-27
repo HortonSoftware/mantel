@@ -5,6 +5,12 @@ import org.json.JSONObject
 
 const val VERSION = 1
 const val PORT = 28417
+/** What a side can do beyond the first version: pressing buttons with an answer, ringing, sharing what was copied. */
+const val ANSWER = "answer"
+const val RING = "ring"
+const val CLIP = "clip"
+/** Letters in a shared text. In JSON it still fits into a line. */
+const val MOST_CLIP = 100_000
 
 /** What the desk needs from Android. */
 interface Phone {
@@ -22,6 +28,16 @@ interface Phone {
     fun endTrial()
     /** Milliseconds of a clock that nobody sets and that goes on while the phone sleeps. */
     fun run(): Long
+    /** Another one each time the app starts. */
+    val life: String
+    /** Presses a button of the notification with this key. "done": its app has it. "missing" or "refused": it has not. */
+    fun press(key: String, act: String, text: String?): String
+    /** Rings also when the phone is silent, until told otherwise. False if we may not. */
+    fun ring(on: Boolean): Boolean
+    /** Puts text from the PC on the clipboard. */
+    fun copy(text: String, secret: Boolean): Boolean
+    /** How `Desk.give` went: "done", "away", "old", "empty", "long" or "failed". */
+    fun given(how: String)
     /** Something is different on the screen. */
     fun changed()
     /** The PC has ended the pairing. */
@@ -42,6 +58,16 @@ class Desk(private val phone: Phone, private val record: Record) {
     private val sent = LinkedHashMap<Long, Sent>()
     private val asked = LinkedHashMap<String, Asked>()
     private var ping: Pair<Long, Long>? = null
+    /** What the PC can do. */
+    private var can = emptySet<String>()
+    /** What became of the last answers of the PC, by the name that it gave each. Kept over a broken line, so nothing happens twice. */
+    private val pressed = object : LinkedHashMap<String, String>() {
+        override fun removeEldestEntry(e: MutableMap.MutableEntry<String, String>) = size > 200
+    }
+    /** Shared text that the PC has not confirmed, and until when. */
+    private var giving: Pair<Long, Long>? = null
+    @Volatile var ringing = false
+        private set
     /** Whether Android tells us about notifications. */
     @Volatile var access = false
         private set
@@ -64,7 +90,7 @@ class Desk(private val phone: Phone, private val record: Record) {
             val before = asked.keys.toList()
             shelf.all(all, phone.run())
             before.forEach { id -> if (shelf.notices().none { it.id == id }) confirm(id, "done") }
-            tell(message("all").put("notices", shelf.notices().json()))
+            tell(message("all").put("notices", shelf.notices().json(ANSWER in can)))
         }
         phone.changed()
     }
@@ -74,7 +100,7 @@ class Desk(private val phone: Phone, private val record: Record) {
 
     private fun pass(changes: List<Change>) {
         for (c in changes) when (c) {
-            is Change.Posted -> send("posted", c.notice.seen.trial != null) { put("notice", c.notice.json()) }
+            is Change.Posted -> send("posted", c.notice.seen.trial != null) { put("notice", c.notice.json(ANSWER in can)) }
             is Change.Removed -> if (!confirm(c.id, "done")) send("removed", c.trial != null) { put("id", c.id) }
         }
     }
@@ -100,12 +126,14 @@ class Desk(private val phone: Phone, private val record: Record) {
     fun open(hello: JSONObject, say: (JSONObject) -> Unit) {
         closed()
         this.say = say
+        can = hello.optJSONArray("can")?.let { a -> (0 until a.length()).mapTo(HashSet()) { a.optString(it) } }.orEmpty()
         pc = hello.optString("name").filter { !it.isISOControl() }.take(60).ifBlank { "PC" }
         record.add("up", state = phone.state())
         tell(message("hello").put("version", VERSION).put("name", phone.name).put("addresses", JSONArray(phone.addresses()))
-            .put("access", access).put("unrestricted", phone.unrestricted()))
+            .put("access", access).put("unrestricted", phone.unrestricted())
+            .put("can", JSONArray(listOf(ANSWER, RING, CLIP))).put("life", phone.life))
         tell(message("record").put("lines", record.after(hello.optLong("seen"))))
-        if (access) tell(message("all").put("notices", shelf.notices().json()))
+        if (access) tell(message("all").put("notices", shelf.notices().json(ANSWER in can)))
         phone.changed()
     }
 
@@ -122,8 +150,71 @@ class Desk(private val phone: Phone, private val record: Record) {
                 phone.endTrial()
                 tell(message("tried").put("n", number).put("ok", phone.trial()))
             }
+            "answer" -> tell(message("answered").put("n", number).put("how", answer(m)))
+            "asked" -> {
+                // What was said on the line before and is not here does not come any more.
+                val how = pressed.getOrPut(m.optString("once")) { if (m.optString("life") == phone.life) "never" else "lost" }
+                tell(message("answered").put("n", number).put("how", how))
+            }
+            "ring" -> {
+                val on = m.optBoolean("on")
+                val may = phone.ring(on)
+                ringing = on && may
+                tell(message("ringing").put("on", ringing).apply { if (!may) put("may", false) })
+                phone.changed()
+            }
+            "clip" -> {
+                val text = m.optString("text")
+                val ok = text.isNotEmpty() && text.length <= 2 * MOST_CLIP && phone.copy(text, m.optBoolean("secret"))
+                tell(message("taken").put("n", number).put("ok", ok))
+            }
+            "taken" -> if (giving?.first == number) {
+                giving = null
+                phone.given(if (m.optBoolean("ok")) "done" else "failed")
+            }
             "forget" -> phone.forgotten()
         }
+    }
+    private fun answer(m: JSONObject): String {
+        val once = m.optString("once")
+        pressed[once]?.let { return it }
+        val n = shelf.notices().firstOrNull { it.id == m.optString("id") }
+        val act = n?.seen?.acts?.firstOrNull { it.id == m.optString("act") }
+        val text = m.optString("text")
+        val how = when {
+            n == null -> "missing"
+            // A reply goes to the same conversation, whatever was said there since. Anything else is about what the person has seen.
+            act == null || (!act.text && n.seen.posted != m.optLong("stamp")) -> "newer"
+            act.text && text.isBlank() -> "refused"
+            else -> {
+                // Whatever happens now, it is not done again.
+                pressed[once] = "lost"
+                phone.press(n.seen.key, act.id, text.takeIf { act.text })
+            }
+        }
+        pressed[once] = how
+        return how
+    }
+    /** Somebody has stopped it here, or it has rung for long enough. */
+    fun silence() {
+        if (!ringing) return
+        ringing = false
+        phone.ring(false)
+        tell(message("ringing").put("on", false))
+        phone.changed()
+    }
+    /** Somebody wants the PC to have this text. */
+    fun give(text: String?, secret: Boolean) {
+        val why = when {
+            say == null -> "away"
+            CLIP !in can -> "old"
+            text.isNullOrEmpty() -> "empty"
+            text.length > MOST_CLIP -> "long"
+            else -> null
+        }
+        if (why != null) return phone.given(why)
+        giving = ++n to phone.run() + SILENCE
+        tell(message("clip").put("n", n).put("text", text).apply { if (secret) put("secret", true) })
     }
     private fun dismiss(number: Long, id: String, stamp: Long) {
         val state = phone.state()
@@ -152,16 +243,22 @@ class Desk(private val phone: Phone, private val record: Record) {
         val now = phone.run()
         asked.filterValues { it.since + CANCEL <= now }.keys.toList().forEach { confirm(it, "kept") }
         shelf.due()?.let { if (it <= now) pass(shelf.refresh(now)) }
-        return ping?.let { it.second <= now } ?: false
+        // A PC that does not answer this is not there either.
+        return ping?.let { it.second <= now } ?: false || giving?.let { it.second <= now } ?: false
     }
     /** When `tick` has something to do again. */
-    fun due(): Long? = listOfNotNull(asked.values.minOfOrNull { it.since + CANCEL }, shelf.due(), ping?.second).minOrNull()
+    fun due(): Long? = listOfNotNull(asked.values.minOfOrNull { it.since + CANCEL }, shelf.due(), ping?.second, giving?.second).minOrNull()
 
     fun closed() {
         if (say == null) return
         say = null
         pc = null
         ping = null
+        can = emptySet()
+        if (giving != null) phone.given("away")
+        giving = null
+        if (ringing) phone.ring(false)
+        ringing = false
         // Nobody confirmed these. The next look brings it in order.
         sent.values.forEach { record.add(it.what, null, null, it.trial) }
         sent.clear()

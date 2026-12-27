@@ -1,6 +1,6 @@
 //! The conversations that the app plays, too (`phone/link/src/test/kotlin/Samples.kt`), here from the side of the PC.
 
-use mantel_phone::desk::{Answer, At, Desk, Out};
+use mantel_phone::desk::{Answer, At, Desk, Fate, Out};
 use mantel_phone::talk::{Line, Say};
 use mantel_protocol::{json, Value};
 use std::collections::VecDeque;
@@ -20,6 +20,8 @@ fn play(name: &str) {
         let a = answers.clone();
         Box::new(move |r| a.lock().unwrap().push(if r.is_ok() { "ok" } else { "failed" }))
     };
+    let fates: Arc<Mutex<Vec<&str>>> = Arc::default();
+    let mut copies = Vec::new();
     for (i, line) in text.lines().enumerate().skip(1) {
         let step: Value = serde_json::from_str(line).unwrap();
         let place = format!("{name}:{}", i + 1);
@@ -51,6 +53,43 @@ fn play(name: &str) {
             if d["test"] == true {
                 out.extend(desk.start_test(at));
             }
+            let word = |v: &Value| v.as_str().map(String::from);
+            if let Some(a) = d.get("answer") {
+                let f = fates.clone();
+                let tell = Box::new(move |x| {
+                    f.lock().unwrap().push(match x {
+                        Fate::Done => "done",
+                        Fate::Not(_) => "not",
+                        Fate::Unsure => "unsure",
+                    })
+                });
+                out.extend(desk.answer(a["id"].as_str().unwrap(), a["act"].as_str().unwrap(), word(&a["text"]), word(&a["once"]).unwrap(), at, tell));
+            }
+            if let Some(on) = d["ring"].as_bool() {
+                out.extend(desk.ring(on, at, answer()));
+            }
+            if let Some(g) = d.get("give") {
+                out.extend(desk.give(word(&g["text"]).unwrap(), false, at, answer()));
+            }
+            if d["tick"] == true {
+                out.extend(desk.tick(at));
+            }
+            if let Some(want) = d["open"].as_u64() {
+                assert_eq!((desk.due().map(|d| d - at.clock), fates.lock().unwrap().len()), (Some(want * 1000), 0), "{place}");
+            }
+            if let Some(want) = d["fate"].as_str() {
+                assert_eq!(fates.lock().unwrap().drain(..).collect::<Vec<_>>(), [want], "{place}");
+            }
+            if let Some(want) = d["ringing"].as_bool() {
+                assert_eq!(desk.ringing, want, "{place}");
+            }
+            if let Some(want) = d.get("copies") {
+                assert_eq!(json!(std::mem::take(&mut copies)), *want, "{place}");
+            }
+            if let Some(want) = d.get("texts") {
+                let got: serde_json::Map<String, Value> = desk.notices().map(|h| (h.notice.id.clone(), json!(h.notice.text))).collect();
+                assert_eq!(Value::Object(got), *want, "{place}");
+            }
             if d["hears"] == true {
                 out.extend(desk.ask_record(at, answer()));
             }
@@ -65,8 +104,13 @@ fn play(name: &str) {
                 assert_eq!(serde_json::to_value(&noted).unwrap(), *want, "{place}");
             }
         }
-        for o in out {
+        let mut out = VecDeque::from(out);
+        while let Some(o) = out.pop_front() {
             match o {
+                Out::Copy { n, text, secret } => {
+                    out.extend(desk.copied(n, true, if secret { String::new() } else { text.clone() }, at));
+                    copies.push(text);
+                }
                 Out::Say(s) => said.push_back(s),
                 Out::Note(l) => noted.push(l),
                 Out::Close | Out::Forgotten => panic!("{place}: {o:?}"),
@@ -92,6 +136,26 @@ fn changed_while_it_was_dismissed() {
 #[test]
 fn a_test_in_the_sleep_of_the_phone() {
     play("test");
+}
+#[test]
+fn replies_go_to_the_same_conversation() {
+    play("reply");
+}
+#[test]
+fn a_reply_is_sent_at_most_once() {
+    play("broken");
+}
+#[test]
+fn it_rings_until_somebody_stops_it() {
+    play("ring");
+}
+#[test]
+fn what_is_copied_goes_both_ways() {
+    play("clip");
+}
+#[test]
+fn the_first_app_is_asked_for_nothing_new() {
+    play("old-phone");
 }
 #[test]
 fn access_comes_later_and_goes() {

@@ -71,6 +71,7 @@ pub fn run(args: &[String]) -> Result<()> {
             st.ext = Default::default();
             st.ext.hear(News::On([(id.clone(), v["name"].as_str().unwrap_or_default().to_string())].into()));
             st.ext.hear(News::Items(id.clone(), read(&v["items"])));
+            st.gather();
             if name == "module" {
                 list = vec![What::Module(at(&id, "panel"))];
             }

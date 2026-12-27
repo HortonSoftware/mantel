@@ -3,7 +3,8 @@
 use mantel_phone::engine::Engine;
 use mantel_phone::keep::{hex, unhex, Identity};
 use mantel_phone::pair::{code, commit, pair, No};
-use mantel_phone::talk::{How, Notice, Say, State, VERSION};
+use mantel_phone::desk::Fate;
+use mantel_phone::talk::{Act, How, Notice, Say, State, Went, VERSION};
 use mantel_phone::{module, tls};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
@@ -81,7 +82,7 @@ impl Line {
     }
     fn greet(&mut self, notices: Vec<Notice>) {
         let Some(Say::Hello { version: VERSION, .. }) = self.hear() else { panic!() };
-        self.say(&Say::Hello { version: VERSION, name: "Made-up phone".into(), seen: None, addresses: vec![], access: Some(true), unrestricted: Some(true) });
+        self.say(&Say::Hello { version: VERSION, name: "Made-up phone".into(), seen: None, addresses: vec![], access: Some(true), unrestricted: Some(true), can: ["answer", "ring", "clip"].map(String::from).into(), life: Some("one".into()) });
         self.say(&Say::All { notices });
     }
 }
@@ -223,6 +224,51 @@ fn it_stays_with_the_phone_and_comes_back() {
     engine.forget();
     assert!(matches!(next.hear(), Some(Say::Forget)) && next.hear().is_none());
     assert!(engine.with(|s| s.kept.phone.is_none()));
+}
+
+/// The line breaks after the phone has heard a reply. It is not said again, and what became of it is asked for.
+#[test]
+fn a_reply_is_said_once_whatever_the_line_does() {
+    let folder = Folder::new("once");
+    let phone = Phone::new();
+    let engine = Arc::new(Engine::open(folder.0.clone(), "PC".into()).unwrap());
+    module::run_by(&engine);
+    engine.paired(mantel_phone::pair::Found { print: tls::print(&phone.us.certificate), name: "Made-up phone".into(), address: phone.address() }).unwrap();
+    let mut chat = boat(T);
+    chat.acts = vec![Act { id: "to-robin".into(), label: "Reply".into(), text: true }];
+    let mut l = phone.answer();
+    l.greet(vec![chat.clone()]);
+    until("the first look", || engine.with(|s| s.desk.notices().count()) == 1);
+    let (tell, told) = std::sync::mpsc::channel();
+    engine.answer("b0a7", "to-robin", Some("Quiet harbour".into()), Box::new(move |f| tell.send(f).unwrap()));
+    let Some(Say::Answer { once, text: Some(text), .. }) = l.hear() else { panic!() };
+    assert_eq!(text, "Quiet harbour");
+    drop(l);
+
+    let mut l = phone.answer();
+    l.greet(vec![chat]);
+    let Some(Say::Asked { n, once: again, life }) = l.hear() else { panic!() };
+    assert_eq!((again, life.as_str()), (once, "one"));
+    assert!(told.try_recv().is_err(), "nobody knows yet");
+    l.say(&Say::Answered { n, how: Went::Done });
+    assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok(Fate::Done));
+
+    // What the phone shares lands on the clipboard, which here is one of the test, and nothing of it on the disk.
+    l.say(&Say::Clip { n: 1, text: "Second pier".into(), secret: false });
+    assert!(matches!(l.hear(), Some(Say::Taken { n: 1, ok: true })));
+    let (tell, told) = std::sync::mpsc::channel();
+    engine.send_clip(Box::new(move |r| tell.send(r).unwrap()));
+    let Some(Say::Clip { n, text, secret: false }) = l.hear() else { panic!() };
+    assert_eq!(text, "Second pier");
+    l.say(&Say::Taken { n, ok: true });
+    assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok(Ok(())));
+    for f in std::fs::read_dir(&folder.0).unwrap() {
+        let bytes = std::fs::read(f.unwrap().path()).unwrap();
+        for word in ["harbour", "Robin", "robin", "pier"] {
+            assert!(!bytes.windows(word.len()).any(|w| w == word.as_bytes()), "{word}");
+        }
+    }
+    engine.forget();
 }
 
 #[test]

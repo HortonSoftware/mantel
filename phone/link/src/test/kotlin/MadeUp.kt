@@ -51,6 +51,17 @@ class MadeUpPhone(provider: Provider? = null, made: Made = Made(), val tell: (St
         return true
     }
     override fun endTrial() = listOf("trial0", "trial1").forEach { k -> loop.run { it.removed(k) } }
+    override val life = "life${System.nanoTime()}"
+    /** As if the network died right after the app got it. */
+    @Volatile var breaks = false
+    override fun press(key: String, act: String, text: String?): String {
+        say("press $key ${text ?: act}")
+        if (breaks) door.close()
+        return "done"
+    }
+    override fun ring(on: Boolean): Boolean { say("ring $on"); return true }
+    override fun copy(text: String, secret: Boolean): Boolean { say("copy ${text.length} ${text.take(40)}"); return true }
+    override fun given(how: String) { say("given $how") }
     override fun forgotten() { pin = null; loop.hangUp(); say("forgotten") }
     override fun changed() = say(if (desk.pc != null) "up" else "down")
     private fun say(s: String) { if (lines.lastOrNull() != s) { lines += s; tell(s) } }
@@ -90,6 +101,12 @@ fun main() {
             "same" -> phone.door.say(true)
             "different" -> phone.door.say(false)
             "post" -> phone.loop.run { it.posted(Seen(w[1], "example.mail", "Mail", w[2], "", System.currentTimeMillis())) }
+            "chat" -> phone.loop.run {
+                it.posted(Seen(w[1], "example.chat", "Chat", "Robin", w[2], System.currentTimeMillis(), acts = listOf(Act("to-robin", "Reply", true), Act("read", "Mark as read")), lines = listOf("Tea?", w[2])))
+            }
+            "breaks" -> phone.breaks = true
+            "silence" -> phone.loop.run { it.silence() }
+            "give" -> phone.loop.run { it.give(w[1], false) }
             "remove" -> phone.loop.run { it.removed(w[1]) }
             "forget" -> phone.door.forget()
             "hangup" -> phone.door.hangUp()

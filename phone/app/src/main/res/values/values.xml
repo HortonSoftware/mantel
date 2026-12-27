@@ -6,4 +6,7 @@
         <item name="android:windowActionBar">false</item>
         <item name="android:windowNoTitle">true</item>
     </style>
+    <string name="give">Mantel: to the PC</string>
+    <string name="tile">Copy to the PC</string>
+    <style name="Unseen" parent="@android:style/Theme.Translucent.NoTitleBar" />
 </resources>

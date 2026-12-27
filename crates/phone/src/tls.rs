@@ -133,8 +133,12 @@ impl Wire {
         let mut line = serde_json::to_vec(what).map_err(|_| Fail::Ended)?;
         line.push(b'\n');
         let mut tls = lock(&self.tls);
-        tls.writer().write_all(&line)?;
-        self.flush(&mut tls)
+        // rustls keeps no more than 64 KB, so a long line goes piece by piece.
+        for piece in line.chunks(32 * 1024) {
+            tls.writer().write_all(piece)?;
+            self.flush(&mut tls)?;
+        }
+        Ok(())
     }
     fn flush(&self, tls: &mut ClientConnection) -> Result<(), Fail> {
         while tls.wants_write() {

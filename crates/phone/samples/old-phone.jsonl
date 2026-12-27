@@ -1,0 +1,15 @@
+{"about": "The first version of the app, which only the PC plays. It is asked for nothing that it does not know."}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417"], "access": true, "unrestricted": true}}
+{"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"phone": {"kind": "all", "notices": [{"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Tea?", "time": 1790000000000, "stamp": 1790000000000, "dismissable": true}]}}
+{"on": "pc", "do": {"answer": {"id": "39018be53faa1ede1f39b67c", "act": "to-robin", "text": "Yes", "once": "c1"}}}
+{"on": "pc", "do": {"fate": "not"}}
+{"on": "pc", "do": {"ring": true}}
+{"on": "pc", "do": {"answered": "failed"}}
+{"on": "pc", "do": {"give": {"text": "x"}}}
+{"on": "pc", "do": {"answered": "failed", "texts": {"39018be53faa1ede1f39b67c": "Tea?"}}}
+{"on": "pc", "do": {"hide": "39018be53faa1ede1f39b67c"}}
+{"pc": {"kind": "dismiss", "n": 1, "id": "39018be53faa1ede1f39b67c", "stamp": 1790000000000}}
+{"phone": {"kind": "dismissed", "n": 1, "how": "done", "state": "awake"}}
+{"on": "pc", "do": {"answered": "ok", "shows": {}}}

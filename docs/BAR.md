@@ -304,6 +304,9 @@ screen count for them too. `core/notices.rs` decides what is listed, what comes 
   of Windows was out first, what is done with it is done with that line: a click asks the module, and the cross dismisses both. Windows
   passes on nothing that would identify a message, so another name for the app, words cut off or translated on one side, or a phone that is more than
   a minute late are two lines. If the copy of Windows comes only after the notice was dismissed, it shows as well.
+- A button that asks for text opens a field below it in the list, also when it is pressed on a card, which never takes the keyboard. The text is a
+  draft like that of other fields (`Field::Typed`), under a number made from the module, the notice and what the module says the field is for. It stays
+  while the panel is closed and until the call has ended with `ok`. While a call is under way Enter does nothing, so nothing is sent twice.
 
 **How it looks.** The bar tells Core its theme, accent, movement and transparency as they are painted, when it connects and when one of them changes.
 
@@ -341,7 +344,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `mantel --try` starts beside the taskbar and takes no keys.
 - `mantel --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`…
-  With made-up modules: `settings-modules`, `settings-modules-off`, `settings-modules-menu`, `settings-modules-hear`, `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`, `notices`, `notices-more`,
+  With made-up modules: `settings-modules`, `settings-modules-off`, `settings-modules-menu`, `settings-modules-hear`, `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`, `notices`, `notices-more`, `notices-reply`, `notices-kept`,
   `pill-notice`, `pill-notice-plain`.
 - `mantel --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
