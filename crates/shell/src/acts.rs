@@ -173,6 +173,8 @@ impl App {
             }
 
             Act::Ask(a) => {
+                // It may open a window that wants the keyboard, and only who was clicked on can allow that.
+                wins::let_forward();
                 if self.panel() == Some(&What::Start) {
                     self.close(false);
                 }
@@ -182,7 +184,10 @@ impl App {
                     self.modules.ask(a, false);
                 }
             }
-            Act::Sure(a) => self.modules.ask(a, true),
+            Act::Sure(a) => {
+                wins::let_forward();
+                self.modules.ask(a, true);
+            }
             Act::Tab(t) => {
                 self.set_field(None);
                 self.st.tab = t;
