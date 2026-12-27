@@ -306,7 +306,7 @@ screen count for them too. `core/notices.rs` decides what is listed, what comes 
   a minute late are two lines. If the copy of Windows comes only after the notice was dismissed, it shows as well.
 - A button that asks for text opens a field below it in the list, also when it is pressed on a card, which never takes the keyboard. The text is a
   draft like that of other fields (`Field::Typed`), under a number made from the module, the notice and what the module says the field is for. It stays
-  while the panel is closed and until the call has ended with `ok`. While a call is under way Enter does nothing, so nothing is sent twice.
+  while the panel is closed and until the call has ended with `ok`. If the module takes the notice away meanwhile, its line stays for as long as there is text. While a call is under way Enter does nothing, so nothing is sent twice.
 
 **How it looks.** The bar tells Core its theme, accent, movement and transparency as they are painted, when it connects and when one of them changes.
 

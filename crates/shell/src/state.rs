@@ -6,7 +6,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
-use smooth_core::ext::item::{Notice, NoticeButton, NoticeField, Urgency};
+use smooth_core::ext::item::{Item, Items, Notice, NoticeButton, NoticeField, Urgency};
 use smooth_core::ext::{Ask, Modules};
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::i18n::tr;
@@ -635,6 +635,20 @@ impl State {
         }
         Some(f)
     }
+    /// Before the items of a module are heard: a notice that goes would take what somebody types there out of sight, so it stays
+    /// until that is gone or the person dismisses it. What is on its way is up to the module.
+    pub fn keep_begun(&self, module: &str, items: &mut Items) {
+        for (f, t) in &self.drafts {
+            let begun = matches!(f, Field::Typed(_)) && (self.field == Some(*f) || !t.is_empty());
+            if !begun || self.sent.get(f).is_some_and(|s| s.ask.is_some()) {
+                continue;
+            }
+            let Some((at, _)) = self.asks(*f).filter(|(at, _)| at.module == module && !items.contains_key(&at.item)) else { continue };
+            if let Some(n) = self.notice(&at) {
+                items.insert(at.item.clone(), Item::Notice(n.clone()));
+            }
+        }
+    }
     /// Notices go, and what was typed for them would stay for ever.
     pub fn forget_typed(&mut self) {
         let gone: Vec<Field> = self.drafts.iter().filter(|(f, t)| matches!(f, Field::Typed(_)) && self.field != Some(**f) && t.is_empty()).map(|(f, _)| *f).collect();
@@ -970,6 +984,47 @@ mod tests {
         (0..60).for_each(|i| drop(st.drafts.insert(Field::Typed(i), TextBox::new(if i < 5 { "" } else { "x" }))));
         st.forget_typed();
         assert!(st.drafts.len() == BEGUN + 1 && st.drafts.contains_key(&f));
+    }
+    #[test]
+    fn a_notice_stays_while_somebody_types_there() {
+        use mantel_protocol::json;
+        use smooth_core::ext::{at, read, News};
+        let mut st = State::new(Default::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let button = json!({ "label": "Reply", "action": { "command": "answer" }, "field": { "id": "ola", "label": "Reply" } });
+        let all = read(&json!({ "a": { "item": "notice", "source": "Mail", "title": "Ola", "time": 5000, "buttons": [button], "dismiss": { "command": "hide" } } }));
+        let a = at("demo", "a");
+        // The module says that there is nothing any more.
+        let gone = |st: &mut State| {
+            let mut none = Items::new();
+            st.keep_begun("other", &mut none);
+            assert!(none.is_empty());
+            st.keep_begun("demo", &mut none);
+            st.ext.hear(News::Items("demo".into(), none));
+            st.hear_notices(Some("demo"), 6000);
+            st.history.is_empty()
+        };
+        st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+        st.ext.hear(News::Items("demo".into(), all.clone()));
+        st.gather();
+        let f = typed(&a, st.notice(&a).unwrap().buttons[0].field.as_ref().unwrap());
+        st.field = Some(f);
+        st.drafts.insert(f, TextBox::default());
+        assert!(!gone(&mut st), "the keyboard is there");
+        st.field = None;
+        st.drafts.insert(f, TextBox::new("On my"));
+        assert!(!gone(&mut st) && st.answering(&a, st.notice(&a).unwrap()).is_some());
+        st.drafts.insert(f, TextBox::default());
+        assert!(gone(&mut st), "nothing is left of it");
+
+        st.ext.hear(News::Items("demo".into(), all.clone()));
+        st.drafts.insert(f, TextBox::new("On my way"));
+        st.send_typed(f).unwrap();
+        assert!(gone(&mut st), "the module knows what becomes of it");
+        st.sent.clear();
+        st.ext.hear(News::Items("demo".into(), all));
+        st.gather();
+        st.dismiss_notice(&a).unwrap();
+        assert!(gone(&mut st), "the person did not want it");
     }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {

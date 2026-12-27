@@ -16,7 +16,7 @@
 {"on": "phone", "do": {"pressed": ["0|example.chat|5|tea|10104: At 4:00 PM"]}}
 {"phone": {"kind": "answered", "n": 1, "how": "done"}}
 {"pc": {"kind": "got", "n": 1}}
-{"on": "pc", "do": {"fate": "done", "texts": {"39018be53faa1ede1f39b67c": "You: At 4:00 PM"}}}
+{"on": "pc", "do": {"fate": "done", "texts": {"39018be53faa1ede1f39b67c": "Or coffee?"}}}
 {"on": "phone", "do": {"posted": {"key": "0|example.chat|5|tea|10104", "pkg": "example.chat", "app": "Chat", "title": "Robin", "text": "You: At 4:00 PM", "posted": 1790000001000, "acts": [{"id": "to-robin", "label": "Reply", "text": true}, {"id": "read", "label": "Mark as read"}], "lines": ["Tea?", "Or coffee?", "You: At 4:00 PM"], "once": true}}}
 {"phone": {"kind": "posted", "n": 2, "notice": {"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "You: At 4:00 PM", "time": 1790000001000, "stamp": 1790000001000, "dismissable": true, "acts": [{"id": "to-robin", "label": "Reply", "text": true}, {"id": "read", "label": "Mark as read"}], "lines": ["Tea?", "Or coffee?", "You: At 4:00 PM"]}}}
 {"pc": {"kind": "got", "n": 2}}
@@ -39,7 +39,9 @@
 {"phone": {"kind": "posted", "n": 4, "notice": {"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Olek", "text": "Boat?", "time": 1790000003000, "stamp": 1790000003000, "dismissable": true, "acts": [{"id": "to-olek", "label": "Reply", "text": true}], "lines": ["Boat?"]}}}
 {"phone": {"kind": "answered", "n": 4, "how": "newer"}}
 {"pc": {"kind": "got", "n": 4}}
-{"on": "pc", "do": {"fate": "not"}}
+{"on": "pc", "do": {"fate": "not", "texts": {"39018be53faa1ede1f39b67c": "Boat?", "own-a5": "Not sent: Fine"}}}
+{"on": "pc", "do": {"hide": "own-a5"}}
+{"on": "pc", "do": {"answered": "ok"}}
 {"on": "phone", "do": {"pressed": []}}
 {"on": "phone", "do": {"says": "refused"}}
 {"on": "pc", "do": {"answer": {"id": "39018be53faa1ede1f39b67c", "act": "to-olek", "text": "Yes", "once": "a6"}}}

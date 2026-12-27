@@ -1150,8 +1150,13 @@ impl App {
                     self.dirty |= topic::SEARCH;
                 }
             }
-            Msg::Module(Told::News(n)) => {
-                let from = if let smooth_core::ext::News::Items(id, _) = &n { Some(id.clone()) } else { None };
+            Msg::Module(Told::News(mut n)) => {
+                let from = if let smooth_core::ext::News::Items(id, items) = &mut n {
+                    st.keep_begun(id, items);
+                    Some(id.clone())
+                } else {
+                    None
+                };
                 let changed = st.ext.hear(n);
                 self.notices(from.as_deref());
                 let st = &mut self.st;
@@ -1193,7 +1198,7 @@ impl App {
                     self.dirty |= topic::EDIT;
                 }
                 // Next to the text, if that is in sight.
-                let there = typed.is_some() && self.panel() == Some(&What::Home) && self.st.tab == Tab::Notes;
+                let there = typed.is_some_and(|f| self.st.asks(f).is_some()) && self.panel() == Some(&What::Home) && self.st.tab == Tab::Notes;
                 let st = &mut self.st;
                 if let Some(why) = why.filter(|_| !there) {
                     let name = st.ext.name(&a.module);

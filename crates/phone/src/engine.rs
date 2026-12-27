@@ -149,7 +149,6 @@ impl Engine {
             }
         }
         s.desk.give_up(at);
-        s.desk = Desk::new(s.desk.seen);
         let _ = keep::write(&self.folder, &s.kept);
     }
 
@@ -175,6 +174,11 @@ impl Engine {
         self.act(|d, at| d.hide(id, at, answer));
     }
     pub fn answer(&self, id: &str, act: &str, text: Option<String>, tell: Tell) {
+        // One of our own has a single button.
+        if let Some(text) = self.with(|s| s.desk.unsent(id)) {
+            let done = self.board.write(&Clip { text, secret: false });
+            return tell(if done { Fate::Done } else { Fate::Not("Another program is using the clipboard.") });
+        }
         let Ok(once) = keep::random::<12>() else { return tell(Fate::Not("Windows gives no random numbers.")) };
         self.act(|d, at| d.answer(id, act, text, keep::hex(&once), at, tell));
     }

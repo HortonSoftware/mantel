@@ -680,8 +680,13 @@ impl App {
         }
         self.cancel_ime();
         self.commit_field();
+        // It may have been kept only for what was typed there.
+        let left = self.st.field.filter(|f| matches!(f, Field::Typed(_))).and_then(|f| Some(self.st.asks(f)?.0.module));
         self.st.field = f;
         self.st.forget_typed();
+        if let Some(module) = left {
+            self.modules.look_again(&module);
+        }
         if let Some(f) = f {
             self.st.drafts.entry(f).or_default();
         }

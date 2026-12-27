@@ -41,6 +41,12 @@ fn told(reply: Reply) -> crate::desk::Tell {
     })
 }
 
+/// `from` is what Core says about who asks. What speaks for the person, or gives away what they copied, takes a press in the bar or
+/// of a shortcut; no other module and no script may do it.
+pub fn may(command: &str, from: &str) -> bool {
+    !matches!(command, "answer" | "ring" | "send_clip") || matches!(from, names::BAR | names::CORE)
+}
+
 impl Handler for Side {
     fn started(&self, conn: &Connection) {
         conn.subscribe(names::LOOK);
@@ -57,6 +63,7 @@ impl Handler for Side {
         let e = &self.engine;
         let paired = e.with(|s| s.kept.phone.is_some());
         match call.command.as_str() {
+            name if !may(name, &call.from) => return reply.finish(Outcome::denied("Only the person can do that, in the bar.")),
             "pair" => self.window.open(),
             "forget" => e.forget(),
             "connect" | "test" if !paired => return reply.finish(Outcome::failed("not_paired", "No phone is paired.")),

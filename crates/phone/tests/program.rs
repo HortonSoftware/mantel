@@ -42,6 +42,15 @@ fn the_checker_of_mantel_is_content() {
     assert!(r.passed() && r.faults.is_empty(), "{:#?}", r.faults);
 }
 
+#[test]
+fn only_the_person_speaks_for_the_person() {
+    for command in ["answer", "send_clip", "ring"] {
+        assert!(module::may(command, "bar") && module::may(command, "core"));
+        assert!(["tool", "capture", ""].iter().all(|from| !module::may(command, from)), "{command}");
+    }
+    assert!(module::may("stop_ring", "tool") && module::may("record", "tool"));
+}
+
 /// What the bar shows of a phone with everything. With MANTEL_PICTURES it is kept there, for `mantel --render notes out.png items=…`.
 #[test]
 fn a_phone_with_everything_is_shown() {

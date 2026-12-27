@@ -60,6 +60,8 @@ const PING: u64 = 8 * SECOND;
 pub const DOUBT: u64 = MINUTE;
 const AWAY: &str = "The phone is not there.";
 const OLD: &str = "The app on the phone is too old for that.";
+/// The button of a text that was not sent.
+const COPY: &str = "copy";
 /// How long a test goes on, and how often it asks.
 pub const TEST: u64 = 10 * HOUR;
 pub const EVERY: u64 = 20 * MINUTE;
@@ -339,19 +341,20 @@ impl Desk {
         };
         let id = &s.notice.id;
         if let Some(text) = &s.text {
-            let shown = self.notices().any(|h| h.notice.id == *id);
+            // For somebody else the field is another one, and what was typed is out of sight there.
+            let shown = self.notices().any(|h| h.notice.id == *id && h.notice.acts.iter().any(|a| a.id == s.act));
             match fate {
-                // Until the app says so itself. Many do.
+                // Until the app says so itself. Many do. What has come meanwhile is not covered up.
                 Fate::Done => {
-                    if let Some(h) = self.notices.get_mut(id) {
+                    if let Some(h) = self.notices.get_mut(id).filter(|h| h.notice == s.notice) {
                         h.notice.text = format!("You: {text}");
                         h.notice.lines.push(h.notice.text.clone());
                     }
                 }
-                // With the notification its field has gone, and the text would be lost.
+                // With its field the text would be lost.
                 _ if !shown => {
                     let word = if fate == Fate::Unsure { "Perhaps sent" } else { "Not sent" };
-                    let own = Notice { id: format!("own-{once}"), text: format!("{word}: {text}"), time: at.clock, acts: Vec::new(), lines: Vec::new(), ..s.notice.clone() };
+                    let own = Notice { id: format!("own-{once}"), text: format!("{word}: {text}"), time: at.clock, acts: vec![Act { id: COPY.into(), label: "Copy".into(), text: false }], lines: vec![text.clone()], ..s.notice.clone() };
                     self.keep(own);
                 }
                 _ => {}
@@ -369,11 +372,19 @@ impl Desk {
         }
         self.ours.insert(notice.id.clone(), Held { notice, card: true });
     }
-    /// Nobody will find out any more what became of these.
+    /// The whole text of an answer that did not get through. The bar has room for two lines of it.
+    pub fn unsent(&self, id: &str) -> Option<String> {
+        self.ours.get(id)?.notice.lines.first().cloned()
+    }
+    /// The phone is not ours any more. Nobody will find out what became of what was on its way, and only those texts stay.
     pub fn give_up(&mut self, at: At) {
+        self.notices.clear();
         for once in self.sends.keys().cloned().collect::<Vec<_>>() {
             self.finish(&once, Went::Lost, at);
         }
+        let mut ours = std::mem::take(&mut self.ours);
+        ours.retain(|_, h| !h.notice.lines.is_empty());
+        *self = Self { ours, ..Self::new(self.seen) };
     }
 
     /// Ring the phone, or stop it.

@@ -40,12 +40,15 @@ notification has them. Enter sends. The other buttons of a notification, such as
 
 - Up to three buttons, the reply first. Left out are those that open something on the phone, want it unlocked, or call somebody.
 - **Sent** means that the app on the phone has taken the text. Whether it got to the other person, only that app knows.
-- **Not sent**: the text stays in the field, with the reason. If the notification has gone meanwhile, the text is in one of its own,
-  *Not sent*.
+- **Not sent**: the text stays in the field, with the reason. If the notification has gone meanwhile, or is about somebody else, the
+  text is in one of its own, *Not sent*, with a button to copy all of it.
+- A notification that goes while you type stays in the list until the text is deleted or the notification dismissed.
 - **Never twice.** If the connection breaks on the way, the PC asks the phone afterwards whether it had the reply, and does not say it
   again. If that cannot be found out within a minute, it says so and leaves it to you.
 - A reply only goes to the conversation at which it was begun, also if the notification is about somebody else by then. The other buttons
   only work for the version that was seen.
+
+Other modules and scripts cannot answer, ring, or fetch what was copied here: that takes a press in the bar.
 
 ## Ringing
 

@@ -3,6 +3,7 @@
 use mantel_phone::engine::Engine;
 use mantel_phone::keep::{hex, unhex, Identity};
 use mantel_phone::pair::{code, commit, pair, No};
+use mantel_phone::clip::{Board, Clip, Memory};
 use mantel_phone::desk::Fate;
 use mantel_phone::talk::{Act, How, Notice, Say, State, Went, VERSION};
 use mantel_phone::{module, tls};
@@ -269,6 +270,44 @@ fn a_reply_is_said_once_whatever_the_line_does() {
         }
     }
     engine.forget();
+}
+
+/// The pairing ends while a long reply is on its way. All of it can still be had.
+#[test]
+fn what_was_not_sent_outlives_the_pairing() {
+    struct Shared(Arc<Memory>);
+    impl Board for Shared {
+        fn read(&self) -> Option<Clip> {
+            self.0.read()
+        }
+        fn write(&self, clip: &Clip) -> bool {
+            self.0.write(clip)
+        }
+    }
+    let folder = Folder::new("outlives");
+    let board = Arc::new(Memory::default());
+    let engine = Engine::with_board(folder.0.clone(), "PC".into(), Box::new(Shared(board.clone()))).unwrap();
+    let mut chat = boat(T);
+    chat.acts = vec![Act { id: "to-robin".into(), label: "Reply".into(), text: true }];
+    engine.change(|s| {
+        let at = Default::default();
+        s.desk.hear(serde_json::from_value(serde_json::json!({ "kind": "hello", "version": 1, "name": "Phone", "can": ["answer"], "life": "one" })).unwrap(), at);
+        s.desk.hear(Say::All { notices: vec![chat] }, at);
+        s.desk.copied(1, true, "Second pier".into(), at);
+    });
+    let long = "The boat leaves from the second pier. ".repeat(50);
+    let answer = |id: &str, act: &str, text: Option<String>| {
+        let (tell, told) = std::sync::mpsc::channel();
+        engine.answer(id, act, text, Box::new(move |f| tell.send(f).unwrap()));
+        told
+    };
+    let told = answer("b0a7", "to-robin", Some(long.clone()));
+    engine.forget();
+    assert_eq!(told.try_recv(), Ok(Fate::Unsure));
+    let left = engine.with(|s| s.desk.notices().map(|h| h.notice.clone()).collect::<Vec<_>>());
+    assert!(left.len() == 1 && left[0].text.starts_with("Perhaps sent: The boat"));
+    assert_eq!(answer(&left[0].id, &left[0].acts[0].id, None).try_recv(), Ok(Fate::Done));
+    assert_eq!(board.read().unwrap().text, long);
 }
 
 #[test]

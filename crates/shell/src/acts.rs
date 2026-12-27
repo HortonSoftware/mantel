@@ -571,6 +571,11 @@ impl App {
         if let Some(id) = self.st.twin(at) {
             self.dismiss(id);
         }
+        // The keyboard goes with it, or it would type into nothing.
+        let here = self.st.notice(at).and_then(|n| self.st.answering(at, n)).map(|a| a.0);
+        if here.is_some() && self.st.field == here {
+            self.set_field(None);
+        }
         if let Some((ask, time)) = self.st.dismiss_notice(at) {
             self.modules.dismiss(at.clone(), time, &ask);
         }
