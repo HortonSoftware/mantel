@@ -22,6 +22,7 @@ One program to look at, separate modules underneath. For one person first. Toru 
    - [Google](GOOGLE.md): sign-in, Calendar, Tasks and Gmail are built against a made-up server, not yet tried with a real account.
    - Notifications: cards and history for modules, and the [phone](PHONE.md) as far as its test over night.
 4. [Sending files](SEND.md) and the [auto clicker](CLICKER.md) are built, not yet tried by hand.
+   - [Workspaces](WORKSPACES.md) are built, tried only with small programs on a hidden desktop.
    - [Window arranging](TILING.md) is built and tried on a hidden desktop, not yet by hand.
    The [mini player](MINIPLAYER.md) is a prototype: the tab with the playing video in a small window above everything. The person judges it next.
    [Downloads](DOWNLOADS.md) are built: those of the browser through the same extension, and those of Steam from its files. Not yet tried with the real Chrome or Steam.
