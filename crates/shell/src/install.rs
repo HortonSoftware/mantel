@@ -154,7 +154,10 @@ fn adopt_into(from: &Path, to: &Path) -> Result<Vec<String>, String> {
         stay.push("screen time");
     }
     let line = |before: &str, what: Vec<&str>, after: &str| (!what.is_empty()).then(|| format!("{before}{}{after}", what.join(", ")));
-    Ok([line("Mantel had its own already and keeps them: ", own, "."), line("Smooth has these in a form that cannot be read: ", broken, "."), line("These stay in Smooth: ", stay, ".")].into_iter().flatten().collect())
+    Ok([line("Mantel had its own already and keeps them: ", own, "."), line("Smooth has these in a form that cannot be read: ", broken, "."), line("These stay in Smooth: ", stay, ".")]
+        .into_iter()
+        .flatten()
+        .collect())
 }
 
 pub fn failed(e: &Error) {

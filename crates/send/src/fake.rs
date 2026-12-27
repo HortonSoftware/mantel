@@ -109,8 +109,12 @@ impl Mailbox {
             let _ = s.shutdown(Shutdown::Both);
         }
     }
-    /// How the two took their leave.
+    /// How the two took their leave. A side may be done before its last word is read here.
     pub fn moods(&self) -> Vec<String> {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while lock(&self.rooms).moods.len() < 2 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         lock(&self.rooms).moods.clone()
     }
     /// How many numbers are still taken.

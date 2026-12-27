@@ -186,10 +186,7 @@ fn call() {
 
 fn send_private(down: bool) -> bool {
     let flags = if down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP };
-    let input = INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: PRIVATE, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } },
-    };
+    let input = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: PRIVATE, dwFlags: flags, dwExtraInfo: OURS, ..Default::default() } } };
     // SAFETY: the input lives through the call.
     let sent = unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } == 1;
     if sent {

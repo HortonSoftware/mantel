@@ -932,6 +932,7 @@ dependencies = [
 [[package]]
 name = "rust-toast"
 version = "0.8.0"
+source = "git+https://github.com/StephenSHorton/rust-toast?tag=v0.8.0#04538a800140af3f799fbaa5a6afa18c6d4007c7"
 dependencies = [
  "block2",
  "dispatch2",

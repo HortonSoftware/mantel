@@ -392,7 +392,14 @@ fn back(h: HWND, b: Before) {
                 length: size_of::<WINDOWPLACEMENT>() as u32,
                 flags: WINDOWPLACEMENT_FLAGS(WPF_ASYNCWINDOWPLACEMENT.0 | more),
                 // One that is large already must not come to the front.
-                showCmd: if small { SW_SHOWMINNOACTIVE } else if IsZoomed(h).as_bool() { SW_SHOWNA } else { SW_SHOWMAXIMIZED }.0 as u32,
+                showCmd: if small {
+                    SW_SHOWMINNOACTIVE
+                } else if IsZoomed(h).as_bool() {
+                    SW_SHOWNA
+                } else {
+                    SW_SHOWMAXIMIZED
+                }
+                .0 as u32,
                 rcNormalPosition: to(shift(b.outer, -1)),
                 ..Default::default()
             };

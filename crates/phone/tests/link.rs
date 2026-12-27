@@ -1,10 +1,10 @@
 //! The whole PC side but for the window, with a made-up phone on 127.0.0.1.
 
+use mantel_phone::clip::{Board, Clip, Memory};
+use mantel_phone::desk::Fate;
 use mantel_phone::engine::Engine;
 use mantel_phone::keep::{hex, unhex, Identity};
 use mantel_phone::pair::{code, commit, pair, No};
-use mantel_phone::clip::{Board, Clip, Memory};
-use mantel_phone::desk::Fate;
 use mantel_phone::talk::{Act, How, Notice, Say, State, Went, VERSION};
 use mantel_phone::{module, tls};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
@@ -83,7 +83,16 @@ impl Line {
     }
     fn greet(&mut self, notices: Vec<Notice>) {
         let Some(Say::Hello { version: VERSION, .. }) = self.hear() else { panic!() };
-        self.say(&Say::Hello { version: VERSION, name: "Made-up phone".into(), seen: None, addresses: vec![], access: Some(true), unrestricted: Some(true), can: ["answer", "ring", "clip"].map(String::from).into(), life: Some("one".into()) });
+        self.say(&Say::Hello {
+            version: VERSION,
+            name: "Made-up phone".into(),
+            seen: None,
+            addresses: vec![],
+            access: Some(true),
+            unrestricted: Some(true),
+            can: ["answer", "ring", "clip"].map(String::from).into(),
+            life: Some("one".into()),
+        });
         self.say(&Say::All { notices });
     }
 }

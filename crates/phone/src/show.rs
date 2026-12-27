@@ -2,9 +2,9 @@
 
 use crate::desk::Held;
 use crate::engine::Inner;
+use crate::talk::{CLIP, RING};
 use crate::tls::Fail;
 use crate::when::clock;
-use crate::talk::{CLIP, RING};
 use mantel_protocol::item::*;
 use mantel_protocol::json;
 

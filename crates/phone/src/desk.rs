@@ -164,7 +164,16 @@ impl Desk {
 
     /// The first line of a new conversation.
     pub fn hello(&self, name: &str) -> Say {
-        Say::Hello { version: VERSION, name: name.into(), seen: Some(self.seen), addresses: Vec::new(), access: None, unrestricted: None, can: [ANSWER, RING, CLIP].map(String::from).into(), life: None }
+        Say::Hello {
+            version: VERSION,
+            name: name.into(),
+            seen: Some(self.seen),
+            addresses: Vec::new(),
+            access: None,
+            unrestricted: None,
+            can: [ANSWER, RING, CLIP].map(String::from).into(),
+            life: None,
+        }
     }
 
     pub fn hear(&mut self, say: Say, at: At) -> Vec<Out> {
@@ -354,7 +363,14 @@ impl Desk {
                 // With its field the text would be lost.
                 _ if !shown => {
                     let word = if fate == Fate::Unsure { "Perhaps sent" } else { "Not sent" };
-                    let own = Notice { id: format!("own-{once}"), text: format!("{word}: {text}"), time: at.clock, acts: vec![Act { id: COPY.into(), label: "Copy".into(), text: false }], lines: vec![text.clone()], ..s.notice.clone() };
+                    let own = Notice {
+                        id: format!("own-{once}"),
+                        text: format!("{word}: {text}"),
+                        time: at.clock,
+                        acts: vec![Act { id: COPY.into(), label: "Copy".into(), text: false }],
+                        lines: vec![text.clone()],
+                        ..s.notice.clone()
+                    };
                     self.keep(own);
                 }
                 _ => {}

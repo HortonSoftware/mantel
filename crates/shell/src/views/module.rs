@@ -862,8 +862,10 @@ mod tests {
         };
         let gfx = Gfx::new().unwrap();
         let lines: Vec<String> = (0..9).map(|i| format!("Line {i} has so many words in it that it needs more than one line of the list to be read")).collect();
-        let notice = |time: u64, lines: &[String]| json!({ "item": "notice", "source": "Messages", "title": "Ola", "text": "x", "time": time, "dismiss": { "command": "hide" },
-            "buttons": [{ "label": "Reply", "action": { "command": "answer" }, "field": { "id": "ola", "label": "Reply to Ola", "lines": lines } }] });
+        let notice = |time: u64, lines: &[String]| {
+            json!({ "item": "notice", "source": "Messages", "title": "Ola", "text": "x", "time": time, "dismiss": { "command": "hide" },
+            "buttons": [{ "label": "Reply", "action": { "command": "answer" }, "field": { "id": "ola", "label": "Reply to Ola", "lines": lines } }] })
+        };
         let mut st = state(json!({ "a": notice(3000, &lines), "b": notice(2000, &[]) }));
         st.gather();
         st.tab = crate::state::Tab::Notes;

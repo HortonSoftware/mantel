@@ -107,6 +107,10 @@ fn leave(p: &Places) -> Result<()> {
     delete_folder(p, &p.home()).or_else(|e| {
         // Somebody else may be in it, such as a console. An empty one is in nobody's way.
         let empty = std::fs::read_dir(p.home()).is_ok_and(|mut d| d.next().is_none());
-        if empty { Ok(()) } else { Err(e) }
+        if empty {
+            Ok(())
+        } else {
+            Err(e)
+        }
     })
 }

@@ -592,13 +592,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [
-            self.st.called.as_ref().map(|c| c.1),
-            self.st.volume_until,
-            self.st.app_level.as_ref().map(|l| l.2),
-            self.st.code.as_ref().map(|c| c.until),
-            self.st.shot.map(|s| s.until),
-        ];
+        let ends = [self.st.called.as_ref().map(|c| c.1), self.st.volume_until, self.st.app_level.as_ref().map(|l| l.2), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);

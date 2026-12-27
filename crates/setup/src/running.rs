@@ -39,12 +39,12 @@ pub fn start_bar(p: &Places, core: bool) -> Result<()> {
         let go = || {
             let child = procs::start(p, &p.bar(), "", Some((UP, &name)))?;
             let process = HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(&child));
-            match WaitForMultipleObjects(&[up, process], false, p.time(30_000, 3000).as_millis() as u32) {
+            match WaitForMultipleObjects(&[up, process], false, p.time(30_000, 10_000).as_millis() as u32) {
                 WAIT_OBJECT_0 => {}
                 WAIT_TIMEOUT => return Err("Mantel does not come up.".to_string()),
                 _ => return Err("Mantel ends as soon as it is started.".to_string()),
             }
-            let until = Instant::now() + p.time(20_000, 3000);
+            let until = Instant::now() + p.time(20_000, 10_000);
             // 3: it does not run. 1: it does, and a module has a problem, which is not for us to judge.
             while core && procs::ask(p, &p.core(), "status", Duration::from_secs(10), &[]).is_none_or_code(3) {
                 if Instant::now() > until {
