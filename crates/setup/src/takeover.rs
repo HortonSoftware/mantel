@@ -138,6 +138,30 @@ pub fn pending(p: &Places) -> bool {
     noted::<Book>(p, NOTE).is_some_and(|b| b.apps.iter().any(|t| !t.done))
 }
 
+/// Whoever the person has removed since does not come back: there is nothing to start, and Windows need not try to.
+pub fn forget_removed(p: &Places) -> Result<()> {
+    let Some(mut b) = noted::<Book>(p, NOTE) else { return Ok(()) };
+    let gone: Vec<App> = b.apps.iter().filter(|t| t.done && !t.app.there(p)).map(|t| t.app).collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    b.apps.retain(|t| !gone.contains(&t.app));
+    if gone.contains(&App::Smooth) {
+        // Mantel is the only bar now, so it also stays when Toru gets its place back.
+        (b.ran, b.auto) = (true, links::mantel(p));
+    }
+    if b.apps.is_empty() {
+        unnote(p, NOTE)?;
+    } else {
+        note(p, NOTE, &b)?;
+    }
+    for a in gone {
+        Auto::default().write(p, a.name())?;
+        p.say(&format!("{} was removed, so Mantel keeps its place.", a.name()));
+    }
+    Ok(())
+}
+
 pub fn take(p: &Places, which: &[App]) -> Result<String> {
     if folder::installed(p).is_none() {
         return Err("Mantel is not installed yet.".into());

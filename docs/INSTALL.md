@@ -24,6 +24,8 @@
 
 If not even that starts: *Task Manager > Startup apps*, switch Smooth and Toru on and Mantel off, sign out and in.
 
+Smooth and Toru can be uninstalled once Mantel has their place. Setup notices it at its next start, forgets them and clears what would still start them; there is then nobody to go back to, and Mantel stays the bar.
+
 **Removing** (Windows settings, or the window) goes back first. Settings and lists, and pictures and recordings, stay unless their switch is on.
 
 ## Updates
@@ -46,9 +48,14 @@ While something is going on that would be cut off, such as a recording, a transf
 
 ## Making a release
 
-1. Once: `scripts\release-key.ps1`. The private half stays in the key store of Windows and cannot be exported. Put the printed line into `crates/setup/keys.txt`. This version has to be installed from a folder; the ones after it can come from GitHub.
-2. Raise `version` in `Cargo.toml`, then `scripts\package.ps1` and `scripts\release.ps1`. The three files are in `dist\release`. Nothing is published.
-3. `gh release create v<version> dist/release/mantel.zip dist/release/mantel.json dist/release/mantel.json.sig`. The tag has to be the version with a `v`.
+Built, signed and checked on the computer that has the key, then sent to GitHub. GitHub builds nothing.
+
+1. Once: `scripts\release-key.ps1`. The private half stays in the key store of Windows and cannot be exported. Put the printed line into `crates/setup/keys.txt`. The first version with that line has to be installed from a folder; the ones after it can come from GitHub.
+2. Raise `version` in `Cargo.toml`, run the full checks, commit, and push `main`.
+3. `powershell -ExecutionPolicy Bypass -File scripts\publish.ps1`. Without more it builds and signs the package and stops: the three files are in `dist\release`, and nothing has left the computer.
+4. The same with `-Publish -NoBuild`. It uploads them as a draft, fetches them again, compares every byte, and only then makes the release visible. That moment every installed Mantel can find it.
+
+`publish.ps1` refuses if `main` is not clean and pushed, if the version was released already, if the package was made from another commit, or if the key is not one that Mantel believes.
 
 A new key: add its line one release before the old one goes.
 

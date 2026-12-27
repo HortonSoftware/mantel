@@ -547,6 +547,49 @@ fn going_back_can_be_tried_again() {
     pc.bad(&["back"], "nobody's place");
 }
 
+/// Mantel stays, and nobody is to be started who is not there.
+#[test]
+fn whoever_was_removed_since_does_not_come_back() {
+    let mantel_alone = |pc: &Pc| {
+        eventually("Mantel", || running::bar(&pc.p) && running::core(&pc.p));
+        assert!(Auto::read(&pc.p, "Mantel").on());
+    };
+    let remove = |pc: &Pc, app: App| {
+        let d = pc.p.programs().join(app.name());
+        // Those of agents, which taking over leaves alone.
+        let left = procs::under(&d);
+        left.iter().for_each(|x| x.end());
+        procs::gone(&left, Duration::from_secs(5));
+        eventually("removed", || !d.exists() || fs::remove_dir_all(&d).is_ok());
+    };
+    let pc = Pc::new("both removed");
+    both(&pc);
+    pc.good(&["take", "smooth", "toru"]);
+    [App::Smooth, App::Toru].into_iter().for_each(|a| remove(&pc, a));
+    pc.good(&["resume"]);
+    for a in [App::Smooth, App::Toru] {
+        assert_eq!(pc.auto(a), Auto::default());
+    }
+    assert!(taken(&pc.p).is_empty() && !pc.p.home().join("taken.json").exists());
+    mantel_alone(&pc);
+    pc.good(&["update", &text(&pc.package("0.7.0", ""))]);
+    pc.bad(&["back"], "nobody's place");
+    mantel_alone(&pc);
+    pc.clean();
+    pc.good(&["remove", "--yes"]);
+    assert!(!running::bar(&pc.p) && !pc.p.hidden().exists() && Auto::read(&pc.p, "Mantel").run.is_none());
+
+    // Toru can still come back, and that costs Mantel nothing.
+    let pc = Pc::new("one removed");
+    both(&pc);
+    pc.good(&["take", "smooth", "toru"]);
+    remove(&pc, App::Smooth);
+    pc.good(&["back"]);
+    assert!(App::Toru.runs(&pc.p).is_some() && pc.auto(App::Toru).on());
+    mantel_alone(&pc);
+    pc.clean();
+}
+
 /// Its settings may name other folders, and what stays behind is said.
 #[test]
 fn what_toru_has_comes_along_or_is_named() {

@@ -58,6 +58,7 @@ fn put_right(p: &Places) -> Result<Repaired> {
             r.wrong = Some(e);
         }
     }
+    takeover::forget_removed(p)?;
     folder::tidy(p);
     p.again(takeover::pending(p));
     Ok(r)

@@ -1,2 +1,3 @@
 # The public halves of the keys that releases are signed with, one per line: 128 hexadecimal digits, made by scripts/release-key.ps1.
 # Any of them will do, so a new key can be added here one release before the old one goes. Without one, nothing is fetched.
+d03426777ab8c6394a308ca906583f8d6a972aff9c9177b360a2cca8981c6d84121bf879ca6624fbe608fca470b1dfd132cbb732ab7f5d77d252fb5720f67ab2
