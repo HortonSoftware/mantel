@@ -10,3 +10,4 @@ pub mod step;
 pub mod tape;
 pub mod video;
 pub mod trim;
+pub mod store;
