@@ -265,7 +265,9 @@ pub struct SearchCfg {
 #[serde(default)]
 pub struct Alerts {
     pub do_not_disturb: bool,
-    pub in_pill: bool,
+    /// Notifications come out as cards. They used to be in the pill.
+    #[serde(alias = "in_pill")]
+    pub cards: bool,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
@@ -382,7 +384,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, in_pill: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, cards: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {
@@ -447,7 +449,7 @@ impl Config {
     }
     /// Does anything need the notifications of other programs? If not, nobody reads them.
     pub fn reads_notifications(&self) -> bool {
-        self.home.notifications || self.alerts.in_pill || self.alerts.codes
+        self.home.notifications || self.alerts.cards || self.alerts.codes
     }
     pub fn repair(&mut self) {
         // A language this version does not have, from a newer one or a typo, follows the system.
@@ -495,6 +497,15 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn cards_go_by_the_choice_made_for_the_pill() {
+        assert!(Config::default().alerts.cards && !Config::parse("[alerts]\nin_pill = false").alerts.cards);
+        let mut c = Config::default();
+        c.alerts.cards = false;
+        let text = toml::to_string_pretty(&c).unwrap();
+        assert!(!text.contains("in_pill") && !Config::parse(&text).alerts.cards);
     }
 
     #[test]

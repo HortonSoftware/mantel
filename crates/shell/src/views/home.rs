@@ -406,7 +406,7 @@ pub fn body(ui: &mut Ui) {
                 if let Some((at, n)) = notice {
                     super::module::sender(ui, n, icon);
                     let sh = ui.p.shared();
-                    super::module::notice_buttons(Some(ui), sh, at, n, rect(r.x, below, r.w, 26.0), r.w);
+                    super::module::notice_buttons(ui, sh, at, n, rect(r.x, below, r.w, 26.0), r.w);
                 }
             }
             ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);

@@ -82,17 +82,10 @@ pub fn sender(ui: &Ui, n: &Notice, r: Rect) {
         None => letter(ui.p, &ui.c, &n.source, r),
     }
 }
-/// The buttons of a notice, from the left. `ui`: without one they are only measured. Returns their width, at most `most`.
-pub fn notice_buttons(ui: Option<&mut Ui>, sh: &Shared, at: &ItemRef, n: &Notice, r: Rect, most: f32) -> f32 {
-    let count = n.buttons.len() as f32;
-    let one = |b: &NoticeButton| (sh.measure(&b.label, 12.5, 600, None).0.ceil() + 24.0 + if b.icon.is_some() { 20.0 } else { 0.0 }).min((most - (count - 1.0) * 6.0) / count);
-    let total = n.buttons.iter().map(|b| one(b) + 6.0).sum::<f32>() - 6.0;
-    let Some(ui) = ui else { return total.max(0.0) };
+/// The buttons of a notice, from the left, together at most as wide as `most`.
+pub fn notice_buttons(ui: &mut Ui, sh: &Shared, at: &ItemRef, n: &Notice, r: Rect, most: f32) {
     let c = ui.c;
-    let mut x = r.x;
-    for b in &n.buttons {
-        let r = rect(x, r.y, one(b), r.h);
-        x += r.w + 6.0;
+    for (b, r) in n.buttons.iter().zip(button_places(sh, n, r, most)) {
         let (bg, fg) = match b.role {
             ButtonRole::Primary => (c.accent, c.on_accent),
             ButtonRole::Danger => (c.track, c.bad),
@@ -109,7 +102,18 @@ pub fn notice_buttons(ui: Option<&mut Ui>, sh: &Shared, at: &ItemRef, n: &Notice
         let name = format!("{}: {}", b.label, n.title);
         ui.spot(r, &name, r.h / 2.0, Act::Notice(at.clone(), Some(Ask::new(&at.module, &b.label, &b.action))));
     }
-    total.max(0.0)
+}
+/// Where the buttons of a notice are, from the left edge of `r` on.
+pub fn button_places(sh: &Shared, n: &Notice, r: Rect, most: f32) -> Vec<Rect> {
+    let count = n.buttons.len() as f32;
+    let mut x = r.x;
+    let one = |b: &NoticeButton| {
+        let w = (sh.measure(&b.label, 12.5, 600, None).0.ceil() + 24.0 + if b.icon.is_some() { 20.0 } else { 0.0 }).min((most - (count - 1.0) * 6.0) / count);
+        let place = rect(x, r.y, w, r.h);
+        x += w + 6.0;
+        place
+    };
+    n.buttons.iter().map(one).collect()
 }
 /// What a click on it asks for, if it leads anywhere.
 pub fn notice_ask(at: &ItemRef, n: &Notice) -> Option<Ask> {
@@ -815,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn a_notice_keeps_its_buttons_to_itself_in_the_list_and_in_the_pill() {
+    fn a_notice_keeps_its_buttons_to_itself_in_the_list() {
         let _queue = unsafe {
             let _ = RoInitialize(RO_INIT_SINGLETHREADED);
             CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
@@ -847,19 +851,6 @@ mod tests {
         assert_eq!(rows.len(), 3);
         for s in &spots {
             assert!(matches!(s.act, Act::NotesClear) || rows.iter().any(|r| s.r.x >= r.x && s.r.right() <= r.right() && s.r.y >= r.y && s.r.bottom() <= r.bottom()), "{} {:?}", s.label, s.r);
-        }
-
-        // The same buttons in the pill, which gets taller for them and not wider than for its words.
-        let pill = What::Island(smooth_core::config::Island::Pill);
-        let ctx = Ctx { apps: 4, monitor: 0, w: 1000.0, h: 900.0 };
-        for (id, buttons) in [("a", 3), ("b", 1), ("c", 0)] {
-            let note = as_note(st.notice(&at("demo", id)).unwrap());
-            st.toast = Some(Toast { note, until: std::time::Instant::now() + std::time::Duration::from_secs(60), to: To::Notice(at("demo", id)) });
-            let (w, h) = crate::views::size(&st, &gfx.shared, ctx, &pill);
-            assert!((h > 62.0) == (buttons > 0) && w < 450.0, "{id}: {w} {h}");
-            let o = out(&gfx, &st, &pill);
-            assert_eq!(o.spots.len(), 2 + buttons, "{id}");
-            assert!(o.spots.iter().all(|s| s.r.x >= 0.0 && s.r.right() <= w && s.r.bottom() <= h));
         }
     }
 

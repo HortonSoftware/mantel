@@ -1,4 +1,5 @@
 //! One screen: its two windows, the islands and whatever is open above them.
+use crate::cards::{Mien, CLEAR};
 use crate::clips::Flight;
 use crate::layout;
 use crate::state::*;
@@ -6,9 +7,10 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
+use smooth_compose::glass::fade;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Shape, Thumbs};
 use smooth_core::config::{Edge, Island};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
@@ -126,6 +128,31 @@ pub enum Slot {
     Sheet,
     Pop,
     Bar(Island),
+    /// A notification card, by its number.
+    Card(u64),
+}
+
+/// A notification card on this screen, or the button for all of them. The stack says where it goes.
+struct Out {
+    no: u64,
+    s: Surface,
+    mien: Mien,
+    opacity: f32,
+    /// Where it stood before it left.
+    stood: Rect,
+}
+impl Out {
+    /// On its way out it stays as it is, whatever has become of what it was about.
+    fn going(&self) -> bool {
+        self.opacity <= 0.0
+    }
+    fn what(no: u64) -> What {
+        if no == CLEAR {
+            What::ClearCards
+        } else {
+            What::Card(no)
+        }
+    }
 }
 
 pub struct Overlay {
@@ -140,6 +167,8 @@ pub struct Overlay {
     /// The islands, and what opens above them.
     bars: ContainerVisual,
     panels: ContainerVisual,
+    /// Above both.
+    stack: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
     wall: Option<Layer>,
@@ -156,6 +185,8 @@ pub struct Overlay {
     sheet: Option<Surface>,
     menu: Option<Surface>,
     tip: Option<Surface>,
+    /// From the back to the front.
+    cards: Vec<Out>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
@@ -192,12 +223,13 @@ impl Overlay {
         let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
-        let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let (bars, panels, stack) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
         root.Children()?.InsertAtTop(&touch.visual)?;
         root.Children()?.InsertAtTop(&bars)?;
         root.Children()?.InsertAtTop(&panels)?;
+        root.Children()?.InsertAtTop(&stack)?;
         let o = Overlay {
             ctx: Ctx { apps: 0, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
             m: m.clone(),
@@ -209,6 +241,7 @@ impl Overlay {
             _target: target,
             bars,
             panels,
+            stack,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
             wall: None,
@@ -224,6 +257,7 @@ impl Overlay {
             sheet: None,
             menu: None,
             tip: None,
+            cards: vec![],
             cargo: None,
             target: None,
             leaving: vec![],
@@ -275,6 +309,12 @@ impl Overlay {
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
+        }
+        for c in &mut self.cards {
+            if c.no == CLEAR || st.card(c.no).is_some() {
+                c.s.redo(&cx, &self.style)?;
+                c.s.veil(c.mien.folded, Duration::ZERO)?;
+            }
         }
         self.target = None;
         Ok(())
@@ -449,12 +489,121 @@ impl Overlay {
                 (None, None) => {}
             }
         }
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        for c in self.cards.iter_mut().filter(|c| dirty & views::topics(&c.s.what) != 0 && !c.going() && st.card(c.no).is_some()) {
+            let (what, r) = (c.s.what.clone(), c.s.rect);
+            c.s.fill(&cx, &what, r, dirty)?;
+        }
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
         if self.cargo.is_none() {
             self.pictures(motion);
         }
         self.mask(st);
         Ok(())
+    }
+
+    /// Another face for a card, and other words if they have changed.
+    pub fn card_face(&mut self, st: &State, motion: Motion, no: u64, mien: Mien) -> Result<()> {
+        let sh = self.gfx.shared.clone();
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let Some(c) = self.cards.iter_mut().find(|c| c.no == no) else { return Ok(()) };
+        let what = Out::what(no);
+        if !c.going() && (no == CLEAR || st.card(no).is_some()) {
+            let (w, h) = views::size(st, &sh, cx.ctx, &what);
+            c.s.fill(&cx, &what, rect(c.s.rect.x, c.s.rect.y, w, h), 0)?;
+        }
+        let was = std::mem::replace(&mut c.mien, mien);
+        if was.folded || mien.folded {
+            c.s.veil(mien.folded, if was.folded == mien.folded { Duration::ZERO } else { motion.content_in() })?;
+        }
+        if was.hot != mien.hot {
+            c.s.page.hover(&cx, mien.hot)?;
+        }
+        Ok(())
+    }
+    /// A card sets out, from where to where in pixels of the desktop. `make`: it belongs on this screen.
+    /// Returns whether it is new here.
+    #[allow(clippy::too_many_arguments)]
+    pub fn card_go(&mut self, st: &State, motion: Motion, no: u64, mien: Mien, (from, to): (toast::layout::Pose, toast::layout::Pose), at_once: bool, make: bool) -> Result<bool> {
+        let sh = self.gfx.shared.clone();
+        let (k, what, size) = (self.scale, Out::what(no), (self.m.w as f32, self.m.h as f32));
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: k, lens: &self.lens };
+        let at = |p: &toast::layout::Pose| rect(p.x as f32 - self.m.x as f32, p.y as f32 - self.m.y as f32, p.w as f32, p.h as f32);
+        let shape = |r: Rect| Shape { rect: r, radius: views::radius(&what, r.h / k) * k };
+        let (goal, opacity) = (at(&to), to.o as f32);
+        let time = if at_once { Duration::ZERO } else { motion.popover() };
+        let place = self.cards.iter().position(|c| c.no == no);
+        let Some(i) = place else {
+            if !make || no != CLEAR && st.card(no).is_none() {
+                return Ok(false);
+            }
+            let (w, h) = views::size(st, &sh, cx.ctx, &what);
+            let mut s = Surface::new(&cx, &self.style, size, &what, rect(goal.x / k, goal.y / k, w, h), (0.0, 0.0))?;
+            s.glass.move_to(shape(at(&from)), None)?;
+            s.glass.move_to(shape(goal), if at_once { None } else { motion.panel() })?;
+            self.stack.Children()?.InsertAtTop(&s.glass.root)?;
+            s.glass.show()?;
+            fade(&s.glass.root, Some(if at_once { opacity } else { from.o as f32 }), opacity, time, Duration::ZERO)?;
+            s.veil(mien.folded, Duration::ZERO)?;
+            s.page.hover(&cx, mien.hot)?;
+            let stood = s.rect;
+            self.cards.push(Out { no, s, mien, opacity, stood });
+            return Ok(true);
+        };
+        let c = &mut self.cards[i];
+        c.s.rect = rect(goal.x / k, goal.y / k, c.s.rect.w, c.s.rect.h);
+        // What leaves does not swing.
+        let spring = if opacity <= 0.0 { motion.retreat() } else { motion.panel() };
+        c.s.glass.move_to(shape(goal), spring.filter(|_| !at_once))?;
+        if c.opacity != opacity {
+            c.opacity = opacity;
+            fade(&c.s.glass.root, None, opacity, time, Duration::ZERO)?;
+        }
+        if !c.going() {
+            c.stood = c.s.rect;
+        }
+        Ok(false)
+    }
+    /// The order of the cards, the front one last.
+    pub fn card_order(&mut self, list: &[u64]) {
+        let place = |no: u64| list.iter().position(|n| *n == no);
+        if self.cards.is_empty() {
+            return;
+        }
+        if !self.cards.is_sorted_by_key(|c| place(c.no)) {
+            self.cards.sort_by_key(|c| place(c.no));
+            let _ = self.stack.Children().and_then(|k| {
+                self.cards.iter().try_for_each(|c| {
+                    k.Remove(&c.s.glass.root)?;
+                    k.InsertAtTop(&c.s.glass.root)
+                })
+            });
+        }
+        // Something new is out: over other windows that stay on top.
+        win::raise(self.show);
+    }
+    /// It is gone. Returns whether it was here.
+    pub fn card_gone(&mut self, no: u64) -> bool {
+        let Some(i) = self.cards.iter().position(|c| c.no == no) else { return false };
+        let c = self.cards.remove(i);
+        let _ = self.stack.Children().and_then(|k| k.Remove(&c.s.glass.root));
+        true
+    }
+    /// Where a card is, or was before it set out to leave.
+    pub fn card_spot(&self, no: u64) -> Option<Rect> {
+        self.cards.iter().find(|c| c.no == no).map(|c| c.stood)
+    }
+    pub fn has_cards(&self) -> bool {
+        !self.cards.is_empty()
+    }
+    /// The cards that can be read, for `uia`.
+    pub fn cards(&self) -> impl Iterator<Item = u64> + '_ {
+        self.cards.iter().filter(|c| !c.going() && !c.mien.folded).map(|c| c.no)
+    }
+    /// What is open beyond the bar itself, in units of the interface.
+    pub fn open(&self) -> Vec<Rect> {
+        let grown = self.bar.iter().filter(|b| self.side.shows(b.0) && !matches!(b.1.what, What::Island(_))).map(|b| &b.1);
+        grown.chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()).map(|s| s.rect).collect()
     }
 
     /// The picture of a carried window, if any of it is on this screen.
@@ -655,6 +804,7 @@ impl Overlay {
             Slot::Sheet => self.sheet.as_ref(),
             Slot::Pop => self.pop.as_ref(),
             Slot::Bar(i) => self.bar.iter().find(|b| b.0 == i).map(|b| &b.1),
+            Slot::Card(no) => self.cards.iter().find(|c| c.no == no && !c.going()).map(|c| &c.s),
         }
     }
     /// Do something to a surface that may paint.
@@ -665,6 +815,7 @@ impl Overlay {
             Slot::Sheet => self.sheet.as_mut(),
             Slot::Pop => self.pop.as_mut(),
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
+            Slot::Card(no) => self.cards.iter_mut().find(|c| c.no == no && !c.going()).map(|c| &mut c.s),
         }?;
         Some(f(&cx, surface))
     }
@@ -889,6 +1040,9 @@ impl Overlay {
         };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
+        }
+        for c in &mut self.cards {
+            soon(c.s.tick(now));
         }
         self.leaving.retain_mut(|(s, c)| {
             let t = s.tick(now);

@@ -1,14 +1,12 @@
 //! The bar: the islands and the pill at rest.
 use crate::state::*;
 use crate::ui::*;
-use mantel_protocol::message::ItemRef;
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::Phase;
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Ai, Count, Detail, DiskShows, Island};
 use smooth_core::date::{countdown, minutes, Date};
-use smooth_core::ext::item::Notice;
 use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
@@ -23,12 +21,6 @@ const SHOT_H: f32 = 34.0;
 const SHOT_GAP: f32 = 6.0;
 pub const SHOT_ROUND: f32 = 10.0;
 pub const CODE_SIZE: (f32, f32) = (400.0, 196.0);
-
-/// The pill with a notification, and what buttons below it add.
-const CARD: f32 = 62.0;
-const CARD_BUTTONS: f32 = 32.0;
-/// Its widest text.
-const CARD_TEXT: f32 = 330.0;
 
 /// Lays things out from left to right. Without a painter it only measures.
 pub struct Flow<'u, 'a, 'p> {
@@ -65,21 +57,10 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = if i == Island::Pill { PILL_H } else { H };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, y: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
-}
-pub fn pill_height(st: &State) -> f32 {
-    match st.pill() {
-        Pill::Toast => CARD + if card(st).is_some_and(|c| !c.1.buttons.is_empty()) { CARD_BUTTONS } else { 0.0 },
-        _ => PILL_H,
-    }
-}
-/// The notice of a module that the pill shows.
-fn card(st: &State) -> Option<(&ItemRef, &Notice)> {
-    let Some(Toast { to: To::Notice(at), .. }) = &st.toast else { return None };
-    Some((at, st.notice(at)?))
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
@@ -127,17 +108,6 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
     let w = |s: &'static str| Some((tr(s).to_string(), Act::Toggle(What::Widget(i))));
     match i {
         Island::Pill => Some(match st.pill() {
-            Pill::Toast => {
-                let t = st.toast.as_ref()?;
-                (
-                    format!("{}: {}. {}", t.note.app, t.note.title, t.note.body),
-                    match &t.to {
-                        To::Sender => Act::NoteOpen(t.note.id),
-                        To::Thread(id) => Act::Agent(id.clone()),
-                        To::Notice(at) => Act::Notice(at.clone(), st.notice(at).and_then(|n| super::module::notice_ask(at, n))),
-                    },
-                )
-            }
             Pill::Agents => match st.busy_agents()[..] {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
@@ -673,51 +643,6 @@ fn pill<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, ctx: Ctx) {
                 ui.icon_button(r, gl, l, Act::TimerPause);
             });
             f.gap(8.0);
-        }
-        Pill::Toast => {
-            let Some(Toast { note: n, .. }) = &st.toast else { return };
-            let card = card(st);
-            // Buttons are below the words, and everything else stays where it is without them.
-            let top = |r: Rect| rect(r.x, 0.0, r.w, CARD);
-            f.gap(16.0);
-            f.add(32.0, |ui, r| {
-                let r = top(r);
-                if let Some((_, n)) = card {
-                    return super::module::sender(ui, n, r.center(34.0, 34.0));
-                }
-                match smooth_core::color::Color::parse(&n.body) {
-                    _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
-                    Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
-                    None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
-                    None => ui.p.icon(g::BELL, r, 20.0, c.dim),
-                }
-            });
-            f.gap(13.0);
-            let body = n.body.replace('\n', " · ");
-            let measure = |s: &str, size, weight| f.sh.measure(s, size, weight, None).0;
-            // The icon of a module does not say which app it speaks for.
-            let from = if card.is_some() && !body.is_empty() { measure(&n.app, 11.5, 400).ceil().min(110.0) + 2.0 } else { 0.0 };
-            let title = measure(&n.title, 13.5, 600) + if from > 0.0 { from + 10.0 } else { 0.0 };
-            let buttons = card.map_or(0.0, |(at, n)| super::module::notice_buttons(None, f.sh, at, n, Rect::default(), CARD_TEXT));
-            let w = title.max(measure(&body, 12.5, 400)).max(buttons).clamp(150.0, CARD_TEXT).ceil() + 2.0;
-            let sh = f.sh;
-            f.add(w, |ui, r| {
-                let room = if from > 0.0 { r.w - from - 10.0 } else { r.w };
-                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0, room, 20.0), 13.5, 600, c.text);
-                if from > 0.0 {
-                    ui.right(&n.app, rect(r.right() - from, 11.0, from, 20.0), 11.5, 400, c.faint);
-                }
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
-                if let Some((at, n)) = card {
-                    super::module::notice_buttons(Some(ui), sh, at, n, rect(r.x, 56.0, r.w, 26.0), CARD_TEXT);
-                }
-            });
-            f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                let act = card.map_or(Act::NoteDismiss(n.id), |c| Act::NoticeDismiss(c.0.clone()));
-                ui.icon_button(top(r).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), act);
-            });
-            f.gap(12.0);
         }
         Pill::Shot => {
             let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };

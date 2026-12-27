@@ -70,7 +70,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let rest = if p.kind == Island::Pill { bar::PILL_H } else { bar::H };
         let h = match grown {
             Some((i, s)) if i == p.kind => s.1,
-            _ if p.kind == Island::Pill => bar::pill_height(st),
+            _ if p.kind == Island::Pill => bar::PILL_H,
             _ => bar::H,
         };
         // Panels grow away from the edge.
@@ -79,15 +79,52 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
-/// Keep the whole row clear, even when a notification makes the pill taller.
+/// Keep the whole row clear.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = MARGIN + bar::pill_height(st) + gap;
+    let inset = MARGIN + bar::PILL_H + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
     let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - inset - h } else { inset };
     rect(x, y, w, h)
+}
+
+/// Where notification cards may go on a screen: beside the bar, and out of the way of what is `open`. The stack
+/// keeps `MARGIN` from the edges of it and stands at the right.
+pub fn cards(edge: Edge, ctx: Ctx, open: &[Rect]) -> Rect {
+    let strip = MARGIN + bar::PILL_H;
+    let all = rect(0.0, if edge == Edge::Top { strip } else { 0.0 }, ctx.w, ctx.h - strip);
+    let wide = crate::views::cards::W + 2.0 * MARGIN;
+    let in_the_way = |right: f32| open.iter().filter(move |o| o.x < right && o.right() > right - wide);
+    // In the corner, or to the left of what is there.
+    let right = std::iter::once(ctx.w).chain(open.iter().map(|o| o.x)).filter(|r| *r >= wide && in_the_way(*r).next().is_none()).fold(0.0, f32::max);
+    if right > 0.0 {
+        return rect(0.0, all.y, right, all.h);
+    }
+    // On a narrow screen between that and the other edge, if a card fits there.
+    let (top, bottom) = match edge {
+        Edge::Bottom => (all.y, in_the_way(ctx.w).map(|o| o.y).fold(all.bottom(), f32::min)),
+        Edge::Top => (in_the_way(ctx.w).map(|o| o.bottom()).fold(all.y, f32::max), all.bottom()),
+    };
+    if bottom - top >= 120.0 {
+        rect(0.0, top, ctx.w, bottom - top)
+    } else {
+        all
+    }
+}
+
+/// Those of `guests` that are on this screen and at the end of it where the cards come out.
+pub fn at_the_corner(edge: Edge, ctx: Ctx, guests: impl Iterator<Item = Rect>) -> Vec<Rect> {
+    let on = |g: &Rect| g.x < ctx.w && g.right() > 0.0 && g.y < ctx.h && g.bottom() > 0.0;
+    let near = |g: &Rect| if edge == Edge::Bottom { g.bottom() > ctx.h / 2.0 } else { g.y < ctx.h / 2.0 };
+    guests.filter(|g| on(g) && near(g)).collect()
+}
+/// Where the first card stands when nothing is in the way, as a line at the edge it is next to.
+pub fn card_corner(edge: Edge, ctx: Ctx) -> Rect {
+    let all = cards(edge, ctx, &[]);
+    let w = crate::views::cards::W;
+    rect(all.right() - MARGIN - w, if edge == Edge::Bottom { all.bottom() - MARGIN } else { all.y + MARGIN }, w, 0.0)
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
@@ -213,6 +250,46 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn cards_keep_out_of_the_way() {
+        let wide = crate::views::cards::W + 2.0 * MARGIN;
+        let at = |w: f32, h: f32, edge, open: &[Rect]| cards(edge, Ctx { apps: 0, monitor: 0, w, h }, open);
+        // Beside the bar, on either edge.
+        assert_eq!(at(1920.0, 1080.0, Edge::Bottom, &[]), rect(0.0, 0.0, 1920.0, 1026.0));
+        assert_eq!(at(1920.0, 1080.0, Edge::Top, &[]), rect(0.0, 54.0, 1920.0, 1026.0));
+        // A panel in the middle is not in the way, one in the corner is.
+        assert_eq!(at(1920.0, 1080.0, Edge::Bottom, &[rect(700.0, 300.0, 456.0, 726.0)]).right(), 1920.0);
+        let corner = rect(1528.0, 300.0, 384.0, 720.0);
+        assert_eq!(at(1920.0, 1080.0, Edge::Bottom, &[corner]).right(), 1528.0);
+        // Two next to each other.
+        let two = at(2560.0, 1080.0, Edge::Bottom, &[rect(2160.0, 300.0, 384.0, 720.0), rect(1800.0, 300.0, 300.0, 720.0)]);
+        assert_eq!(two.right(), 1800.0);
+        // No room beside it: above, or below on the other edge.
+        let panel = rect(100.0, 400.0, 600.0, 300.0);
+        assert_eq!(at(800.0, 800.0, Edge::Bottom, &[panel]), rect(0.0, 0.0, 800.0, 400.0));
+        assert_eq!(at(800.0, 1000.0, Edge::Top, &[panel]), rect(0.0, 700.0, 800.0, 300.0));
+        // No room at all: in the corner after all.
+        assert_eq!(at(800.0, 800.0, Edge::Bottom, &[rect(20.0, 20.0, 760.0, 700.0)]).right(), 800.0);
+        for w in [540.0, 1366.0, 1920.0] {
+            assert!(at(w, 768.0, Edge::Bottom, &[rect(w / 2.0 - 250.0, 60.0, 500.0, 640.0)]).right() >= wide);
+        }
+    }
+    #[test]
+    fn cards_make_room_for_those_of_others() {
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let at = |edge, g: &[Rect]| cards(edge, ctx, &at_the_corner(edge, ctx, g.iter().copied())).right();
+        let card = rect(1560.0, 922.0, 340.0, 90.0);
+        assert_eq!(at(Edge::Bottom, &[card]), 1560.0);
+        // The banner of Windows as well, and both.
+        assert_eq!(at(Edge::Bottom, &[card, rect(1524.0, 880.0, 396.0, 152.0)]), 1524.0);
+        // At the other end of the screen, on the left, or on another screen.
+        assert_eq!(at(Edge::Top, &[card]), 1920.0);
+        for g in [rect(1560.0, 20.0, 340.0, 90.0), rect(20.0, 922.0, 340.0, 90.0), rect(3500.0, 922.0, 340.0, 90.0), rect(-360.0, 922.0, 340.0, 90.0)] {
+            assert_eq!(at(Edge::Bottom, &[g]), 1920.0, "{g:?}");
+        }
+        assert_eq!(card_corner(Edge::Bottom, ctx), rect(1540.0, 1018.0, 372.0, 0.0));
+        assert_eq!(card_corner(Edge::Top, ctx), rect(1540.0, 62.0, 372.0, 0.0));
     }
     #[test]
     fn popovers_clear_the_bar_on_both_edges() {

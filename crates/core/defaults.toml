@@ -58,7 +58,7 @@ all_apps = true
 
 [alerts]
 do_not_disturb = false
-in_pill = true
+cards = true
 codes = true
 seconds = 6
 agents = "off"

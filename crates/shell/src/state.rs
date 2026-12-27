@@ -51,6 +51,9 @@ pub enum What {
     Module(ItemRef),
     /// The pill with everything its activity has to say.
     Grown,
+    /// A notification that came out, and the button that takes all of them down.
+    Card(u64),
+    ClearCards,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,6 +213,8 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
+    /// Something was clicked on the card with this number.
+    Card(u64, Tap),
     NotesClear,
     /// A click on a notice of a module, or on one of its buttons.
     Notice(ItemRef, Option<Ask>),
@@ -303,13 +308,32 @@ impl Timer {
     }
 }
 
-/// Something the pill says for a few seconds.
-#[derive(Clone, Debug)]
-pub struct Toast {
+/// A notification that is out for a few seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    /// From 1 to `MOST_CARDS`, then from 1 again.
+    pub no: u64,
     pub note: os::notify::Note,
-    pub until: Instant,
     /// Where a click leads.
     pub to: To,
+    /// What a module has to say, as it is now.
+    pub notice: Option<Notice>,
+}
+/// Screen readers have only so many numbers for what is on a screen.
+pub const MOST_CARDS: u64 = 1000;
+/// Out at the same time. The stack itself shows fewer.
+const CARDS_OUT: usize = 12;
+impl Card {
+    pub fn buttons(&self) -> &[smooth_core::ext::item::NoticeButton] {
+        self.notice.as_ref().map_or(&[], |n| &n.buttons)
+    }
+}
+/// The parts of a card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tap {
+    Open,
+    Dismiss,
+    Button(usize),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
@@ -344,7 +368,6 @@ pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
-    Toast,
     Shot,
     Code,
     Timer,
@@ -407,7 +430,11 @@ pub struct State {
     pub notices: Notices,
     /// Those of Windows and of the modules, as they are shown.
     pub history: Vec<Entry>,
-    pub toast: Option<Toast>,
+    /// The oldest first.
+    pub cards: Vec<Card>,
+    /// Those that left the stack last. A click can be heard of after the card has gone because of it.
+    past: Vec<Card>,
+    last_card: u64,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -511,7 +538,9 @@ impl State {
             notes_denied: false,
             notices: Notices::default(),
             history: vec![],
-            toast: None,
+            cards: vec![],
+            past: vec![],
+            last_card: 0,
             code: None,
             shot: None,
             volume_until: None,
@@ -648,16 +677,11 @@ impl State {
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
-        let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         let going_on = |u: Urgency| self.ext.activity().filter(|a| a.1.urgency == u).map(|a| a.0);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
-        } else if shot.is_some() && shot > toast {
-            // Of these two whichever came last.
+        } else if self.shot.is_some_and(|s| s.until > now) {
             Pill::Shot
-        } else if toast.is_some() {
-            Pill::Toast
         } else if self.code.as_ref().is_some_and(|c| c.until > now) {
             Pill::Code
         } else if let Some(at) = going_on(Urgency::High) {
@@ -726,14 +750,63 @@ impl State {
         let of = |n: &os::notify::Note| n.at.max(0) as u64 * 1000;
         let others: Vec<_> = self.notes.iter().map(|n| Other { id: n.id, app: &n.app, title: &n.title, body: &n.body, time: of(n) }).collect();
         self.history = self.notices.list(&self.ext, &others);
-        // A card goes with its notice, and says what that says now.
-        if let Some(Toast { to: To::Notice(at), .. }) = &self.toast {
-            let now = self.notice(at).map(as_note);
-            match (now, &mut self.toast) {
-                (Some(n), Some(t)) => t.note = n,
-                _ => self.toast = None,
+        // A card goes with what it is about, and says what that says now.
+        let mut cards = std::mem::take(&mut self.cards);
+        cards.retain_mut(|c| match &c.to {
+            To::Notice(at) => {
+                let Some(n) = self.notice(at) else { return false };
+                (c.note, c.notice) = (as_note(n), Some(n.clone()));
+                true
             }
+            To::Sender => c.note.id == 0 || self.notes.iter().any(|n| n.id == c.note.id),
+            To::Thread(_) => true,
+        });
+        self.cards = cards;
+    }
+    /// Let a card come out. Returns its number.
+    pub fn show_card(&mut self, note: os::notify::Note, to: To) -> u64 {
+        // The same one again takes the place of the one before. A program has one balloon at a time, and the bar
+        // says a thing once.
+        let same = |n: &os::notify::Note| n.id == note.id && (n.id != 0 || n.aumid == note.aumid && (!n.aumid.is_empty() || n.app == note.app && n.title == note.title));
+        self.cards.retain(|c| c.to != to || to == To::Sender && !same(&c.note));
+        if self.cards.len() >= CARDS_OUT {
+            self.cards.remove(0);
         }
+        let notice = if let To::Notice(at) = &to { self.notice(at).cloned() } else { None };
+        self.last_card = self.last_card % MOST_CARDS + 1;
+        self.cards.push(Card { no: self.last_card, note, to, notice });
+        self.last_card
+    }
+    /// The stack does not have these any more.
+    pub fn cards_left(&mut self, live: impl Fn(u64) -> bool) {
+        let (stay, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.cards).into_iter().partition(|c| live(c.no));
+        self.cards = stay;
+        self.past.extend(gone);
+        self.past.drain(..self.past.len().saturating_sub(CARDS_OUT));
+    }
+    /// The card that was clicked. It is out no more, and a second click on it counts for nothing.
+    pub fn take_card(&mut self, no: u64) -> Option<Card> {
+        let from = |list: &mut Vec<Card>| list.iter().position(|c| c.no == no).map(|i| list.remove(i));
+        from(&mut self.cards).or_else(|| from(&mut self.past))
+    }
+    pub fn card(&self, no: u64) -> Option<&Card> {
+        self.cards.iter().find(|c| c.no == no)
+    }
+    /// What a click on a card is, in terms of the list. `None`: only that the card goes.
+    pub fn pressed(&self, c: &Card, p: Tap) -> Option<Act> {
+        Some(match (&c.to, p) {
+            (To::Sender, _) if c.note.id == 0 => return None,
+            (To::Sender, Tap::Open) => Act::NoteOpen(c.note.id),
+            (To::Sender, _) => Act::NoteDismiss(c.note.id),
+            (To::Thread(id), Tap::Open) => Act::Agent(id.clone()),
+            (To::Thread(_), _) => return None,
+            (To::Notice(at), Tap::Open) => Act::Notice(at.clone(), c.notice.as_ref().and_then(|n| crate::views::module::notice_ask(at, n))),
+            (To::Notice(at), Tap::Dismiss) => Act::NoticeDismiss(at.clone()),
+            (To::Notice(at), Tap::Button(i)) => {
+                let b = c.buttons().get(i)?;
+                Act::Notice(at.clone(), Some(Ask::new(&at.module, &b.label, &b.action)))
+            }
+        })
     }
     /// One that was not dismissed.
     pub fn notice(&self, at: &ItemRef) -> Option<&Notice> {
@@ -769,13 +842,14 @@ impl State {
             (a, _) => a,
         }
     }
-    /// Whether the card that is out is about this notice, whoever told it.
-    pub fn has_card(&self, at: &ItemRef) -> bool {
-        self.toast.as_ref().is_some_and(|t| match &t.to {
-            To::Notice(a) => a == at,
-            To::Sender => self.twin(at) == Some(t.note.id),
-            To::Thread(_) => false,
-        })
+    /// Take down the card about this notice, whoever told it.
+    pub fn drop_card(&mut self, at: &ItemRef) {
+        let twin = self.twin(at);
+        self.cards.retain(|c| match &c.to {
+            To::Notice(a) => a != at,
+            To::Sender => c.note.id == 0 || twin != Some(c.note.id),
+            To::Thread(_) => true,
+        });
     }
     /// Take a notice out of sight. Returns what its module has to be asked, and the time of the notice.
     pub fn dismiss_notice(&mut self, at: &ItemRef) -> Option<(Ask, u64)> {
@@ -787,7 +861,7 @@ impl State {
     }
 }
 
-/// In the shape of what Windows tells, for the pill.
+/// In the shape of what Windows tells, for a card.
 pub fn as_note(n: &Notice) -> os::notify::Note {
     let body = n.text.clone().unwrap_or_default();
     os::notify::Note { id: 0, app: n.source.clone(), aumid: String::new(), title: n.title.clone(), body, at: (n.time / 1000) as i64, face: None, link: None }
@@ -808,30 +882,87 @@ mod tests {
         };
         let card = |st: &mut State, at: &ItemRef| {
             let note = as_note(st.notice(at).unwrap());
-            st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Notice(at.clone()) });
+            st.show_card(note, To::Notice(at.clone()))
         };
         let on = || News::On([("mail".to_string(), "Mail".to_string())].into());
         let n = at("mail", "n");
         st.ext.hear(on());
         assert_eq!(hear(&mut st, notice("Harbour")), std::slice::from_ref(&n));
-        card(&mut st, &n);
-        assert_eq!((st.pill(), st.unread()), (Pill::Toast, 1));
+        let no = card(&mut st, &n);
+        assert_eq!((st.pill(), st.unread(), no), (Pill::Idle, 1, 1), "the pill stays as it is");
         // It says what the notice says now.
         assert!(hear(&mut st, notice("Harbour plan")).is_empty());
-        assert_eq!(st.toast.as_ref().unwrap().note.title, "Harbour plan");
+        assert_eq!(st.card(no).unwrap().note.title, "Harbour plan");
+        assert_eq!(st.card(no).unwrap().notice.as_ref().unwrap().title, "Harbour plan");
         // Dismissed: the card, the line and the copy that Windows has go at once.
         let (ask, time) = st.dismiss_notice(&n).unwrap();
         assert_eq!((ask.module.as_str(), ask.command.as_str(), ask.input["id"].as_i64(), time), ("mail", "hide", Some(7), 5000));
-        assert!(st.toast.is_none() && st.unread() == 0 && st.dismiss_notice(&n).is_none());
+        assert!(st.cards.is_empty() && st.unread() == 0 && st.dismiss_notice(&n).is_none());
         // The module could not: the line is back, the card is not.
         assert!(st.notices.answered(&n, time, false));
         assert!(hear(&mut st, notice("Harbour plan")).is_empty());
-        assert!(st.toast.is_none() && st.unread() == 1);
+        assert!(st.cards.is_empty() && st.unread() == 1);
         // The module goes, and everything of it.
         card(&mut st, &n);
         st.ext.hear(News::On(Default::default()));
         st.hear_notices(None, 5000);
-        assert!(st.toast.is_none() && st.unread() == 0);
+        assert!(st.cards.is_empty() && st.unread() == 0);
+    }
+    #[test]
+    fn a_card_of_windows_goes_when_its_notification_does() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let note = |id, title: &str| os::notify::Note { id, app: "Mail".into(), aumid: "mail".into(), title: title.into(), body: String::new(), at: 5, face: None, link: None };
+        st.notes = vec![note(4, "Harbour"), note(5, "Tide table")];
+        st.gather();
+        for n in st.notes.clone() {
+            st.show_card(n, To::Sender);
+        }
+        // A balloon and a message of the bar itself are in no list.
+        let own = st.show_card(note(0, "Time is up"), To::Sender);
+        let agent = st.show_card(note(0, "Dark theme"), To::Thread("t".into()));
+        // Dismissed in Windows, on the phone or in the list.
+        st.notes.remove(0);
+        st.gather();
+        assert_eq!(st.cards.iter().map(|c| c.no).collect::<Vec<_>>(), [2, own, agent]);
+        // Told again: in its place, for the whole time.
+        let again = st.show_card(note(5, "Tide table for the week"), To::Sender);
+        assert_eq!(st.cards.iter().map(|c| c.no).collect::<Vec<_>>(), [own, agent, again]);
+        // What a click means.
+        let of = |no, p| st.pressed(st.card(no).unwrap(), p);
+        assert!(matches!(of(again, Tap::Open), Some(Act::NoteOpen(5))) && matches!(of(again, Tap::Dismiss), Some(Act::NoteDismiss(5))));
+        assert!(of(own, Tap::Open).is_none() && of(own, Tap::Dismiss).is_none() && of(agent, Tap::Dismiss).is_none());
+        assert!(matches!(of(agent, Tap::Open), Some(Act::Agent(id)) if id == "t"));
+        // The stack lets go of a card before the click on it is heard.
+        st.cards_left(|no| no != again);
+        assert!(st.card(again).is_none() && st.card(own).is_some());
+        assert!(st.take_card(again).is_some_and(|c| matches!(st.pressed(&c, Tap::Dismiss), Some(Act::NoteDismiss(5)))));
+        assert!(st.take_card(again).is_none() && st.take_card(own).is_some() && st.card(own).is_none());
+        // Never more than there is any use for, and the numbers stay small.
+        for i in 0..MOST_CARDS + 20 {
+            let no = st.show_card(note(6 + i as u32, "More"), To::Sender);
+            assert!((1..=MOST_CARDS).contains(&no));
+        }
+        assert_eq!(st.cards.len(), CARDS_OUT);
+        assert!(st.cards.iter().map(|c| c.no).collect::<HashSet<_>>().len() == CARDS_OUT);
+    }
+    #[test]
+    fn a_card_that_says_the_same_takes_the_place_of_the_last() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let mut show = |id, aumid: &str, title: &str, body: &str| {
+            let app = if aumid.is_empty() { smooth_core::APP } else { "Program" };
+            st.show_card(os::notify::Note { id, app: app.into(), aumid: aumid.into(), title: title.into(), body: body.into(), at: 5, face: None, link: None }, To::Sender);
+            st.cards.iter().map(|c| c.note.body.clone()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(show(0, "", "Copied", "one"), "one");
+        assert_eq!(show(0, "", "Copied", "two"), "two");
+        assert_eq!(show(0, "", "Time is up", "tea"), "two tea");
+        // The balloon of a program, whatever it says now, but not that of another.
+        assert_eq!(show(0, "sync", "Uploading", "1/2"), "two tea 1/2");
+        assert_eq!(show(0, "sync", "Done", "2/2"), "two tea 2/2");
+        assert_eq!(show(0, "backup", "Done", "all"), "two tea 2/2 all");
+        // Notifications are told apart by their number.
+        assert_eq!(show(7, "sync", "Done", "seven"), "two tea 2/2 all seven");
+        assert_eq!(show(8, "sync", "Done", "eight"), "two tea 2/2 all seven eight");
     }
     #[test]
     fn windows_does_not_repeat_what_a_module_tells() {
@@ -855,19 +986,23 @@ mod tests {
         let note = os::notify::Note { id: 4, app: "Mail".into(), aumid: "mail".into(), title: "Harbour".into(), body: String::new(), at: 5, face: None, link: None };
         st.notes = vec![note.clone(), os::notify::Note { id: 5, title: "Tide table".into(), ..note.clone() }];
         st.gather();
-        st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Sender });
+        let no = st.show_card(note, To::Sender);
         assert!(matches!(st.for_both(Act::NoteDismiss(4)), Act::NoteDismiss(4)) && matches!(st.for_both(Act::NoteOpen(4)), Act::NoteOpen(4)));
         // Then the module tells the same.
         st.ext.hear(News::On([("mail".to_string(), "Mail".to_string())].into()));
         let item = serde_json::json!({ "item": "notice", "source": "Mail", "title": "Harbour", "time": 5000, "show": "card", "action": { "command": "open" }, "dismiss": { "command": "hide" } });
         st.ext.hear(News::Items("mail".into(), read(&serde_json::json!({ "n": item }))));
         assert!(st.hear_notices(Some("mail"), 5000).0.is_empty(), "no second card");
-        assert!(st.unread() == 2 && st.has_card(&n) && !st.has_card(&at("mail", "other")));
+        st.drop_card(&at("mail", "other"));
+        assert!(st.unread() == 2 && st.card(no).is_some());
         // Closing it is for both. A click is what a click on the line is, which the module may take as settled or not.
         assert!(matches!(st.for_both(Act::NoteDismiss(4)), Act::NoticeDismiss(a) if a == n));
         assert!(matches!(st.for_both(Act::NoteOpen(4)), Act::Notice(a, Some(ask)) if a == n && ask.command == "open"));
         // The others are only Windows' business.
         assert!(matches!(st.for_both(Act::NoteDismiss(5)), Act::NoteDismiss(5)) && matches!(st.for_both(Act::NoteOpen(5)), Act::NoteOpen(5)));
+        // A click on the line in the list takes the card along.
+        st.drop_card(&n);
+        assert!(st.cards.is_empty());
     }
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
