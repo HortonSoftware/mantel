@@ -40,6 +40,8 @@ pub enum End {
         mode: Mode,
         hear: Hear,
     },
+    /// These were chosen, in this order. It ends like a discarded one, too.
+    Places(Vec<(i32, i32)>),
 }
 type Tell = Rc<dyn Fn(End)>;
 
@@ -135,6 +137,11 @@ pub fn show(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell
 pub fn choose(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, (mode, hear): (Mode, Hear), tell: Tell) -> Result<()> {
     let mut s = session(gfx, shots, windows, pointer());
     (s.mode, s.record) = (mode, Some(hear));
+    open_with(gfx, Front::new(gfx, s, looks.tokens(), looks.glass)?, None, tell)
+}
+/// The same to choose places, beginning with those there are.
+pub fn places(gfx: &Rc<Gfx>, shots: Shots, looks: &Looks, have: &[(i32, i32)], tell: Tell) -> Result<()> {
+    let s = Session::places(shots, measure(gfx), pointer(), have);
     open_with(gfx, Front::new(gfx, s, looks.tokens(), looks.glass)?, None, tell)
 }
 /// Put a picture to draw on in front of everything on the screen of the pointer. The rest is as with [`show`].
@@ -398,10 +405,11 @@ fn end(w: HWND, out: Out) {
                 None => End::Pin(p, a, scale),
             }),
             Out::Record => Ok(End::Record { area: a, mode: s.mode, hear: s.record.unwrap_or_default() }),
+            Out::Places => Ok(End::Places(s.chosen_places())),
             _ => Ok(End::Discarded),
         };
         if let Ok(end) = &end {
-            o.now = if matches!(end, End::Discarded | End::Record { .. }) { Now::Over } else { Now::Waiting { hidden: false } };
+            o.now = if matches!(end, End::Discarded | End::Record { .. } | End::Places(_)) { Now::Over } else { Now::Waiting { hidden: false } };
         }
         Some((o.tell.clone(), end))
     });

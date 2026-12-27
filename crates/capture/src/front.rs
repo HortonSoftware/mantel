@@ -150,7 +150,7 @@ impl Front {
             Do::Save => Some("Ctrl+S".into()),
             Do::SaveAs => Some("Ctrl+Shift+S".into()),
             Do::Pin => Some("Ctrl+P".into()),
-            Do::Record => Some("Enter".into()),
+            Do::Record | Do::Places => Some("Enter".into()),
             Do::Discard => Some("Esc".into()),
             _ => None,
         };
