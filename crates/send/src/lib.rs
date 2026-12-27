@@ -5,26 +5,28 @@
 //! - [`talk`]: the conversation through the mailbox server. [`transit`]: the line on which the files go.
 //! - [`parcel`]: what is sent. [`zip`]: folders on the way. [`place`]: names, and where things are put.
 //! - [`engine`]: a whole transfer. [`stop`]: ending it from elsewhere. [`why`]: how it can fail.
+//! - [`clip`]: the code on the clipboard, and picking files.
 //! - [`post`]: what goes on at the moment. [`show`]: what the bar gets. [`module`]: the commands. [`window`]: the one window.
 //!
 //! Nothing here writes a log, and nothing listens: all lines go out from here.
 
+pub mod clip;
 pub mod code;
 pub mod engine;
 #[cfg(test)]
 mod fake;
 pub mod keys;
-// pub mod module;
+pub mod module;
 pub mod parcel;
 pub mod place;
-// pub mod post;
-// pub mod show;
+pub mod post;
+pub mod show;
 pub mod socket;
 pub mod stop;
 pub mod talk;
 pub mod transit;
 pub mod why;
-// pub mod window;
+pub mod window;
 pub mod zip;
 
 /// The id in the manifest.

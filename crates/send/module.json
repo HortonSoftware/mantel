@@ -1,0 +1,40 @@
+{
+  "id": "send",
+  "name": "Send Files",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-send.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "open", "about": "Opens the window for sending or receiving.", "input": { "type": "object", "properties": { "page": { "enum": ["send", "receive"] } } } },
+    {
+      "name": "send",
+      "about": "Sends files and folders, and answers with the code for the other side.",
+      "input": { "type": "object", "required": ["paths"], "additionalProperties": false, "properties": { "paths": { "type": "array", "items": { "type": "string", "minLength": 1 } } } },
+      "sensitive": true
+    },
+    {
+      "name": "receive",
+      "about": "Looks who is sending with a code, and answers with what is offered. Nothing is saved before accept.",
+      "input": { "type": "object", "required": ["code"], "additionalProperties": false, "properties": { "code": { "type": "string", "minLength": 1, "maxLength": 300 } } },
+      "sensitive": true
+    },
+    { "name": "accept", "about": "Saves what is offered.", "input": { "type": "object" } },
+    { "name": "refuse", "about": "Says no to what is offered.", "input": { "type": "object" } },
+    { "name": "cancel", "about": "Stops sending or receiving.", "input": { "type": "object", "required": ["what"], "properties": { "what": { "enum": ["send", "receive"] } } } },
+    { "name": "copy_code", "about": "Copies the code for the other side.", "input": { "type": "object" } },
+    { "name": "show", "about": "Shows what was received in its folder.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "hide", "about": "Takes a notice away. The file stays.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } }
+  ],
+  "events": [{ "name": "items", "about": "What is on its way, and what has arrived." }],
+  "settings": [
+    { "key": "folder", "title": "Folder for received files", "about": "Empty: Downloads.", "value": { "type": "string", "maxLength": 1000 }, "default": "" },
+    { "key": "mailbox", "title": "Mailbox server", "about": "Both sides need the same one.", "value": { "type": "string", "maxLength": 300 }, "default": "ws://relay.magic-wormhole.io:4000/v1" },
+    { "key": "relay", "title": "Relay", "value": { "type": "string", "maxLength": 300 }, "default": "transit.magic-wormhole.io:4001" }
+  ],
+  "shortcuts": [{ "id": "open", "title": "Send Files", "command": "open" }],
+  "needs": [
+    { "what": "network", "why": "To reach the other side and the two servers." },
+    { "what": "clipboard", "why": "To copy the code." }
+  ]
+}
