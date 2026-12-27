@@ -26,6 +26,8 @@ pub const SIZES: [(Size, &str, &str); 4] = [(Size::Windows, "Windows", "Windows"
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub on: bool,
+    /// Also if a style or colour of the pointer is chosen in the accessibility settings of Windows.
+    pub instead: bool,
     pub colour: Colour,
     pub size: Size,
 }
@@ -34,6 +36,7 @@ impl Settings {
         let word = |k: &str| v[k].as_str().unwrap_or_default();
         Settings {
             on: v["on"].as_bool().unwrap_or(false),
+            instead: v["instead"].as_bool().unwrap_or(false),
             colour: COLOURS.iter().find(|c| c.1 == word("colour")).map_or_else(Default::default, |c| c.0),
             size: SIZES.iter().find(|s| s.1 == word("size")).map_or_else(Default::default, |s| s.0),
         }
@@ -115,12 +118,17 @@ pub fn look(s: &Settings, f: &Facts) -> Look {
     };
     Look { colours, size: ((base * f.dpi.max(96) + 48) / 96).min(MOST), still: f.still }
 }
+/// Whether [`Settings::instead`] makes a difference right now, so that the window asks for it.
+pub fn offered(s: &Settings, f: &Facts) -> bool {
+    s.on && f.own && !f.contrast && !f.remote
+}
 pub fn decide(s: &Settings, f: &Facts) -> State {
     match () {
         _ if !s.on => State::Off,
         _ if f.contrast => State::Away(Why::Contrast),
-        _ if f.own => State::Away(Why::Own),
+        // Before the style, because for that there is a choice.
         _ if f.remote => State::Away(Why::Remote),
+        _ if f.own && !s.instead => State::Away(Why::Own),
         _ => State::On(look(s, f)),
     }
 }
@@ -141,6 +149,21 @@ mod tests {
         assert_eq!(decide(&Settings::default(), &Facts { own: true, ..f }), State::Off);
     }
     #[test]
+    fn ours_replace_the_style_of_windows_only_if_the_person_says_so() {
+        let f = Facts { own: true, base: 48, dpi: 144, ..Facts::default() };
+        let (asked, instead) = (Settings { on: true, ..Settings::default() }, Settings { on: true, instead: true, ..Settings::default() });
+        assert_eq!(decide(&asked, &f), State::Away(Why::Own));
+        assert_eq!(decide(&instead, &f), State::On(Look { colours: Colours::WHITE, size: 72, still: false }), "and the size of Windows is followed");
+        assert_eq!(decide(&instead, &Facts { contrast: true, ..f }), State::Away(Why::Contrast));
+        assert_eq!(decide(&instead, &Facts { remote: true, ..f }), State::Away(Why::Remote));
+        assert_eq!(decide(&Settings { on: false, ..instead }, &f), State::Off, "alone it switches nothing on");
+        assert_eq!(decide(&instead, &Facts { own: false, ..f }), decide(&asked, &Facts { own: false, ..f }));
+        // It can be given and taken back in the same place, and is not asked where it would change nothing.
+        assert!(offered(&asked, &f) && offered(&instead, &f));
+        assert!(![Facts { contrast: true, ..f }, Facts { remote: true, ..f }, Facts { own: false, ..f }].iter().any(|f| offered(&asked, f)));
+        assert!(!offered(&Settings::default(), &f));
+    }
+    #[test]
     fn the_size_follows_windows_and_the_screen() {
         let size = |size, base, dpi| look(&Settings { on: true, size, ..Settings::default() }, &Facts { base, dpi, ..Facts::default() }).size;
         assert_eq!([96, 120, 144, 168, 192, 288].map(|d| size(Size::Windows, 32, d)), [32, 40, 48, 56, 64, 96]);
@@ -151,8 +174,8 @@ mod tests {
     }
     #[test]
     fn settings_that_make_no_sense_are_the_first_ones() {
-        assert_eq!(Settings::read(&json!({ "on": true, "colour": "accent", "size": "larger" })), Settings { on: true, colour: Colour::Accent, size: Size::Larger });
-        assert_eq!(Settings::read(&json!({ "on": "yes", "colour": 3 })), Settings::default());
+        assert_eq!(Settings::read(&json!({ "on": true, "instead": true, "colour": "accent", "size": "larger" })), Settings { on: true, instead: true, colour: Colour::Accent, size: Size::Larger });
+        assert_eq!(Settings::read(&json!({ "on": "yes", "instead": 1, "colour": 3 })), Settings::default());
         assert_eq!(Settings::read(&json!({})), Settings::default());
     }
 }

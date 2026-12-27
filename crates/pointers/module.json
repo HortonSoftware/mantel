@@ -9,6 +9,7 @@
   "events": [{ "name": "items", "about": "The line in the menu that opens the window." }],
   "settings": [
     { "key": "on", "title": "Use these pointers", "value": { "type": "boolean" }, "default": false },
+    { "key": "instead", "title": "Use instead of your Windows pointer style", "value": { "type": "boolean" }, "default": false },
     { "key": "colour", "title": "Colour", "value": { "enum": ["white", "black", "accent"] }, "default": "white" },
     { "key": "size", "title": "Size", "value": { "enum": ["Windows", "normal", "large", "larger"] }, "default": "Windows" }
   ],
