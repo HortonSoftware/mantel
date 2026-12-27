@@ -1,0 +1,83 @@
+# Google
+
+Calendar, Tasks and Gmail through your own Google project. Only the Google account that made the project can sign in with it.
+
+## Set up
+
+1. Click *Set up* in the Google panel, then *Create a project*. The browser opens
+   <https://console.cloud.google.com/auth/overview/personal>. Sign in there with the account whose mail and calendar you want.
+2. Choose a project, or leave the name of the new one as it is. The choice of Personal mode cannot be taken back for that project,
+   so do not take one that you use for something else.
+3. Application type: **Desktop app**. Leave the box about AI agents empty.
+4. Accept the terms and click **Continue**.
+5. *OAuth client created* shows the client ID and the client secret. Google shows the secret only this once. Copy both, or click the
+   download and copy the text of the file: pasted into either field in Mantel it fills both.
+6. If Google says that an API could not be enabled, switch these on in the same project:
+   [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com),
+   [Google Tasks API](https://console.cloud.google.com/apis/library/tasks.googleapis.com),
+   [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com).
+7. Click **Sign in** in Mantel, choose the same account, and leave all boxes ticked. A box that you clear leaves out that part.
+
+## When something is wrong
+
+| It says | Do this |
+| --- | --- |
+| *Google has ended the sign-in* | Sign in again. Changes that were still on their way are kept for the same account. It happens when you withdraw the access, sometimes with a new password, and after six months without use. |
+| *Google does not know the client ID and secret* | *Set up*, and enter them once more. The secret is lost: open the client under [Clients](https://console.cloud.google.com/auth/clients), add another secret, then delete the old one. |
+| *… is not switched on in your Google project* | Step 6. It can take a few minutes; Mantel looks again within the hour, or when it is told to refresh. |
+| *… was not allowed* | *Sign in again*, and leave the box ticked. |
+| The browser says that the client is for another user | You are signed in there with another account than the one that made the project. |
+
+An account of a company or school may not be allowed to do this. That is up to its administrator.
+
+## Sign out
+
+*Sign out* withdraws the access at Google and deletes the sign-in and all that is kept, also changes that Google has not got yet. The
+client ID and secret stay for the next time; `sign_out` with `{"client": true}` deletes them, too. To be rid of all of it, also delete the project in the
+Google console.
+
+If Google could not be told, the access can be removed at <https://myaccount.google.com/connections>.
+
+## What it may do and what it keeps
+
+| Permission | For |
+| --- | --- |
+| `calendar.events` | seeing and changing events |
+| `calendar.calendarlist.readonly` | which calendars there are, and their usual reminders |
+| `tasks` | seeing and changing tasks |
+| `gmail.modify` | seeing mail, marking it read, archiving. It would also allow sending; Mantel has no code for that. |
+
+On the disk, each protected by Windows for your user: `client.dat` (client ID and secret), `account.dat` (the sign-in), and `state.dat`:
+the address of the account, how far the mail was heard, the ids of mails with a notice and of dismissed reminders, and changes that
+Google has not confirmed. Mails, events and tasks are only in memory. There is no log.
+
+## How it works
+
+- **How often it asks.** Every 30 seconds while the panel is open, every 2 minutes while something of it is visible, every 15 minutes
+  otherwise, each time a little earlier or later. Not at all when nobody is signed in or Windows says that there is no internet. When
+  Google asks for a pause it gets it, whatever is clicked.
+- **Hearing what is different.** Calendar: `syncToken`; 410 leads to a full look. Tasks: `updatedMin`, with deleted and hidden ones.
+  Gmail: `history.list`; 404 leads to a full look. The next 13 days of the calendar are known, and the 25 newest unread mails.
+- **Changes made here** show at once. Each is written down before it is sent. If the answer is lost, Google is asked whether it was
+  done, and only if not it is sent again, five times at most. A new event has an id from here, so it cannot come twice. A new task cannot
+  have one; it is found by its name and day among those that were not there before.
+- **Changed on both sides.** Different fields: both stay. The same time or title of an event: Google's stays, and a notice says so. The
+  same field of a task: the last one wins, for Google offers nothing better there.
+- **Events with guests** are not changed from here, for that would concern others.
+- **Tasks have no time.** Google throws it away, so there are no reminders for them.
+- **Dismissing a mail notice** only hides it. *Mark read* is a button of its own. What is read elsewhere loses its notice at the next
+  look.
+
+## Checked against
+
+The pages of Google, read on 26 December 2026:
+[sign-in for desktop programs](https://developers.google.com/identity/protocols/oauth2/native-app),
+[Personal mode](https://support.google.com/cloud/answer/15544987),
+[Calendar sync](https://developers.google.com/workspace/calendar/api/guides/sync) and
+[quota](https://developers.google.com/workspace/calendar/api/guides/quota),
+[Tasks](https://developers.google.com/workspace/tasks/reference/rest/v1/tasks/list),
+[Gmail sync](https://developers.google.com/workspace/gmail/api/guides/sync) and
+[quota](https://developers.google.com/workspace/gmail/api/reference/quota).
+
+Still to be seen with a real account, because these pages do not say: whether Personal mode switches on all three APIs by itself, and
+whether the pages that a click on a mail opens are the right ones.
