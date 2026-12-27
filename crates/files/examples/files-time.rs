@@ -12,18 +12,28 @@
 //!   after. The time is that of the last change; the waiting after it is not counted.
 //! - Both read each folder with the file cache full, since the files were listed before the first round. A disk just started is slower.
 //! - Icons that come later are in neither.
+//! - Ours leaves the folder before on view for up to 100 ms, so that one that is read quickly comes whole. First and all are the same then.
 //!
 //! What cannot be compared: a window of Explorer has much more than this view (tabs, address, tree, ribbon), so opening a real one
 //! takes longer than theirs here. Their list also reads what its columns want, and asks extensions that are installed here.
-use mantel_files::seen::{Disk, Folder, How, Item, Order, Seen, Told};
+use mantel_files::made::Fixed;
+use mantel_files::out::Told as Hands;
+use mantel_files::page::{Do, Page};
+use mantel_files::seen::{Disk, Folder, How, Order, Place, Told};
+use mantel_files::window::{Parts, Shared};
+use mantel_files::{disk, pictures, words};
+use mantel_kit::compose::Gfx;
+use mantel_kit::shapes::color::rgb;
+use mantel_kit::window::{title_area, App, Handle, Options};
+use mantel_kit::{offscreen, Act, State, Tokens, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -37,7 +47,7 @@ use windows::Win32::System::StationsAndDesktops::*;
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_STREAM};
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -49,59 +59,84 @@ const COUNTS: [usize; 4] = [100, 1_000, 10_000, 50_000];
 const REST: usize = 10;
 const GIVE_UP: Duration = Duration::from_secs(20);
 
-// ---------------------------------------------------------------------------------------------------------------------------------
-// JOIN HERE. The real parts go in, and nothing else in this file has to change:
-//   disk: Box::new(mantel_files::disk::Real::new()),
-//   paint: the window's own view of this `Seen` through mantel_kit::offscreen::picture, at 1000 x 700. Make Gfx, tokens and state before
-//          the closure, and have it return only when the pixels are there.
-//   name: "ours", and `real: true`.
-fn parts() -> Ours {
-    Ours { name: "stand-in", real: false, disk: Box::new(Plain), paint: Box::new(|_| {}) }
-}
-// ---------------------------------------------------------------------------------------------------------------------------------
-
+/// Ours: the page of the window with the real disk and the real icons, painted into pixels that are read back. The window hands the same
+/// view to the compositor instead, which takes less.
 struct Ours {
-    name: &'static str,
-    real: bool,
-    disk: Box<dyn Disk>,
-    paint: Box<dyn FnMut(&Seen)>,
+    page: Page,
+    st: State,
+    gfx: Rc<Gfx>,
+    tokens: Tokens,
+    size: (f32, f32),
+    scale: f32,
+    new: Receiver<()>,
 }
-
-/// Lists and sorts on a thread, and watches nothing.
-struct Plain;
-struct PlainFolder(Arc<Mutex<Arc<Seen>>>);
-impl Folder for PlainFolder {
-    fn seen(&self) -> Arc<Seen> {
-        self.0.lock().unwrap().clone()
-    }
-    fn order(&self, _: Order) {}
-    fn again(&self) {}
-}
-impl Disk for Plain {
+/// The disk, and it is also heard here when something is new.
+struct Heard(disk::Real, SyncSender<()>);
+impl Disk for Heard {
     fn open(&self, path: PathBuf, order: Order, told: Told) -> Box<dyn Folder> {
-        let at = Arc::new(Mutex::new(Arc::new(Seen { items: Arc::default(), how: How::Reading, version: 0 })));
-        let to = at.clone();
-        std::thread::spawn(move || {
-            let sorted = |mut all: Vec<Item>| {
-                all.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| logical(&a.name, &b.name)));
-                Arc::new(all)
-            };
-            let tell = |items, how, version| {
-                *to.lock().unwrap() = Arc::new(Seen { items, how, version });
-                told();
-            };
-            let mut all = vec![];
-            for (name, m) in listed(&path).into_iter().flatten().filter(|(_, m)| order.hidden || m.file_attributes() & 6 == 0) {
-                let (a, folder) = (m.file_attributes(), m.is_dir());
-                let size = if folder { 0 } else { m.len() };
-                all.push(Item { name, folder, link: a & 0x400 != 0, hidden: a & 6 != 0, away: a & 0x40_0000 != 0, size, changed: m.last_write_time() });
-                if all.len() == 200 {
-                    tell(sorted(all.clone()), How::Reading, 1);
+        let to = self.1.clone();
+        let both = move || {
+            told();
+            let _ = to.try_send(());
+        };
+        self.0.open(path, order, Arc::new(both))
+    }
+}
+impl Ours {
+    fn new(order: Order) -> Result<Ours> {
+        let (to, new) = sync_channel(1);
+        let make = |_| Parts { disk: Arc::new(Heard(disk::Real::new(), to)), places: Arc::new(Fixed::some()), pictures: Box::new(|told| Arc::new(pictures::Real::new(told))) };
+        let shared = Shared::new(None, make);
+        shared.keep(|k| k.order = order);
+        // SAFETY: only reads.
+        let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+        let page = Page::new(shared, Arc::default(), Arc::new(Hands::default()), Place::Start);
+        let mut o = Ours { page, st: State::default(), gfx: Gfx::new()?, tokens: Tokens::new(true, rgb(0x8b7cff)), size: (1000.0 / scale, 700.0 / scale), scale, new };
+        o.paint()?;
+        Ok(o)
+    }
+    fn paint(&mut self) -> Result<()> {
+        self.page.before(&mut self.st, Handle::default());
+        let (page, size) = (&mut self.page, self.size);
+        let now = words::now() / 10_000;
+        offscreen::picture(&self.gfx, &self.tokens, &mut self.st, size, self.scale, now, &|_| {}, &mut |ui| {
+            let area = title_area(ui, size, "Files", &Options::default().words, false, true);
+            page.view(ui, area)
+        })
+        .map(drop)
+    }
+    fn open(&mut self, path: &Path, check: bool) -> Result<Round> {
+        let mut r = Round::default();
+        while self.new.try_recv().is_ok() {}
+        let start = Instant::now();
+        let value = Some(Value::Text(path.to_string_lossy().into_owned()));
+        self.page.act(Act { id: "path".into(), action: Do::Path, value }, &mut self.st, Handle::default());
+        loop {
+            self.paint()?;
+            let v = self.page.on_view();
+            if v.folder() == Some(path) {
+                let took = start.elapsed();
+                r.count = v.items.len();
+                if r.count > 0 {
+                    r.first.get_or_insert(took);
+                }
+                if v.how == How::Ready {
+                    r.all = Some(took);
+                    break;
                 }
             }
-            tell(sorted(all), How::Ready, 2);
-        });
-        Box::new(PlainFolder(at))
+            if start.elapsed() > GIVE_UP {
+                r.notes.push("never ready");
+                break;
+            }
+            // As in the window: painted when something is new, or when the folder before has been left on view for long enough.
+            let _ = self.new.recv_timeout(Duration::from_millis(100));
+        }
+        let v = self.page.on_view();
+        if check && !in_order(r.count, |i| v.items.get(i).map(|x| (x.folder, x.name.clone()))) {
+            r.notes.push("not in the order expected");
+        }
+        Ok(r)
     }
 }
 
@@ -120,40 +155,6 @@ struct Round {
     all: Option<Duration>,
     count: usize,
     notes: Vec<&'static str>,
-}
-
-fn ours(o: &mut Ours, path: &Path, order: Order, check: bool) -> Round {
-    let (to, new) = sync_channel(1);
-    let told: Told = Arc::new(move || {
-        let _ = to.try_send(());
-    });
-    let mut r = Round::default();
-    let mut painted = None;
-    let start = Instant::now();
-    let folder = o.disk.open(path.to_owned(), order, told);
-    let seen = loop {
-        let s = folder.seen();
-        let ready = s.how == How::Ready;
-        if (ready || r.first.is_none() && !s.items.is_empty()) && painted != Some(s.version) {
-            (o.paint)(&s);
-            painted = Some(s.version);
-            r.first.get_or_insert(start.elapsed());
-        }
-        if ready {
-            r.all = Some(start.elapsed());
-            break s;
-        }
-        if matches!(s.how, How::Failed(_)) || start.elapsed() > GIVE_UP {
-            r.notes.push("never ready");
-            break s;
-        }
-        let _ = new.recv_timeout(Duration::from_millis(5));
-    };
-    r.count = seen.items.len();
-    if check && !in_order(r.count, |i| seen.items.get(i).map(|x| (x.folder, x.name.clone()))) {
-        r.notes.push("not in the order expected");
-    }
-    r
 }
 
 /// Looks at neighbours all over the list, about 200 of them.
@@ -250,7 +251,7 @@ impl IExplorerBrowserEvents_Impl for Watch_Impl {
 
 /// What must hold still before a folder counts as there.
 #[derive(PartialEq, Default)]
-struct State {
+struct Still {
     count: usize,
     listed: bool,
     ends: Vec<OsString>,
@@ -281,7 +282,7 @@ impl Theirs {
     fn open(&self, path: &Path, count: usize, check: bool) -> Result<Round> {
         self.made.forget();
         let mut r = Round::default();
-        let (mut last, mut changed) = (State::default(), Instant::now());
+        let (mut last, mut changed) = (Still::default(), Instant::now());
         let mut view: Option<(IFolderView2, HWND)> = None;
         // SAFETY: calls into objects of this thread.
         unsafe {
@@ -308,7 +309,7 @@ impl Theirs {
                             r.first = Some(start.elapsed());
                         }
                     }
-                    let mut now = State { count: n, listed: self.made.listed.borrow().get(), ends: vec![] };
+                    let mut now = Still { count: n, listed: self.made.listed.borrow().get(), ends: vec![] };
                     // Only at the end, to leave it in peace while it works.
                     if now.listed || n == count {
                         now.ends = [0, n / 2, n.saturating_sub(1)].iter().filter_map(|i| Some(name(v, *i)?.1)).collect();
@@ -463,6 +464,10 @@ fn make(dir: &Path, count: usize) {
 }
 
 fn main() {
+    // The icons of ours come from this program once more.
+    if pictures::helper::asked() {
+        pictures::helper::run();
+    }
     if let Some(dir) = std::env::var_os(PART) {
         return measure(Path::new(&dir)).expect("the view of files works");
     }
@@ -540,10 +545,10 @@ fn measure(dir: &Path) -> Result<()> {
     mantel_kit::window::prepare_process();
     // SAFETY: once, for this thread.
     unsafe { OleInitialize(None)? };
+    let _drawing = mantel_kit::system::prepare_thread()?;
     let only = std::env::args().any(|a| a == "--theirs");
-    let mut mine = (!only).then(parts);
     let (hidden, system) = shown();
-    let order = Order { hidden, ..Default::default() };
+    let mut mine = if only { None } else { Some(Ours::new(Order { hidden, ..Default::default() })?) };
     // This also fills the file cache for both.
     let count = |p: &Path| listed(p).map_or(0, |l| l.filter(|(_, m)| m.file_attributes() & 2 == 0 || hidden && (system || m.file_attributes() & 4 == 0)).count());
     let mut folders: Vec<(String, PathBuf, usize)> = COUNTS.iter().map(|n| (format!("{n} files"), dir.join(n.to_string()), 6)).collect();
@@ -560,11 +565,8 @@ fn measure(dir: &Path) -> Result<()> {
     let r = theirs.open(&rest, REST, false)?;
     println!("The very first folder of the process ({REST} files), all, ms: Explorer's view {} (and {} to make it)", ms(r.all), ms(Some(made)));
     if let Some(o) = &mut mine {
-        let r = ours(o, &rest, order, false);
-        println!("  {}: {}", o.name, ms(r.all));
-        if !o.real {
-            println!("  The stand-in is no part of the program and paints nothing: its numbers say nothing about ours.");
-        } else if cfg!(debug_assertions) {
+        println!("  ours: {}", ms(o.open(&rest, false)?.all));
+        if cfg!(debug_assertions) {
             println!("  Ours is not optimised in this build. Use --release.");
         }
     }
@@ -578,7 +580,8 @@ fn measure(dir: &Path) -> Result<()> {
             for who in [i % 2, 1 - i % 2] {
                 if who == 0 {
                     if let Some(o) = &mut mine {
-                        a.push(ours(o, path, order, i == 0));
+                        a.push(o.open(path, i == 0)?);
+                        o.open(&rest, false)?;
                     }
                 } else {
                     b.push(theirs.open(path, expected, i == 0)?);
@@ -587,7 +590,7 @@ fn measure(dir: &Path) -> Result<()> {
                 }
             }
         }
-        for (who, all) in [(mine.as_ref().map_or("", |o| o.name), &a), ("Explorer's view", &b)] {
+        for (who, all) in [("ours", &a), ("Explorer's view", &b)] {
             let Some(one) = all.first() else { continue };
             let some = |f: fn(&Round) -> Option<Duration>| {
                 let mut later: Vec<_> = all[1..].iter().filter_map(f).collect();

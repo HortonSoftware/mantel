@@ -20,5 +20,7 @@ In Start, "Files", the names of folders and drives, and a typed path open a wind
 - `view.rs` is how it looks. Only what is near the view is painted, and names that had to be cut are remembered. Nothing walks through all items for a painting; a press or a change may.
 - `window.rs` gives each window a thread, which ends with it. Without a window the module only waits for Core.
 - `out.rs` is what leaves the window. Files are opened by a second start of the program outside of Core's job, with `ShellExecuteEx`, so Windows asks about files from the web as it does in Explorer. That one gets the paths on its standard input and goes when it has handed them over. More than ten at once are asked about first.
+- Icons and thumbnails come from a process of their own, which is the program once more with `--pictures`. The handlers of other programs run in there; one that hangs or crashes takes only that process along. It goes when nothing was wanted for a while. Files that are not on this PC, or on a server, are never opened for a picture.
 - `made.rs` has made-up folders for tests and pictures.
-- `cargo run -p mantel-files --example files-pics -- <folder>` makes pictures of the window without one, and `-- --measure` scrolls through a hundred thousand files and says what that takes.
+- `cargo run -p mantel-files --example files-pics -- <folder>` makes pictures of the window without one, `-- --real <folder>` does so with folders and icons of this PC, and `-- --measure` scrolls through a hundred thousand files and says what that takes.
+- `cargo run --release -p mantel-files --example files-time -- <folder for scratch files>` measures how long a folder takes, ours and Explorer's view in turn, on a desktop that nobody sees.

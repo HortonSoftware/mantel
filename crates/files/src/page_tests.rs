@@ -437,6 +437,40 @@ fn headings_put_it_in_order_and_a_grid_shows_the_same() {
     assert!(d.rec.spots.iter().any(|s| s.name == "Harbour, 8 items"), "a screen reader knows how many there are");
 }
 #[test]
+fn an_order_that_changes_nothing_does_not_move_the_list_later() {
+    let mut d = Desk::new(r"C:\Harbour\Ropes");
+    let list = d.page.list();
+    d.st.scroll_to(list, 900.0);
+    d.paint();
+    // All are of one kind, so nothing new comes for this.
+    d.click("Sort by kind", NONE);
+    assert_eq!(d.st.scroll(list), 0.0);
+    d.st.scroll_to(list, 900.0);
+    d.paint();
+    d.disk.change(r"C:\Harbour\Ropes", |a| a.push(item("rope 900.txt", 1, 1)));
+    d.paint();
+    assert!(d.page.shown.count() == 501 && d.st.scroll(list) > 800.0, "{}", d.st.scroll(list));
+}
+#[test]
+fn a_drive_that_comes_is_looked_for() {
+    #[derive(Default)]
+    struct Counts(Mutex<usize>);
+    impl Places for Counts {
+        fn all(&self) -> Arc<Vec<Shortcut>> {
+            Arc::default()
+        }
+        fn again(&self) {
+            *lock(&self.0) += 1;
+        }
+    }
+    let places = Arc::new(Counts::default());
+    let shared = Shared::new(None, |_| Parts { disk: Arc::new(Folders::default()), places: places.clone(), pictures: Box::new(|_| Arc::new(Blind)) });
+    let mut p = Page::new(shared, Arc::default(), Arc::new(out::Told::default()), Place::Folder(r"C:\".into()));
+    let before = *lock(&places.0);
+    p.devices();
+    assert_eq!(*lock(&places.0), before + 1);
+}
+#[test]
 fn what_is_pulled_out_is_what_is_chosen() {
     let mut d = Desk::new(r"C:\Harbour");
     d.click("boat.txt", NONE);

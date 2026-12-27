@@ -58,6 +58,8 @@ pub trait App: 'static {
     }
     /// The window can be seen now, or not any more because it was minimised or hidden. While it cannot, the view is not called.
     fn seen(&mut self, _yes: bool) {}
+    /// A drive or a device has come or gone.
+    fn devices(&mut self) {}
     /// Put what paints itself, such as a video, into this visual, in pixels, with `scale` of them to a unit. Called after each view.
     fn guests(&mut self, _gfx: &Rc<Gfx>, _place: &ContainerVisual, _scale: f32) {}
     /// A context menu is wanted for something, at this point. Show it with [`Ui::popup`].
@@ -166,10 +168,15 @@ fn unpack(w: usize) -> Option<Look> {
     on(1).then(|| Look { theme: if on(2) { Theme::Dark } else { Theme::Light }, accent: Accent([r, g, b]), reduced_motion: on(4), transparency: on(8) })
 }
 
+/// What Windows says with WM_DEVICECHANGE: DBT_DEVICEARRIVAL and DBT_DEVICEREMOVECOMPLETE.
+const ARRIVED: usize = 0x8000;
+const REMOVED: usize = 0x8004;
+
 enum Event {
     Size,
     Looks,
     Bar(Option<Look>),
+    Devices,
     Paint,
     Ask,
     Tick,
@@ -473,6 +480,10 @@ impl<P: App> Host<P> {
                 self.live = looks.glass;
                 self.stage.reset();
                 self.dirty = true;
+                return Ok(());
+            }
+            Event::Devices => {
+                self.app.devices();
                 return Ok(());
             }
             Event::Paint => {
@@ -829,6 +840,10 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
             WM_REPAINT => put(Event::Paint),
             WM_LOOKS | WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => put(Event::Looks),
             WM_BAR => put(Event::Bar(unpack(wp.0))),
+            WM_DEVICECHANGE if [ARRIVED, REMOVED].contains(&wp.0) => {
+                put(Event::Devices);
+                Some(LRESULT(1))
+            }
             WM_TIMER if wp.0 == TIMER => {
                 let _ = KillTimer(Some(w), TIMER);
                 put(Event::Tick)

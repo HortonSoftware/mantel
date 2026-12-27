@@ -229,3 +229,20 @@ fn how_long_pictures_take() {
         println!("{round}: looking up 200 {:?}", start.elapsed());
     }
 }
+
+/// The first icon that comes from a packaged app is not ready when it is asked for, if others are asked for at the same time.
+#[test]
+fn every_kind_has_its_icon_from_a_new_helper_on() {
+    for _ in 0..4 {
+        let r = real(Limits::default());
+        let folder = Want { folder: true, ..want(r"C:\-\a", 30, false) };
+        r.want(vec![folder.clone()]);
+        quiet(&r);
+        let all: Vec<Want> = ["dll", "png", "csv", "json", "jpg", "txt"].map(|e| want(format!(r"C:\-\a.{e}"), 30, false)).to_vec();
+        r.want(all.clone());
+        quiet(&r);
+        for w in all.iter().chain([&folder]) {
+            assert!(r.get(w).is_some_and(|p| is_right(&p)), "{:?}", w.path);
+        }
+    }
+}

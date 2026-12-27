@@ -7,7 +7,7 @@
 | `rust-toast`, a dependency of the bar | MIT | The stack of notification cards. Not copied, and not from Smooth |
 | Everything new, `mantel-setup` included | Not decided | Separate programs that copy no GPL code |
 
-The bar and the modules are separate programs that talk over a documented local protocol. Nothing outside the bar may depend on `smooth-core`, `smooth-platform` or `smooth-shell`, or copy from them. Our own controls are written afresh, not from the bar's views.
+The bar and the modules are separate programs that talk over a documented local protocol. Nothing outside the bar may depend on `smooth-core`, `smooth-platform` or `smooth-shell`, or copy from them. Our own controls are written afresh, not from the bar's views. The window for files copies nothing either: Glint (MIT) was read for ideas only.
 
 Giving the bar to anyone means offering them its source under the GPL.
 

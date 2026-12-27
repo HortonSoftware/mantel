@@ -9,7 +9,7 @@ fn the_checker_of_mantel_is_content() {
     std::fs::create_dir_all(&to).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_mantel-files"), to.join("mantel-files.exe")).unwrap();
     std::fs::write(to.join("module.json"), include_str!("../module.json")).unwrap();
-    let calls = vec![("find".into(), json!({ "query": "C:\\\\Windows" }))];
+    let calls = vec![("find".into(), json!({ "query": "C:\\Windows" }))];
     let r = check(&to, &Options { calls, ..Options::default() });
     for _ in 0..50 {
         if std::fs::remove_dir_all(&folder).is_ok() {

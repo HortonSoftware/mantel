@@ -75,7 +75,11 @@ impl Folder for Open {
         }
         let mut items: Vec<Item> = k.items.iter().filter(|i| order.hidden || !i.hidden).cloned().collect();
         sort(&mut items, order);
-        let s = Arc::new(Seen { items: Arc::new(items), how: k.how.clone(), version: last.as_ref().map_or(1, |l| l.2.version + 1) });
+        // Like the disk: what looks the same is no news.
+        let s = match last.as_ref() {
+            Some((_, _, s)) if *s.items == items && s.how == k.how => s.clone(),
+            l => Arc::new(Seen { items: Arc::new(items), how: k.how.clone(), version: l.map_or(1, |l| l.2.version + 1) }),
+        };
         *last = Some((k.version, order, s.clone()));
         s
     }

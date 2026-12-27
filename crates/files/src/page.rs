@@ -1,6 +1,7 @@
 //! What happens in a window: where it is, what is chosen, and what a key or a click does. How it looks is in `view`.
 use crate::keep::Kept;
 use crate::lock;
+use crate::order::find;
 use crate::path::{above, name, typed, variable};
 use crate::seen::*;
 use crate::view::Faces;
@@ -151,7 +152,7 @@ pub struct Shown {
 }
 impl Shown {
     fn new(visit: u64, place: Place, seen: &Seen, words: &str) -> Shown {
-        let rows = (!words.trim().is_empty()).then(|| filter(&seen.items, words));
+        let rows = (!words.trim().is_empty()).then(|| find(&seen.items, words));
         Shown { visit, place, version: seen.version, keys: seen.items.iter().map(|i| key(&i.name)).collect(), items: seen.items.clone(), rows, words: words.into(), how: seen.how.clone() }
     }
     pub fn count(&self) -> usize {
@@ -181,15 +182,6 @@ impl Shown {
         }
     }
 }
-/// The one place that knows what a search finds. To be `order::filter`.
-fn filter(items: &[Item], words: &str) -> Vec<usize> {
-    let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
-    let fits = |i: &Item| {
-        let n = i.name.to_string_lossy().to_lowercase();
-        words.iter().all(|w| n.contains(w))
-    };
-    items.iter().enumerate().filter(|(_, i)| fits(i)).map(|(i, _)| i).collect()
-}
 
 /// A place on the way back, and how it was left.
 #[derive(Clone)]
@@ -206,8 +198,6 @@ pub(crate) struct Trail {
 /// What to do once the folder is there.
 enum Jump {
     Top,
-    /// The same folder in another order: from the top, but nobody has gone anywhere.
-    Order,
     Trail(Box<Trail>),
     /// Choose this one. If it is not there, go back where one came from and say so.
     Item(OsString, Option<String>),
@@ -339,6 +329,10 @@ impl Page {
         // Whoever names a file means the folder with it.
         p.typed = true;
         p
+    }
+    /// What can be seen now. While the next folder is read that is the one before, for a moment.
+    pub fn on_view(&self) -> &Shown {
+        &self.shown
     }
     /// What the list is called on the record.
     pub fn list(&self) -> Id {
@@ -585,11 +579,9 @@ impl Page {
         let Some(jump) = self.jump.take() else { return };
         let mut stays = !done;
         match &jump {
-            Jump::Top | Jump::Order => {
+            Jump::Top => {
                 st.scroll_to(list, 0.0);
-                if new || matches!(jump, Jump::Top) {
-                    st.go_to(list, 0, self.keys);
-                }
+                st.go_to(list, 0, self.keys);
                 stays &= !some;
             }
             Jump::Trail(t) => {
@@ -857,16 +849,13 @@ impl Page {
         self.trouble = copied.err().map(|e| format!("Not copied: {e}"));
     }
     fn hidden(&mut self) {
-        self.reorder(Order { hidden: !self.kept.order.hidden, ..self.kept.order }, false);
+        self.reorder(Order { hidden: !self.kept.order.hidden, ..self.kept.order });
     }
-    fn reorder(&mut self, o: Order, top: bool) {
+    fn reorder(&mut self, o: Order) {
         self.kept.order = o;
         self.shared.keep(|k| k.order = o);
         if let Some(f) = &self.folder {
             f.order(o);
-            if top && self.jump.is_none() && self.shown.items.len() > 1 {
-                self.jump = Some(Jump::Order);
-            }
         }
     }
     fn turn(&mut self, st: &mut State) {
@@ -1002,6 +991,9 @@ impl App for Page {
             self.cut.clear();
         }
     }
+    fn devices(&mut self) {
+        self.shared.parts.places.again();
+    }
     fn title(&self) -> Option<String> {
         Some(self.called())
     }
@@ -1044,7 +1036,11 @@ impl App for Page {
                 let o = self.kept.order;
                 // The newest and the largest are what one looks for.
                 let down = if o.by == by { !o.down } else { matches!(by, By::Changed | By::Size) };
-                self.reorder(Order { by, down, ..o }, true);
+                self.reorder(Order { by, down, ..o });
+                // Not left for when the new order comes: if it is the same as the old one, nothing comes.
+                if self.jump.is_none() {
+                    st.scroll_to(self.list(), 0.0);
+                }
             }
             (Do::Place(k), _) => {
                 if let Some(p) = self.place(k) {

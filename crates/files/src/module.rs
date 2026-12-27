@@ -1,7 +1,9 @@
 //! The window as a module of Core: it opens where it is told to, and Start finds folders by name or path.
-use crate::made;
+use crate::disk;
 use crate::out;
 use crate::path::{typed, variable, whole};
+use crate::pictures;
+use crate::places;
 use crate::seen::{Place, Shortcut, Sign, Told};
 use crate::window::{Parts, Shared};
 use crate::words::{key, plain};
@@ -22,10 +24,9 @@ const SHORT: Duration = Duration::from_secs(5);
 const ITEMS: &str = "files/items";
 const FOUND: usize = 6;
 
-/// What the windows are made of. The one place that names the real parts; until they are there every folder is said to be gone.
-fn parts(_told: Told) -> Parts {
-    // disk::Real::new(), places::Real::new(told), and pictures::Real::new(told) for each window.
-    Parts { disk: Arc::new(made::Folders::default()), places: Arc::new(made::Fixed(Arc::default())), pictures: Box::new(|_| Arc::new(made::Blind)) }
+/// What the windows are made of. The one place that names the real parts.
+fn parts(told: Told) -> Parts {
+    Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(places::Real::new(told)), pictures: Box::new(|told| Arc::new(pictures::Real::new(told))) }
 }
 
 fn glyph(s: Sign) -> &'static str {
@@ -172,6 +173,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::made;
     use crate::seen::Places;
 
     fn var(name: &str) -> Option<OsString> {
@@ -218,7 +220,7 @@ mod tests {
     #[test]
     fn it_opens_whole_paths_only() {
         let told = Arc::new(out::Told::default());
-        let shared = Shared::new(None, parts);
+        let shared = Shared::new(None, |_| Parts { disk: Arc::new(made::Folders::default()), places: Arc::new(made::Fixed::some()), pictures: Box::new(|_| Arc::new(made::Blind)) });
         let side = Side::new(shared, told.clone(), channel().0);
         for ok in [json!({}), json!({ "folder": r"C:\Harbour\" }), json!({ "folder": r"C:\100%\%TEMP%" })] {
             assert!(matches!(side.open(&ok), Outcome::Ok { .. }), "{ok}");

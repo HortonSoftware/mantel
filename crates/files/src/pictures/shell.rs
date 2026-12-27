@@ -22,6 +22,8 @@ use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, I
 
 /// What Windows keeps ready. In every other size it would only shrink the next larger one.
 const READY: [u32; 4] = [16, 32, 48, 256];
+/// Not yet, but soon.
+const E_PENDING: HRESULT = HRESULT(0x8000_000a_u32 as i32);
 /// Read by codecs that come with Windows. They need no process of their own here, as we are one already, and so go side by side.
 const PHOTOS: [&str; 13] = ["jpg", "jpeg", "jpe", "jfif", "png", "gif", "tif", "tiff", "bmp", "dib", "jxr", "wdp", "hdp"];
 /// The keys of thumbnail handlers, and of those there were before them.
@@ -184,7 +186,17 @@ fn whole_icon(item: &IShellItem, size: u32) -> Option<Pixels> {
     // SAFETY: the bitmap is ours, and is given back.
     unsafe {
         let f: IShellItemImageFactory = item.cast().ok()?;
-        let b = f.GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_ICONONLY).ok()?;
+        let mut tries = 0;
+        let b = loop {
+            match f.GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_ICONONLY) {
+                // The icons of packaged apps are still being loaded when the first one is asked for.
+                Err(e) if e.code() == E_PENDING && tries < 50 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                b => break b.ok()?,
+            }
+        };
         let p = of_bitmap(b);
         let _ = DeleteObject(b.into());
         p.and_then(|p| settle(p, Alpha::Ready))

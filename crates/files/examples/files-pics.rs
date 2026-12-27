@@ -1,4 +1,5 @@
 //! Paints the window for files into PNG files, without a window and with made-up folders: `cargo run -p mantel-files --example files-pics -- <folder>`.
+//! With `--real <folder>` the window is on folders of this PC and one with made pictures, with the icons and thumbnails of Windows.
 //! With `--measure` it scrolls through a hundred thousand files and says what that takes.
 use mantel_files::made::{item, Fixed, Folders};
 use mantel_files::out::Told as Hands;
@@ -7,7 +8,7 @@ use mantel_files::path::ending;
 use mantel_files::seen::*;
 use mantel_files::window::{Parts, Shared};
 use mantel_files::words::{now, sort, Sort};
-use mantel_files::{keep, words::key};
+use mantel_files::{disk, keep, pictures, words::key};
 use mantel_kit::compose::{Gfx, Painter};
 use mantel_kit::shapes::color::{rgb, Color};
 use mantel_kit::shapes::{rect, Rect};
@@ -136,11 +137,22 @@ fn folders() -> Folders {
 }
 
 fn main() -> Result<()> {
+    // The real icons come from this program once more.
+    if pictures::helper::asked() {
+        pictures::helper::run();
+    }
     let arg = std::env::args().nth(1);
     let _drawing = system::prepare_thread()?;
     let scratch = std::env::temp_dir().join(format!("mantel-files-pics-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).expect("the folder can be made");
     let gfx = Gfx::new()?;
+    if arg.as_deref() == Some("--real") {
+        let to = std::env::args().nth(2).map_or_else(|| PathBuf::from("target/pics"), PathBuf::from);
+        std::fs::create_dir_all(&to).expect("the folder can be made");
+        let done = real(&gfx, &scratch, &to);
+        let _ = std::fs::remove_dir_all(&scratch);
+        return done;
+    }
     let album = album(&gfx, &scratch);
     let _ = std::fs::remove_dir_all(&scratch);
     let album = Arc::new(album?);
@@ -249,6 +261,58 @@ fn all(gfx: &Rc<Gfx>, album: &Arc<Album>, to: &Path) -> Result<()> {
         choose(&mut page, &mut st);
         let px = paint(gfx, &t, &mut page, &mut st, wide, 1.0)?;
         png(&to.join(format!("files-{what}.png")), wide.0 as u32, wide.1 as u32, &px)?;
+    }
+    Ok(())
+}
+/// Folders that every PC has, and one that is made here.
+fn real(gfx: &Rc<Gfx>, scratch: &Path, to: &Path) -> Result<()> {
+    let own = scratch.join("Harbour");
+    std::fs::create_dir_all(own.join("Drawings")).expect("the folder can be made");
+    let tints = [0x3f6fd8, 0xe0874a, 0x2f9e7a, 0xb0517f, 0x7a62d9, 0x4b93a8];
+    for (i, name) in ["Boat with a red sail", "Crew at the pier", "Fog in the morning", "Lighthouse", "Old crane", "Rope", "Sunset 2", "Sunset 10"].iter().enumerate() {
+        let (w, h) = [(1600, 1060), (1060, 1600), (1920, 1080), (800, 800), (2400, 600), (90, 60)][i % 6];
+        let bytes = gfx.offscreen(w, h, 1.0, |p| photo(p, w as f32, h as f32, i, rgb(tints[i % tints.len()])))?;
+        png(&own.join(format!("{name}.png")), w, h, &bytes)?;
+    }
+    for (name, text) in [("Notes.txt", "Tide at noon."), ("Old charts.zip", ""), ("Tide table.pdf", ""), ("Broken.jpg", "no picture"), ("Index.html", "<p>Harbour</p>"), ("Something.xyz", "")] {
+        std::fs::write(own.join(name), text).expect("the file can be written");
+    }
+    std::fs::copy(r"C:\Windows\System32\charmap.exe", own.join("Characters.exe")).expect("the file can be written");
+    let own = own.to_str().expect("a plain path").to_owned();
+    for (what, at, grid, dark, scale) in [
+        ("windows-list", r"C:\Windows", false, true, 1.0),
+        ("windows-list-150", r"C:\Windows", false, false, 1.5),
+        ("windows-grid", r"C:\Windows", true, true, 1.5),
+        ("system32-list", r"C:\Windows\System32", false, false, 1.0),
+        ("system32-end", r"C:\Windows\System32", false, true, 1.5),
+        ("system32-grid", r"C:\Windows\System32", true, false, 1.0),
+        ("pictures-list", &own, false, true, 1.5),
+        ("pictures-grid", &own, true, true, 1.0),
+        ("pictures-grid-150", &own, true, false, 1.5),
+    ] {
+        let icons = Arc::new(pictures::Real::new(Arc::new(|| {})));
+        let from = icons.clone();
+        let shared = Shared::new(None, |_| Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(Fixed::some()), pictures: Box::new(move |_| from.clone()) });
+        shared.keep(|k| k.grid = grid);
+        let mut page = Page::new(shared, Arc::default(), Arc::new(Hands::default()), Place::Folder(at.into()));
+        let (mut st, t, size) = (State::default(), Tokens::new(dark, rgb(0x8b7cff)), keep::SIZE);
+        let end = Instant::now() + Duration::from_secs(60);
+        let mut calm = 0;
+        let mut px = vec![];
+        // Until the folder is there, and then all icons near the view.
+        while calm < 3 && Instant::now() < end {
+            px = paint(gfx, &t, &mut page, &mut st, size, scale)?;
+            if what == "system32-end" && calm == 0 {
+                st.scroll_to(page.list(), 60_000.0);
+            }
+            calm = if page.on_view().how == How::Ready && icons.quiet() { calm + 1 } else { 0 };
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if calm < 3 {
+            println!("{what}: not everything came");
+        }
+        println!("{what}: {} items, pictures {} KB, the process {} MB", page.on_view().count(), icons.bytes() >> 10, memory());
+        png(&to.join(format!("real-{what}.png")), (size.0 * scale).ceil() as u32, (size.1 * scale).ceil() as u32, &px)?;
     }
     Ok(())
 }
