@@ -259,16 +259,13 @@ impl App {
                 self.todos_changed();
             }
             Act::Agent(id) => {
-                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
-                    self.st.toast = None;
-                    self.dirty |= topic::NOTES;
-                }
+                self.st.cards.retain(|c| c.to != To::Thread(id.clone()));
                 if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
                     self.act(Act::Url(link), at);
                 }
             }
             Act::NoteOpen(id) => {
-                let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
+                let note = self.st.notes.iter().find(|n| n.id == id).cloned();
                 self.dismiss(id);
                 match note {
                     Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
@@ -277,6 +274,15 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
+            Act::Card(no, p) => {
+                let Some(c) = self.st.take_card(no) else { return };
+                match self.st.pressed(&c, p) {
+                    Some(a) => self.act(a, at),
+                    // A balloon of a program is in no list, but the program is there.
+                    None if p == Tap::Open && c.to == To::Sender && !c.note.aumid.is_empty() => self.show(&self.st.sender(&c.note)),
+                    None => {}
+                }
+            }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
@@ -285,15 +291,12 @@ impl App {
                 for at in ours {
                     self.dismiss_notice(&at);
                 }
-                self.st.toast = None;
+                self.st.cards.clear();
                 self.dirty |= topic::NOTES;
             }
             // It stays in the list: only the module knows whether that settles it.
             Act::Notice(to, ask) => {
-                if self.st.has_card(&to) {
-                    self.st.toast = None;
-                    self.dirty |= topic::NOTES;
-                }
+                self.st.drop_card(&to);
                 let twin = self.st.twin(&to).and_then(|id| self.st.notes.iter().find(|n| n.id == id)).cloned();
                 match (ask, twin) {
                     (Some(a), _) => self.act(Act::Ask(a), at),
@@ -565,14 +568,9 @@ impl App {
         self.dirty |= topic::NOTES;
     }
     fn dismiss(&mut self, id: u32) {
-        if id != 0 {
-            self.to.notes(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
-            self.st.gather();
-        }
-        if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
-            self.st.toast = None;
-        }
+        self.to.notes(notify::Cmd::Remove(id));
+        self.st.notes.retain(|n| n.id != id);
+        self.st.gather();
         self.dirty |= topic::NOTES;
     }
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {

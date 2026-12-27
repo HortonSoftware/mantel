@@ -6,7 +6,7 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Edge, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -26,6 +26,7 @@ use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
 /// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`
+/// `cards` is the whole screen with a stack: `[cards=long,notice,,own] [with=settings-look] [solid] [open] [edge=top]`.
 /// With `items=<file>` the views `module`, `module-grown`, `modules` and `modules-low` show what a module would send, from a file with its
 /// `id`, `name` and `items`; the panel is the one called `panel`.
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
@@ -59,6 +60,30 @@ pub fn run(args: &[String]) -> Result<()> {
                 st
             };
             return layers(&gfx, staged, icons, &dir, &names, scale);
+        }
+        if name == "cards" {
+            let which: Vec<_> = val("cards").unwrap_or("long,notice,,own").split(',').collect();
+            for w in &which {
+                card(&mut st, w);
+            }
+            (st.code, st.track) = (None, None);
+            if val("edge") == Some("top") {
+                st.cfg.bar.edge = Edge::Top;
+            }
+            let beside = val("with").and_then(|w| pick(&mut st, w)).and_then(|w| w.into_iter().next());
+            for _ in 0..2 {
+                gfx.shared.cut();
+                let px = scene(&gfx, &st, beside.as_ref(), scale, has("solid"), has("open"))?;
+                for k in st.wanted.borrow_mut().drain() {
+                    let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
+                    st.icons.borrow_mut().insert(k, i);
+                }
+                os::image::save_png(std::path::Path::new(args.get(1).map_or("out.png", |s| s.as_str())), &px)?;
+            }
+            for s in gfx.shared.cut() {
+                eprintln!("does not fit: {s}");
+            }
+            return Ok(());
         }
         let Some(mut list) = pick(&mut st, name) else {
             eprintln!("unknown view: {name}");
@@ -118,14 +143,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Home
         }
-        "pill-notice" | "pill-notice-plain" => {
-            notices(st);
-            (st.track, st.code) = (None, None);
-            let at = smooth_core::ext::at("mail", if name == "pill-notice" { "m1" } else { "m2" });
-            let note = as_note(st.notice(&at)?);
-            st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Notice(at) });
-            What::Island(Island::Pill)
-        }
+        "card" | "card-notice" | "card-plain" | "card-long" | "card-own" => What::Card(card(st, name.strip_prefix("card-").unwrap_or(""))?),
+        "card-clear" => What::ClearCards,
         "start" => What::Start,
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
@@ -287,7 +306,6 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 }
                 let soon = Instant::now() + Duration::from_secs(60);
                 match mode {
-                    "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
@@ -307,6 +325,104 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// Let a made-up card come out. Returns its number.
+fn card(st: &mut State, which: &str) -> Option<u64> {
+    let module = |st: &mut State, m: &str, id: &str| {
+        if st.notices.get(&st.ext, &smooth_core::ext::at(m, id)).is_none() {
+            notices(st);
+        }
+        let at = smooth_core::ext::at(m, id);
+        let note = as_note(st.notice(&at)?);
+        Some(st.show_card(note, To::Notice(at)))
+    };
+    match which {
+        "notice" => module(st, "mail", "m1"),
+        "plain" => module(st, "mail", "m2"),
+        "long" => module(st, "phone", "p2"),
+        "own" => {
+            let n = os::notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: "Time is up".into(), body: "25:00".into(), at: 0, face: None, link: None };
+            Some(st.show_card(n, To::Sender))
+        }
+        "" => st.notes.first().cloned().map(|n| st.show_card(n, To::Sender)),
+        _ => None,
+    }
+}
+
+/// The whole screen with the bar, the stack of cards and something open beside it, laid out as `toast` does it.
+fn scene(gfx: &Rc<Gfx>, st: &State, beside: Option<&What>, scale: f32, solid: bool, open: bool) -> Result<Pixels> {
+    use toast::layout::{arrange, StackSpec};
+    let sh = &gfx.shared;
+    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0 / scale, h: 1080.0 / scale };
+    let grown = beside.and_then(|w| Some((crate::overlay::grows_from(st, w)?, views::size(st, sh, ctx, w))));
+    let bar = layout::islands(st, sh, &mut ctx, grown);
+    let mut list: Vec<(What, Rect)> = vec![];
+    let mut panels = vec![];
+    for (i, r) in bar {
+        match beside {
+            Some(w) if grown.is_some_and(|g| g.0 == i) => {
+                panels.push(r);
+                list.push((w.clone(), r));
+            }
+            _ => list.push((What::Island(i), r)),
+        }
+    }
+    if let (Some(w), None) = (beside, grown) {
+        let s = views::size(st, sh, ctx, w);
+        let r = if crate::overlay::in_the_middle(w) { layout::middle(ctx, s) } else { layout::popover(st, ctx, rect(ctx.w - 300.0, ctx.h - 50.0, 200.0, 40.0), s) };
+        panels.push(r);
+        list.push((w.clone(), r));
+    }
+    let area = layout::cards(st.cfg.bar.edge, ctx, &panels);
+    let clear = views::cards::clear_size(sh);
+    let corner = if st.cfg.bar.edge == Edge::Top { toast::CORNER_TOP_RIGHT } else { toast::CORNER_BOTTOM_RIGHT };
+    let m = toast::Motion::default();
+    let spec = StackSpec {
+        corner,
+        work: toast::layout::Rect { l: area.x as i32, t: area.y as i32, r: area.right() as i32, b: area.bottom() as i32 },
+        w: views::cards::W as i32,
+        margin: layout::MARGIN as i32,
+        gap: layout::GAP as i32,
+        shown: m.shown,
+        peek: m.peek as i32,
+        depth: m.peek_depth,
+        shrink: m.peek_shrink,
+        fade: m.peek_fade,
+        clear: if open { clear.1 as i32 } else { 0 },
+    };
+    let heights: Vec<i32> = st.cards.iter().map(|c| views::cards::face(sh, c).h as i32).collect();
+    let all = arrange(&spec, &heights, open, None);
+    let mut order: Vec<_> = st.cards.iter().zip(&all.slots).collect();
+    order.sort_by_key(|o| o.1.z);
+    let px = gfx.offscreen(1920, 1080, scale, |p| {
+        match &st.wallpaper {
+            Some(b) => p.image(b, p.area(), 0.0, 1.0),
+            None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
+        }
+        let piece = |p: &mut Painter, w: &What, r: Rect, folded: bool| {
+            if solid {
+                p.fill(r, views::radius(w, r.h), st.pal.solid);
+            }
+            glass(p, st, r, views::radius(w, r.h));
+            if !folded {
+                view(p, st, ctx, w, r);
+            }
+        };
+        for (w, r) in &list {
+            piece(p, w, *r, false);
+        }
+        for (c, s) in &order {
+            let o = &s.pose;
+            if o.o > 0.0 {
+                piece(p, &What::Card(c.no), rect(o.x as f32, o.y as f32, o.w as f32, o.h as f32), s.folded);
+            }
+        }
+        if let Some(r) = all.clear {
+            piece(p, &What::ClearCards, rect(r.r as f32 - clear.0, r.t as f32, clear.0, clear.1), false);
+        }
+    })?;
+    Ok(Pixels { w: 1920, h: 1080, bgra: px })
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.
@@ -405,7 +521,7 @@ fn modules(st: &mut State) {
     st.ext.hear(News::Items("capture".into(), read(&capture)));
     st.ext.hear(News::Items("sync".into(), read(&sync)));
     // They stand before what the day has made up.
-    (st.code, st.toast, st.timer) = (None, None, None);
+    (st.code, st.timer) = (None, None);
 }
 
 /// Made-up modules in every state that the settings can show. `few`: only so much that the shortcuts are in the picture.

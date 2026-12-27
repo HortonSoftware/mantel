@@ -1,5 +1,6 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
+use crate::cards::Cards;
 use crate::companion::Companion;
 use crate::ext::{self, Told};
 use crate::guard;
@@ -175,6 +176,8 @@ pub struct App {
     on_show: Vec<mantel_protocol::message::ItemRef>,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
+    /// The stack of notification cards.
+    pub cards: Cards,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
@@ -307,6 +310,7 @@ impl App {
         let modules = ext::Client::start(PipeName::current().ok(), move |t| tell.lock().unwrap().send(Msg::Module(t)));
         let mut a = App {
             core: Companion::new(),
+            cards: Cards::new(&link),
             gfx,
             st,
             motion: Motion::default(),
@@ -474,6 +478,7 @@ impl App {
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
         }
+        self.stack();
         let now = Instant::now();
         let mut next = None::<Instant>;
         for s in &mut self.screens {
@@ -569,7 +574,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.called.as_ref().map(|c| c.1), self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.called.as_ref().map(|c| c.1), self.st.volume_until, self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -630,9 +635,6 @@ impl App {
             }
             Tick::Pill => {
                 let now = Instant::now();
-                if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
-                    self.st.toast = None;
-                }
                 if self.st.code.as_ref().is_some_and(|c| c.until <= now) {
                     self.st.code = None;
                     if self.soft && self.panel() == Some(&What::Code) {
@@ -1086,6 +1088,8 @@ impl App {
                 st.icons.borrow_mut().insert(k, p.map(|p| Bitmap::new(p.w, p.h, p.bgra)));
                 self.dirty |= topic::ICONS;
             }
+            Msg::Card(t) => self.told(t),
+            Msg::Pressed(no, p) => self.act(Act::Card(no, p), self.card_place(no)),
             Msg::Apps(v) => {
                 if st.apps == v {
                     return;
@@ -1282,6 +1286,7 @@ impl App {
             reduced: !sys.animations,
         };
         self.st.pal = Palette::new(dark, accent, cfg.look.tint);
+        self.cards.stale = true;
         self.modules.look(look_of(&self.st.pal, self.motion.reduced, self.solid()));
     }
     /// Without transparency in Windows there is nothing to blur.
@@ -1329,6 +1334,7 @@ impl App {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
         self.restyle();
+        self.cards.stale = true;
         // Both take a while to answer, and the panel that shows them should open complete.
         let _ = self.to.light.send(power::Cmd::Refresh);
         let _ = self.to.power.send(power::Pick::Refresh);
@@ -1606,11 +1612,15 @@ impl App {
         }
         self.aside();
     }
+    /// Whether a screen belongs to something that is full screen.
+    pub fn full(&self, id: isize) -> bool {
+        self.covered.contains(&id) || self.game && self.covered.is_empty()
+    }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
         for n in 0..self.screens.len() {
             let id = self.screens[n].m.id;
-            let full = self.covered.contains(&id) || self.game && self.covered.is_empty();
+            let full = self.full(id);
             self.screens[n].keep_off(&self.st, full);
             let s = &self.screens[n];
             let away = full || self.st.cfg.bar.hide == Hide::Always || self.reached.contains(&id);
@@ -1631,7 +1641,7 @@ impl App {
                 away,
                 revealed: self.revealed == Some(id),
                 used: panel == Some(false) && !shot || panel.is_none() && menu,
-                middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
+                middle: panel == Some(true) || cargo || s.has_cards() || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(full),
             });
             if s.side != side {
@@ -1663,7 +1673,7 @@ impl App {
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
         let called = st.called.as_ref().is_some_and(|c| c.1 > now) && matches!(st.pill(), Pill::Module(_));
-        st.volume_until.is_some_and(|t| t > now) || !full && (called || shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.volume_until.is_some_and(|t| t > now) || !full && (called || shot || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -1964,22 +1974,20 @@ impl App {
     }
     /// The same for what modules tell. `from`: whose items came.
     fn notices(&mut self, from: Option<&str>) {
-        let (was, toast) = (self.st.history.clone(), self.st.toast.is_some());
+        let was = self.st.history.clone();
         let (cards, remember) = self.st.hear_notices(from, module::now());
         if remember {
             self.unsaved.cards = true;
             self.after(Tick::Save, 400);
         }
-        if self.st.history != was || self.st.toast.is_some() != toast {
+        if self.st.history != was {
             self.dirty |= topic::NOTES;
         }
         for at in cards {
             let Some(n) = self.st.notice(&at).map(as_note) else { continue };
             let words = format!("{}: {}. {}", n.app, n.title, n.body);
-            let to = To::Notice(at);
-            self.toast(n, to.clone());
             // Windows reads out its own, but knows nothing of these.
-            if self.st.toast.as_ref().is_some_and(|t| t.to == to) {
+            if self.toast(n, To::Notice(at)) {
                 crate::uia::announce(self, &words);
             }
         }
@@ -1987,41 +1995,40 @@ impl App {
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
     }
-    /// Let the pill say something.
-    pub fn toast(&mut self, n: notify::Note, to: To) {
+    /// Tell the user, unless there is a reason not to. Returns whether a card came out.
+    pub fn toast(&mut self, n: notify::Note, to: To) -> bool {
         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
         // turns into a notification.
         let text = format!("{}\n{}", n.title, n.body);
         let again = self.said.0 == text && self.said.1.elapsed() < Duration::from_secs(4);
         self.said = (text, Instant::now());
         if again || self.told_by_shot(&n.aumid) {
-            return;
+            return false;
         }
         // The agents of T3 Code are told about by `agents`, which knows the thread.
         if self.st.cfg.alerts.agents != Agents::Off && self.st.t3().is_some_and(|a| a.id == self.st.sender(&n)) {
-            return;
+            return false;
         }
-        let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
         if self.st.cfg.alerts.codes {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
                 self.st.code = Some(Code { digits: d, from, copied: false, until: Instant::now() + CODE });
                 self.dirty |= topic::PILL;
-                return;
+                return false;
             }
         }
-        if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to });
-            self.dirty |= topic::NOTES;
+        let out = self.st.cfg.alerts.cards && !self.quiet();
+        if out {
+            self.st.show_card(n, to);
         }
+        out
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
-        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
+        self.st.show_card(n, To::Sender);
         crate::uia::announce(self, &format!("{title} {body}"));
-        self.dirty |= topic::NOTES;
     }
     /// Whether the tray icons are shown in a panel, which has the keyboard. On the bar they leave it where it is.
     fn tray_in_panel(&self) -> bool {
@@ -2152,10 +2159,9 @@ impl App {
             return;
         }
         let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
-        self.say(&a.title, &body);
-        if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
-        }
+        crate::uia::announce(self, &format!("{} {body}", a.title));
+        let n = notify::Note { id: 0, app: "T3 Code".into(), aumid: app, title: a.title, body, at: util::now(), face: None, link: None };
+        self.st.show_card(n, To::Thread(a.id));
     }
     fn timer_done(&mut self) {
         let Some(t) = self.st.timer.take() else { return };

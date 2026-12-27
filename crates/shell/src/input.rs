@@ -1299,6 +1299,8 @@ impl App {
         let Some(n) = self.index(h) else { return };
         let Some((s, r)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
         match (what, &s.act) {
+            // A card never takes the keyboard.
+            (Ask::Focus, _) if matches!(slot, Slot::Card(_)) => {}
             (Ask::Focus, _) => self.focus_on(n, slot, place),
             (Ask::Value(v), Act::Slide(x)) => {
                 self.slide_to(x, v);

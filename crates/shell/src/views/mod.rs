@@ -1,5 +1,6 @@
 //! What each piece of glass shows. Views only read the state; clicking returns an `Act`.
 pub mod bar;
+pub mod cards;
 pub mod clips;
 pub mod home;
 pub mod menu;
@@ -41,6 +42,8 @@ pub mod topic {
     pub const PILL: u32 = 1 << 21;
     pub const VIEW: u32 = 1 << 22;
     pub const PLAYERS: u32 = 1 << 24;
+    /// Which cards are out. No view shows that, but the window has to be there for them.
+    pub const CARDS: u32 = 1 << 30;
     // What modules show, by where it is.
     pub const EXT_ISLANDS: u32 = 1 << 23;
     pub const EXT_PILL: u32 = 1 << 25;
@@ -71,6 +74,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(_) => tr("Menu").into(),
         What::Module(_) | What::Grown => module::title(st, w),
         What::Tip(t) => t.clone(),
+        What::Card(_) | What::ClearCards => tr("Notifications").into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -106,7 +110,8 @@ pub fn topics(w: &What) -> u32 {
         What::Carried(_) => APPS | ICONS,
         What::Menu(Menu::Setting(..) | Menu::Shortcut(..)) => VIEW | EXT_SETTINGS,
         What::Menu(_) => VIEW | EXT_MENU | ICONS,
-        What::Tip(_) => 0,
+        What::Tip(_) | What::ClearCards => 0,
+        What::Card(_) => ICONS,
         What::Settings(Page::Modules) => VIEW | EDIT | EXT_SETTINGS,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS,
     }
@@ -147,7 +152,6 @@ pub fn key(st: &State, w: &What) -> Key {
             match st.pill() {
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
-                Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}{:?}", t.note.id, t.note.title, t.to)),
                 p => format!("{p:?}"),
             },
             String::new(),
@@ -158,6 +162,7 @@ pub fn key(st: &State, w: &What) -> Key {
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
+        What::Card(no) => (st.card(*no).map_or(String::new(), |c| format!("card{}{}{:?}", c.note.title, c.note.body, c.buttons())), String::new()),
         w => (format!("{w:?}"), String::new()),
     };
     Key { shell, content }
@@ -181,6 +186,8 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Tip(t) => (sh.measure(t, 12.5, 400, None).0.min(420.0).ceil() + 22.0 + if swatch(t).is_some() { 22.0 } else { 0.0 }, 30.0),
         What::Settings(_) => (settings::W.min(ctx.w - 24.0), settings::H.min(ctx.h - 90.0)),
         What::Welcome(_) => welcome::SIZE,
+        What::Card(no) => cards::size(st, sh, *no),
+        What::ClearCards => cards::clear_size(sh),
     }
 }
 
@@ -200,7 +207,8 @@ pub fn radius(w: &What, h: f32) -> f32 {
         What::Menu(_) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Windows(_) | What::Module(_) | What::Grown => 24.0,
+        What::ClearCards => h / 2.0,
+        What::Widget(_) | What::Weather | What::Windows(_) | What::Module(_) | What::Grown | What::Card(_) => 24.0,
         _ => 28.0,
     }
 }
@@ -228,6 +236,8 @@ pub fn draw(ui: &mut Ui, w: &What) {
         }
         What::Settings(p) => settings::draw(ui, *p),
         What::Welcome(n) => welcome::draw(ui, *n),
+        What::Card(no) => cards::draw(ui, *no),
+        What::ClearCards => cards::clear(ui),
     }
 }
 

@@ -290,10 +290,20 @@ of hiding, once and for as long as a notification. Pointing at the pill grows it
 **What is visible.** A view notes the items it has really drawn (`Out::items`), and after each painting Core hears the list if it is another one.
 Running time makes the bar wake up once a second only while such a time is in sight. A level that nobody knows stands still.
 
+**Cards.** Notifications come out in the corner beside the bar, on the screen in use. [rust-toast](https://github.com/StephenSHorton/rust-toast) keeps their stack: which are in full and which
+lie behind another, the way there, how long, swiping, opening the stack under the pointer, and small windows for the mouse that never take the focus. The bar decides what comes out
+(`App::toast`), what a click means (`State::pressed`) and how a card looks (`views/cards.rs`): it is glass like every panel, in the same window, and moves with the same springs.
+
+- `State::cards` is what is out. `App::stack` (`shell/cards.rs`) tells the stack the difference after a change and asks which are still up. The stack answers
+  from its own thread with messages, so only the thread of the interface draws. Without a card neither does anything.
+- A card goes when its notification does: dismissed in the list, in Windows or on the phone. Its cross dismisses it there too. One that only ran out stays in the list.
+- `layout::cards` keeps them beside the bar and out of the way of what is open. A screen that is full stays free of them: they go to another one, or are out of sight while their time runs.
+- The pill keeps what is not a notification: a code, a call, music, a timer, activities.
+
 **Commands.** One that the manifest calls destructive is asked about first, in a menu, and only then sent as `confirmed`. How a command ended is said
 only when it went wrong. If the reply was lost, the bar says so and does not try again by itself. Nothing of it is written down anywhere.
 
-**Notices** stand in one list with the notifications of Windows, and come out through the same pill, so *Do not disturb*, a focus timer and a full
+**Notices** stand in one list with the notifications of Windows, and come out as the same cards, so *Do not disturb*, a focus timer and a full
 screen count for them too. `core/notices.rs` decides what is listed, what comes out as a card and what is hidden because it was dismissed.
 
 - A dismissed one is out of sight at once, while its module is asked. If the module fails, or nobody knows, the bar subscribes to its items once more,
@@ -342,7 +352,8 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `mantel --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`…
   With made-up modules: `settings-modules`, `settings-modules-off`, `settings-modules-menu`, `settings-modules-hear`, `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`, `notices`, `notices-more`,
-  `pill-notice`, `pill-notice-plain`.
+  `card`, `card-notice`, `card-plain`, `card-long`, `card-own`, `card-clear`.
+- `mantel --render cards out.png [cards=long,notice,,own] [with=settings-look] [open] [solid] [edge=top]` paints a whole screen with the bar, a stack of cards and a panel beside it.
 - `mantel --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `MANTEL_HOME` is the data folder. Two copies with different folders can run at once.

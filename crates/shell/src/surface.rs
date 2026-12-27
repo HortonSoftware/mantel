@@ -798,7 +798,7 @@ impl Surface {
     /// `anchor`: the point that stays while the glass grows.
     pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
-        if matches!(what, What::Menu(_)) {
+        if matches!(what, What::Menu(_) | What::Card(_) | What::ClearCards) {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
@@ -813,6 +813,11 @@ impl Surface {
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
+        self.fill(cx, what, r, dirty)?;
+        self.glass.move_to(self.shape(cx, r), spring)
+    }
+    /// The same for what is on the glass, which itself stays where it is.
+    pub fn fill(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32) -> Result<()> {
         let key = views::key(cx.st, what);
         let mut change = views::change(&self.key, &key);
         let other = self.what != *what;
@@ -858,7 +863,11 @@ impl Surface {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
         self.rect = r;
-        self.glass.move_to(self.shape(cx, r), spring)
+        Ok(())
+    }
+    /// Take what is on the glass out of sight, or bring it back.
+    pub fn veil(&self, on: bool, time: Duration) -> Result<()> {
+        [&self.page.root, &self.page.above].into_iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
