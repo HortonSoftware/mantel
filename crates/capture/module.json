@@ -1,0 +1,17 @@
+{
+  "id": "capture",
+  "name": "Capture",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-capture.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "shoot", "about": "Freezes the screens and lets the person choose a part, draw on it, and copy, save or pin it.", "input": { "type": "object" } },
+    { "name": "copy", "about": "Copies a saved picture.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "show", "about": "Shows a saved picture in its folder.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "delete", "about": "Deletes a saved picture.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } }, "destructive": true }
+  ],
+  "events": [{ "name": "items", "about": "The camera button, and the last picture." }],
+  "shortcuts": [{ "id": "shoot", "title": "Take a picture", "command": "shoot", "keys": "Ctrl+Shift+S" }],
+  "needs": [{ "what": "screen", "why": "To take pictures of it." }, { "what": "clipboard", "why": "To copy them." }]
+}
