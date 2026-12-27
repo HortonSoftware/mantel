@@ -182,6 +182,12 @@ pub struct Begun {
     came: std::sync::mpsc::Receiver<()>,
     white: Option<f32>,
 }
+impl Begun {
+    /// Whether a frame is there. The first one tells only once.
+    pub fn came(&self) -> bool {
+        self.came.try_recv().is_ok()
+    }
+}
 impl Drop for Begun {
     fn drop(&mut self) {
         let _ = self.session.Close();

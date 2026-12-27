@@ -22,3 +22,7 @@ serde_json.workspace = true
 windows = { workspace = true, features = ["Graphics_Capture", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture"] }
 windows-core.workspace = true
 windows-numerics.workspace = true
+
+# Only the example that makes pictures and measures.
+[dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }

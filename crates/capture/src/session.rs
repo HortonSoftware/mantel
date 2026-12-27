@@ -158,7 +158,8 @@ pub struct Session {
     fresh: Option<Area>,
     doc: Option<History>,
     pub tool: Tool,
-    pub color: usize,
+    /// The highlighter has a colour of its own, and then all others.
+    colors: [usize; 2],
     pub level: usize,
     pub style: Style,
     drag: Option<Drag>,
@@ -186,7 +187,7 @@ impl Session {
             fresh: None,
             doc: None,
             tool: Tool::Cursor,
-            color: 0,
+            colors: [1, 0],
             level: 1,
             style: Style::Blur,
             drag: None,
@@ -345,7 +346,7 @@ impl Session {
         }
     }
     fn new_mark(&self, kind: Kind, x: i32, y: i32) -> Mark {
-        Mark { kind, color: COLORS[self.color], level: self.level, scale: self.scale_at(x, y) }
+        Mark { kind, color: COLORS[self.colors[self.other()]], level: self.level, scale: self.scale_at(x, y) }
     }
 
     pub fn down(&mut self, x: i32, y: i32, m: Mods) {
@@ -703,8 +704,9 @@ impl Session {
                 self.selected = None;
             }
             Do::Color(i) => {
-                self.color = i.min(COLORS.len() - 1);
-                let c = COLORS[self.color];
+                let (i, of) = (i.min(COLORS.len() - 1), self.other());
+                self.colors[of] = i;
+                let c = COLORS[i];
                 self.restyle("color", |m, _| m.color = c);
             }
             Do::Level(i) => {
@@ -750,12 +752,17 @@ impl Session {
             _ => {}
         }
     }
+    /// Which of the two colours: 0 for the highlighter, in use or chosen.
+    fn other(&self) -> usize {
+        let chosen = self.selected.and_then(|i| self.marks().get(i)).filter(|_| self.tool == Tool::Cursor);
+        (self.tool != Tool::Marker && !chosen.is_some_and(|m| matches!(m.kind, Kind::Marker(_)))) as usize
+    }
     /// The style of what the options are for.
     pub fn look(&self) -> (mantel_kit::shapes::color::Color, usize, Style) {
         let marked = self.live.as_ref().map(|l| &l.mark).or_else(|| self.selected.and_then(|i| self.marks().get(i)).map(|m| &**m)).filter(|_| self.tool == Tool::Cursor || self.typing());
         match marked {
             Some(m) => (m.color, m.level, if let Kind::Hide { style, .. } = m.kind { style } else { self.style }),
-            None => (COLORS[self.color], self.level, self.style),
+            None => (COLORS[self.colors[self.other()]], self.level, self.style),
         }
     }
 }

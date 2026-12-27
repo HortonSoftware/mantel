@@ -128,7 +128,7 @@ impl Handler for Side {
                 match done {
                     Ok(true) => reply.finish(Outcome::ok(Value::Null)),
                     Ok(false) => gone(reply),
-                    Err(e) => reply.finish(Outcome::failed("disk", &e.to_string())),
+                    Err(e) => reply.finish(Outcome::failed("disk", e.to_string())),
                 }
             }
             _ => reply.finish(Outcome::failed(code::UNKNOWN_COMMAND, "Capture has no such command.")),

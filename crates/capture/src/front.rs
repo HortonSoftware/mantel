@@ -86,7 +86,10 @@ impl Front {
         let to = place(which, &self.session, |s, _| s.size(&shared, t), &said, tip);
         let on = screen_of(&self.session.screens, to.area);
         if !self.bars.contains_key(&which) {
-            let b = Bar { stage: Stage::over(&self.gfx)?, state: State::default(), rec: Record::default(), said: None, place: Place { area: Area::default(), scale: 0.0 }, on: usize::MAX };
+            let mut stage = Stage::over(&self.gfx)?;
+            // These two lie next to what is chosen or on it, and a shadow would look like a part of the picture.
+            stage.shade = if matches!(which, Which::Size | Which::Tip) { 0.0 } else { 1.0 };
+            let b = Bar { stage, state: State::default(), rec: Record::default(), said: None, place: Place { area: Area::default(), scale: 0.0 }, on: usize::MAX };
             fade(&b.stage.root, None, 0.0, Duration::ZERO, Duration::ZERO)?;
             self.bars.insert(which, b);
         }

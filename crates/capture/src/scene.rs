@@ -37,17 +37,20 @@ struct Light {
     dark: ContainerVisual,
     outline: ShapeVisual,
     handles: ContainerVisual,
+    size: (f32, f32),
     lit: bool,
     held: bool,
     _dot: Layer,
 }
 const NAMES: [&HSTRING; 4] = [h!("x"), h!("y"), h!("w"), h!("h")];
+/// Whether each edge of the area is on this screen.
+const HERE: [&HSTRING; 4] = [h!("left"), h!("top"), h!("right"), h!("bottom")];
 
 impl Light {
     fn new(gfx: &Rc<Gfx>, size: (f32, f32), scale: f32, t: &Tokens) -> Result<Light> {
         let c = &gfx.compositor;
         let props = c.CreatePropertySet()?;
-        NAMES.iter().try_for_each(|n| props.InsertScalar(n, 0.0))?;
+        NAMES.iter().chain(&HERE).try_for_each(|n| props.InsertScalar(n, 0.0))?;
         let tie = |o: &CompositionObject, what: &HSTRING, formula: String| -> Result<()> {
             let x = c.CreateExpressionAnimationWithExpression(&HSTRING::from(formula))?;
             x.SetReferenceParameter(h!("a"), &props)?;
@@ -77,8 +80,14 @@ impl Light {
         outline.SetSize(v2(w, h))?;
         outline.SetOpacity(0.0)?;
         let geo = c.CreateRectangleGeometry()?;
-        tie(&geo.cast()?, h!("Offset"), format!("Vector2(Round(a.x) - {0}, Round(a.y) - {0})", line / 2.0))?;
-        tie(&geo.cast()?, h!("Size"), format!("Vector2(Round(a.x + a.w) - Round(a.x) + {line}, Round(a.y + a.h) - Round(a.y) + {line})"))?;
+        // Where the area ends with the screen there is no room outside, and the line goes in, also when a spring goes too far. Edges
+        // on another screen stay away; which ones those are only the caller knows.
+        let half = line / 2.0;
+        let low = |v: &str, here: &str| format!("({here} < 0.5 ? Round({v}) - {line} : Max(Round({v}) - {half}, {half}))");
+        let high = |v: &str, here: &str, end: f32| format!("({here} < 0.5 ? Round({v}) + {line} : Min(Round({v}) + {half}, {end} - {half}))");
+        let (x, y) = (low("a.x", "a.left"), low("a.y", "a.top"));
+        tie(&geo.cast()?, h!("Offset"), format!("Vector2({x}, {y})"))?;
+        tie(&geo.cast()?, h!("Size"), format!("Vector2({} - {x}, {} - {y})", high("a.x + a.w", "a.right", w), high("a.y + a.h", "a.bottom", h)))?;
         let shape = c.CreateSpriteShapeWithGeometry(&geo)?;
         shape.SetStrokeThickness(line)?;
         shape.SetStrokeBrush(&c.CreateColorBrushWithColor(ui_color(t.palette.accent))?)?;
@@ -102,13 +111,16 @@ impl Light {
             tie(&v.cast()?, h!("Offset"), format!("Vector3({}, {}, 0)", at("x", "w", g.0), at("y", "h", g.1)))?;
             handles.Children()?.InsertAtTop(&v)?;
         }
-        Ok(Light { props, values: RefCell::new([Animated::new(0.0); 4]), dark, outline, handles, lit: false, held: false, _dot: dot })
+        Ok(Light { props, values: RefCell::new([Animated::new(0.0); 4]), dark, outline, handles, size, lit: false, held: false, _dot: dot })
     }
     fn go(&mut self, gfx: &Gfx, to: Option<Rect>, handles: bool, spring: Option<Spring>, time: Duration) -> Result<()> {
         let was = self.lit;
         self.lit = to.is_some();
         let r = to.unwrap_or_default();
         let now = Instant::now();
+        for (n, here) in HERE.iter().zip([r.x >= 0.0, r.y >= 0.0, r.right() <= self.size.0, r.bottom() <= self.size.1]) {
+            self.props.InsertScalar(n, here as u8 as f32)?;
+        }
         for ((a, v), n) in self.values.borrow_mut().iter_mut().zip([r.x, r.y, r.w, r.h]).zip(NAMES) {
             if a.target() != v || !(a.settled(now) || spring.is_some()) {
                 // From nothing it does not grow, it is there.

@@ -139,7 +139,8 @@ impl Said {
                 for (i, c) in COLORS.iter().enumerate() {
                     let r = a.cut_left(SWATCH).center(SWATCH, SWATCH);
                     let ring = ui.t.ink(Ink::Text);
-                    let rim = ui.t.palette.line;
+                    // Seen around black on dark glass, and around white on light glass.
+                    let rim = ui.t.palette.text.alpha(0.3);
                     ui.paint(|p| {
                         let d = if i == *color { 7.0 } else { 8.5 };
                         p.circle(r.cx(), r.cy(), d + 1.0, rim);

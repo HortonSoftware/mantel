@@ -75,7 +75,7 @@ pub struct App {
     look: Option<Look>,
     /// From the call until the frozen screens are gone again.
     capturing: bool,
-    /// Files that are being written.
+    /// Files that are being written, and copies that are being made.
     writing: usize,
     /// End with the last capture, pin and file.
     once: bool,
@@ -200,8 +200,14 @@ impl App {
         match end {
             End::Discarded => {}
             End::Copy(p) => {
-                let done = png::encode(&p).and_then(|file| clip::picture(self.window(), &p, &file));
-                self.ear.copied(done.is_ok());
+                // Not here, or the screens would stay in the way for as long as it takes.
+                self.writing += 1;
+                let (door, ear) = (self.door(), self.ear.clone());
+                std::thread::spawn(move || {
+                    let made = png::encode(&p).map_err(|e| e.message()).map(|file| (p, file));
+                    door.ask(Ask::CopyRead(made, Box::new(move |r| ear.copied(r.is_ok()))));
+                    door.ask(Ask::Written);
+                });
             }
             End::Save(p) => {
                 let store = self.store.clone();

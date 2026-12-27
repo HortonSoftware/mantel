@@ -83,6 +83,8 @@ pub struct Stage {
     size: (f32, f32),
     scale: f32,
     corner: f32,
+    /// How dark the shadow is. Something small over a picture that counts has none, with 0.
+    pub shade: f32,
 }
 
 impl Stage {
@@ -112,6 +114,7 @@ impl Stage {
             size: (0.0, 0.0),
             scale: 1.0,
             corner: 0.0,
+            shade: 1.0,
         })
     }
     /// A stage inside a window that has a picture of its own: the glass blurs what lies under it in the same window.
@@ -148,7 +151,7 @@ impl Stage {
             return Ok(());
         }
         let back = if live { Backdrop::Live } else { Backdrop::Solid };
-        let style = GlassStyle::new(&self.gfx, back, self.scale, if t.palette.dark { 0.9 } else { 0.5 })?;
+        let style = GlassStyle::new(&self.gfx, back, self.scale, self.shade * if t.palette.dark { 0.9 } else { 0.5 })?;
         self.glass.style(&style, &t.palette)?;
         if let Some((_, g, _)) = &self.popup {
             g.style(&style, &t.palette)?;

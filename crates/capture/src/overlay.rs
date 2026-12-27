@@ -110,7 +110,10 @@ pub fn show(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell
         }
         let here = screen_at(&o.front.session.screens, p.x, p.y);
         let all: Vec<HWND> = o.windows.iter().map(|w| w.0).collect();
+        // What the windows of the last capture still had to say went with them.
         EVENTS.take();
+        POSTED.set(false);
+        HIGH.set(None);
         ON.replace(Some(o));
         for w in &all {
             let _ = ShowWindow(*w, SW_SHOWNOACTIVATE);
