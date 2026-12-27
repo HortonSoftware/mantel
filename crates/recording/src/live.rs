@@ -74,6 +74,8 @@ pub struct Going {
     pub paused: Option<u64>,
     /// The source cannot be seen at the moment.
     pub lost: bool,
+    /// What is listened to right now.
+    pub hear: Hear,
     /// A device for sound that is wanted and not there.
     pub silent: Option<Which>,
 }
@@ -140,8 +142,21 @@ struct Run {
     source: Source,
     hear: Hear,
     replay: Option<Limits>,
+    /// Until its file is made, which is a moment after it was told to stop.
     recording: bool,
-    ears: Vec<Box<dyn Any + Send>>,
+    /// What is listened to. It can be less than there are tracks for.
+    on: Hear,
+    /// By [`Which`], like the ones below: devices that are not there.
+    absent: [bool; 2],
+    ears: [Option<Box<dyn Any + Send>>; 2],
+    /// The source cannot be seen.
+    lost: bool,
+}
+impl Run {
+    fn silent(&self) -> Option<Which> {
+        // Somebody speaks into it, so that is the one to know about first.
+        [(self.on.microphone, Which::Microphone), (self.on.system, Which::System)].into_iter().find(|(on, w)| *on && self.absent[*w as usize]).map(|w| w.1)
+    }
 }
 
 /// How long the bar says that something was saved.
@@ -156,6 +171,8 @@ pub struct Live {
     asks: Receiver<Ask>,
     face: Face,
     runs: Vec<Run>,
+    /// The one that `going` tells about. One that was stopped and still writes is not it any more.
+    current: Option<u32>,
     threads: Vec<JoinHandle<()>>,
     next: u32,
     /// Files that are being read again.
@@ -168,7 +185,7 @@ impl Live {
     pub fn new(world: Box<dyn World>, store: Arc<Mutex<Store>>, show: Box<dyn Fn(&Face) + Send>) -> (Live, Sender<Ask>) {
         let (to, asks) = channel();
         let folder = lock(&store).folder().to_path_buf();
-        let l = Live { world, store, folder, show, to: to.clone(), asks, face: Face::default(), runs: vec![], threads: vec![], next: 0, storing: 0, quitting: false, said: None };
+        let l = Live { world, store, folder, show, to: to.clone(), asks, face: Face::default(), runs: vec![], current: None, threads: vec![], next: 0, storing: 0, quitting: false, said: None };
         (l, to)
     }
 
@@ -222,17 +239,18 @@ impl Live {
             }
             Ask::Set(s) => {
                 self.face.no_card &= s.replay;
-                self.face.settings = s;
+                let was = std::mem::replace(&mut self.face.settings, s).hear;
+                // Whoever switches the microphone off means now, not after the recording. What was chosen for this one alone stays.
+                for (from, to, which) in [(was.system, s.hear.system, Which::System), (was.microphone, s.hear.microphone, Which::Microphone)] {
+                    if let Some(i) = self.running().filter(|_| from != to) {
+                        self.listen(i, which, to);
+                    }
+                }
             }
             Ask::News(id, n) => self.news(id, n),
             Ask::There(id, which, on) => {
-                let recording = self.runs.iter().any(|r| r.id == id && r.recording);
-                if let Some(g) = self.face.going.as_mut().filter(|_| recording) {
-                    if !on {
-                        g.silent = Some(which);
-                    } else if g.silent == Some(which) {
-                        g.silent = None;
-                    }
+                if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
+                    r.absent[which as usize] = !on;
                 }
             }
             Ask::Stored(r) => {
@@ -282,20 +300,29 @@ impl Live {
         let names = self.names("Recording");
         let r = &mut self.runs[at];
         r.recording = true;
+        self.current = Some(r.id);
         let _ = r.to.send(Msg::Do(Do::Record(names)));
         self.face.trouble = None;
         (self.face.saved, self.said) = (None, None);
-        self.face.going = Some(Going { since: now(), paused: None, lost: false, silent: None });
+        self.face.going = Some(Going { since: now(), paused: None, lost: false, hear, silent: None });
         Ok(())
     }
+    fn running(&self) -> Option<usize> {
+        self.runs.iter().position(|r| Some(r.id) == self.current)
+    }
+    fn ended(&mut self, id: u32) {
+        if self.current == Some(id) {
+            (self.current, self.face.going) = (None, None);
+        }
+    }
     fn stop(&mut self) -> Result<(), String> {
-        let Some(r) = self.runs.iter().find(|r| r.recording) else { return Err("Nothing is being recorded.".into()) };
-        let _ = r.to.send(Msg::Do(Do::Stop));
-        self.face.going = None;
+        let Some(i) = self.running() else { return Err("Nothing is being recorded.".into()) };
+        let _ = self.runs[i].to.send(Msg::Do(Do::Stop));
+        self.ended(self.runs[i].id);
         Ok(())
     }
     fn pause(&mut self, pause: bool) -> Result<(), String> {
-        let run = self.runs.iter().find(|r| r.recording);
+        let run = self.running().map(|i| &self.runs[i]);
         let (Some(r), Some(g)) = (run, &mut self.face.going) else { return Err("Nothing is being recorded.".into()) };
         match (pause, g.paused) {
             (true, None) => g.paused = Some(now().saturating_sub(g.since)),
@@ -318,38 +345,57 @@ impl Live {
             flow::run(Engine::new(plan, eyes, tell, news, flow::now()), msgs);
         });
         self.threads.push(thread.map_err(|e| e.to_string())?);
-        let mut ears = vec![];
+        self.runs.push(Run { id, to, source, hear, replay: None, recording: false, on: Hear::default(), absent: [false; 2], ears: [None, None], lost: false });
         for (on, which) in [(hear.system, Which::System), (hear.microphone, Which::Microphone)] {
-            if on {
-                let (to, back) = (to.clone(), self.to.clone());
-                let heard: Heard = Box::new(move |at, v| drop(to.send(Msg::Sound(which as usize, at, v))));
-                ears.extend(self.world.listen(which, heard, Box::new(move |on| drop(back.send(Ask::There(id, which, on))))));
-            }
+            self.listen(self.runs.len() - 1, which, on);
         }
-        self.runs.push(Run { id, to, source, hear, replay: None, recording: false, ears });
         Ok(())
+    }
+    /// Begins to listen, or ends it. Then the track goes on in silence. A track that was not there from the start cannot come later.
+    fn listen(&mut self, i: usize, which: Which, on: bool) {
+        let r = &mut self.runs[i];
+        let (has, is) = match which {
+            Which::System => (r.hear.system, &mut r.on.system),
+            Which::Microphone => (r.hear.microphone, &mut r.on.microphone),
+        };
+        if !has || *is == on {
+            return;
+        }
+        *is = on;
+        r.absent[which as usize] = false;
+        // Waits until nobody listens any more, which is at once.
+        r.ears[which as usize] = None;
+        if on {
+            let (id, to, back) = (r.id, r.to.clone(), self.to.clone());
+            let heard: Heard = Box::new(move |at, v| drop(to.send(Msg::Sound(which as usize, at, v))));
+            r.ears[which as usize] = self.world.listen(which, heard, Box::new(move |on| drop(back.send(Ask::There(id, which, on)))));
+        }
     }
 
     fn news(&mut self, id: u32, n: News) {
         let at = self.runs.iter().position(|r| r.id == id);
-        let recording = at.is_some_and(|i| self.runs[i].recording);
+        let current = self.current == Some(id);
         match n {
             News::Rolling { .. } => {
                 // The time begins with the first picture.
-                if let Some(g) = self.face.going.as_mut().filter(|g| recording && g.paused.is_none()) {
+                if let Some(g) = self.face.going.as_mut().filter(|g| current && g.paused.is_none()) {
                     g.since = now();
                 }
             }
             News::Lost | News::Found => {
-                if let Some(g) = self.face.going.as_mut().filter(|_| recording) {
-                    g.lost = matches!(n, News::Lost);
+                if let Some(i) = at {
+                    self.runs[i].lost = matches!(n, News::Lost);
+                }
+            }
+            News::Slept(t) => {
+                if let Some(g) = self.face.going.as_mut().filter(|g| current && g.paused.is_none()) {
+                    g.since += (t / 10_000) as u64;
                 }
             }
             News::Gone => {
                 // It has stopped by itself, and its file comes next.
-                if recording {
-                    self.face.going = None;
-                } else if let Some(i) = at {
+                self.ended(id);
+                if let Some(i) = at.filter(|i| !self.runs[*i].recording) {
                     self.close(i);
                 }
             }
@@ -364,12 +410,12 @@ impl Live {
                 if m.last {
                     if let Some(i) = at {
                         if m.why != Why::Asked {
-                            // It has ended by itself, and the engine does not know yet.
-                            let _ = self.runs[i].to.send(Msg::Do(Do::Stop));
+                            // The engine does not know yet, and would take no other recording.
+                            let _ = self.runs[i].to.send(Msg::Do(Do::Ended));
                         }
                         self.runs[i].recording = false;
                     }
-                    self.face.going = None;
+                    self.ended(id);
                 }
                 self.made(m, "recorded");
             }
@@ -425,6 +471,11 @@ impl Live {
                 let _ = r.to.send(Msg::Do(Do::Replay(r.replay)));
             }
         }
+        // It may have joined the replay, which has known this for long.
+        if let (Some(i), Some(g)) = (self.running(), &mut self.face.going) {
+            let r = &self.runs[i];
+            (g.lost, g.hear, g.silent) = (r.lost, r.on, r.silent());
+        }
         self.face.replay = self.runs.iter().any(|r| r.replay.is_some());
         self.threads.retain(|t| !t.is_finished());
     }
@@ -451,6 +502,14 @@ mod tests {
         opened: Arc<Mutex<Vec<Source>>>,
         microphone: bool,
         card: bool,
+        /// Whether each of them is listened to now.
+        ears: Arc<Mutex<[bool; 2]>>,
+    }
+    struct Ear(Arc<Mutex<[bool; 2]>>, Which);
+    impl Drop for Ear {
+        fn drop(&mut self) {
+            lock(&self.0)[self.1 as usize] = false;
+        }
     }
     impl World for Stage {
         fn size(&self, _: &Source) -> Option<(u32, u32)> {
@@ -462,7 +521,8 @@ mod tests {
         }
         fn listen(&self, which: Which, _: Heard, there: There) -> Option<Box<dyn Any + Send>> {
             there(which == Which::System || self.microphone);
-            None
+            lock(&self.ears)[which as usize] = true;
+            Some(Box::new(Ear(self.ears.clone(), which)))
         }
         fn kind(&self) -> D3D_DRIVER_TYPE {
             if self.card {
@@ -479,6 +539,7 @@ mod tests {
         store: Arc<Mutex<Store>>,
         shows: Arc<Mutex<Shows>>,
         opened: Arc<Mutex<Vec<Source>>>,
+        ears: Arc<Mutex<[bool; 2]>>,
         thread: JoinHandle<()>,
         _dir: Folder,
     }
@@ -489,10 +550,11 @@ mod tests {
             let (say, faces) = channel();
             let shows = Arc::new(Mutex::new(Shows { at: flow::now(), ..Default::default() }));
             let opened = Arc::new(Mutex::new(vec![]));
-            let world = Stage { shows: shows.clone(), opened: opened.clone(), microphone: false, card };
+            let ears = Arc::new(Mutex::new([false; 2]));
+            let world = Stage { shows: shows.clone(), opened: opened.clone(), microphone: false, card, ears: ears.clone() };
             let (l, to) = Live::new(Box::new(world), store.clone(), Box::new(move |f| drop(say.send(f.clone()))));
             let thread = std::thread::spawn(move || l.run());
-            Set { to, faces, last: Face::default(), store, shows, opened, thread, _dir: dir }
+            Set { to, faces, last: Face::default(), store, shows, opened, ears, thread, _dir: dir }
         }
         fn ask(&self, a: impl FnOnce(Answer) -> Ask) -> Result<(), String> {
             let (say, hear) = channel();
@@ -504,6 +566,18 @@ mod tests {
                 self.last = self.faces.recv_timeout(Duration::from_secs(15)).unwrap_or_else(|_| panic!("{what} did not come: {:?}", self.last));
             }
             self.last.clone()
+        }
+        /// With the replay on. False if there is no encoder on the card.
+        fn replay(&mut self, hear: Hear) -> bool {
+            self.to.send(Ask::Set(Settings { replay: true, hear, ..Settings::default() })).unwrap();
+            self.until("the replay", |f| f.replay || f.no_card);
+            std::thread::sleep(Duration::from_millis(1500));
+            self.to.send(Ask::Changed).unwrap();
+            self.last = self.faces.try_iter().last().unwrap_or(self.last.clone());
+            if self.last.no_card {
+                eprintln!("no encoder on the card");
+            }
+            !self.last.no_card
         }
         fn end(self) -> Arc<Mutex<Store>> {
             self.to.send(Ask::Quit).unwrap();
@@ -534,6 +608,76 @@ mod tests {
         assert!(s.last.going.is_none() && s.last.trouble.is_none());
         let e = lock(&s.store).get(id).unwrap().clone();
         assert!((e.seconds - long as f64 / 1000.0).abs() < 0.5, "{} of {long}", e.seconds);
+        let store = s.end();
+        assert_eq!(lock(&store).newest().count(), 1);
+    }
+    #[test]
+    fn a_recording_right_after_another_one_has_its_own_pill_and_stop() {
+        let mut s = Set::new("live-again", false);
+        s.ask(|a| Ask::Start(Source::Main, QUIET, a)).unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        s.ask(Ask::Stop).unwrap();
+        s.ask(|a| Ask::Start(Source::Main, QUIET, a)).unwrap();
+        let f = s.until("the first file", |f| f.saved.is_some());
+        assert!(f.going.is_some(), "the second one goes on");
+        assert!(s.ask(|a| Ask::Start(Source::Main, QUIET, a)).is_err());
+        std::thread::sleep(Duration::from_millis(600));
+        s.ask(Ask::Stop).unwrap();
+        assert!(s.ask(Ask::Stop).is_err());
+        let store = s.end();
+        assert_eq!(lock(&store).newest().count(), 2);
+    }
+    #[test]
+    fn a_microphone_that_is_switched_off_is_not_heard_any_more() {
+        let mut s = Set::new("live-off", false);
+        let both = Hear { system: true, microphone: true };
+        // Chosen for this one alone: the setting says no all the time, and saying it again changes nothing.
+        s.ask(|a| Ask::Start(Source::Main, both, a)).unwrap();
+        s.to.send(Ask::Set(Settings { pick: Pick::Area, ..Settings::default() })).unwrap();
+        let f = s.until("the setting", |f| f.settings.pick == Pick::Area);
+        assert_eq!((f.going.unwrap().hear, *lock(&s.ears)), (both, [true, true]));
+        for on in [true, false, true] {
+            s.to.send(Ask::Set(Settings { hear: Hear { system: true, microphone: on }, ..Settings::default() })).unwrap();
+            let f = s.until("the switch", |f| f.settings.hear.microphone == on);
+            let g = f.going.unwrap();
+            assert_eq!((g.hear.microphone, *lock(&s.ears)), (on, [true, on]));
+            assert!(on || g.silent.is_none(), "nothing is missing");
+        }
+        s.end();
+    }
+    #[test]
+    fn what_is_missing_is_known_when_a_recording_joins_the_replay() {
+        let mut s = Set::new("live-join", true);
+        let both = Hear { system: true, microphone: true };
+        if !s.replay(both) {
+            return;
+        }
+        s.ask(|a| Ask::Start(Source::Main, both, a)).unwrap();
+        let f = s.until("the start", |f| f.going.is_some());
+        assert_eq!(f.going.unwrap().silent, Some(Which::Microphone));
+        assert_eq!(lock(&s.opened).len(), 1);
+        s.end();
+    }
+    #[test]
+    fn a_screen_that_is_lost_already_is_known_when_a_recording_joins_the_replay() {
+        let mut s = Set::new("live-join-lost", true);
+        lock(&s.shows).refuses = u32::MAX;
+        s.to.send(Ask::Set(Settings { replay: true, hear: QUIET, ..Settings::default() })).unwrap();
+        s.until("the replay", |f| f.replay);
+        std::thread::sleep(Duration::from_millis(1500));
+        s.ask(|a| Ask::Start(Source::Main, QUIET, a)).unwrap();
+        assert!(s.until("the start", |f| f.going.is_some()).going.unwrap().lost);
+        lock(&s.shows).refuses = 0;
+        s.until("the screen", |f| f.going.as_ref().is_some_and(|g| !g.lost));
+        s.end();
+    }
+    #[test]
+    fn a_replay_is_on_the_disk_when_all_has_ended() {
+        let mut s = Set::new("live-save-quit", true);
+        if !s.replay(Hear { system: true, microphone: false }) {
+            return;
+        }
+        s.ask(Ask::Save).unwrap();
         let store = s.end();
         assert_eq!(lock(&store).newest().count(), 1);
     }

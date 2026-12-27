@@ -116,6 +116,10 @@ impl Lane {
         self.base += n as i64;
         v
     }
+    /// Goes on at this place, and nothing before it is ever given away.
+    pub fn skip(&mut self, to: i64) {
+        *self = Lane { base: to, ..Lane::default() };
+    }
 }
 
 /// Two sources as one. Only what would be too loud together is pressed down, without a hard edge.

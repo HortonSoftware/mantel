@@ -81,6 +81,13 @@ impl Aac {
         self.out += rest.len() as i64;
         Ok((from..).zip(rest).collect())
     }
+    /// Gives what is left, and goes on with this packet, as if nothing had been before it.
+    pub fn skip(&mut self, to: i64) -> Result<Vec<(i64, Vec<u8>)>> {
+        let rest = self.end();
+        *self = Aac::new()?;
+        self.out = to;
+        rest
+    }
     fn take(&self) -> Result<Option<Vec<u8>>> {
         unsafe {
             let s = MFCreateSample()?;

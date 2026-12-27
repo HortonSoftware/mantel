@@ -4,11 +4,12 @@ use crate::aac::Aac;
 use crate::gpu::{Draw, Gpu};
 use crate::ring::{Limits, Ring};
 use crate::step::{self, place, Lane};
-use crate::tape::{Hear, Job, Keeper, Made, Sound, To};
+use crate::tape::{Hear, Job, Keeper, Made, Sound, To, LEAST};
 use crate::video::*;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE;
@@ -60,6 +61,8 @@ pub enum Do {
     Pause,
     Resume,
     Stop,
+    /// The file has ended by itself.
+    Ended,
     Replay(Option<Limits>),
     Save(Names),
     /// Finishes what is being recorded, and ends.
@@ -82,6 +85,8 @@ pub enum News {
     /// Pictures do not come at the moment. It goes on trying.
     Lost,
     Found,
+    /// This much time was left out of the recording, because the computer slept.
+    Slept(i64),
     /// The window or the screen is gone.
     Gone,
     /// The replay needs an encoder on the graphics card, and there is none.
@@ -93,6 +98,9 @@ pub type Hears = Arc<dyn Fn(News) + Send + Sync>;
 const LATE: i64 = SECOND / 4;
 /// How many packets of sound are still in the encoder, and one that is cut in the middle.
 const INSIDE: i64 = 3;
+/// It wakes at least once in a second. If it did not for this long, the computer slept, and nobody wants that time as a still picture and
+/// silence, which would also have to be made all at once.
+const SLEPT: i64 = 10 * SECOND;
 const PACKET: i64 = crate::aac::PACKET as i64;
 
 /// What is gone when the graphics device is.
@@ -145,7 +153,15 @@ pub struct Engine {
     file: Option<Filed>,
     ring: Option<Ring>,
     saves: Vec<(i64, Names)>,
+    /// The replay was switched off, but something is still to be saved from it.
+    off: bool,
     over: bool,
+    /// When it was awake last.
+    awake: i64,
+    /// Pictures from before this moment are not for the replay any more.
+    woke: i64,
+    /// Threads that still write to the disk.
+    disks: Vec<JoinHandle<()>>,
 }
 
 impl Engine {
@@ -175,7 +191,11 @@ impl Engine {
             file: None,
             ring: None,
             saves: vec![],
+            off: false,
             over: false,
+            awake: 0,
+            woke: 0,
+            disks: vec![],
         };
         e.build(0);
         e
@@ -232,8 +252,42 @@ impl Engine {
         SECOND / self.rig.as_ref().map_or(self.plan.shape, |r| r.encoder.shape).fps as i64
     }
 
+    /// Leaves out the time in which the computer slept: it is a pause for the file, and the replay begins anew.
+    fn wake(&mut self, now: i64) {
+        let was = std::mem::replace(&mut self.awake, now);
+        if now - was < SLEPT {
+            return;
+        }
+        if !self.lanes.is_empty() {
+            self.hear(place(was) as i64 / PACKET);
+            let to = place(now) as i64 / PACKET;
+            self.lanes.iter_mut().for_each(|l| l.1.skip(to * PACKET));
+            for t in 0..self.aacs.len() {
+                let rest = self.aacs[t].skip(to).unwrap_or_default();
+                self.give(t, rest);
+            }
+            self.heard = to;
+        }
+        for (t, name) in std::mem::take(&mut self.saves) {
+            self.save(t, name);
+        }
+        if let Some(r) = &mut self.ring {
+            *r = Ring::new(r.limits);
+        }
+        if let Some(f) = self.file.as_ref().filter(|f| f.state == State::Runs) {
+            f.keeper.put(To::Pause(was));
+            f.keeper.put(To::Resume(now));
+            (self.news)(News::Slept(now - was));
+        }
+        if let Some(r) = &mut self.rig {
+            r.quiet = now;
+        }
+        (self.woke, self.want) = (now, true);
+    }
+
     pub fn take(&mut self, m: Msg, at: i64) {
         let now = at - self.zero;
+        self.wake(now);
         match m {
             Msg::Seen => self.seen(now),
             Msg::Sound(from, at, v) => {
@@ -260,7 +314,7 @@ impl Engine {
             Do::Record(name) if self.file.is_none() => {
                 let news = self.news.clone();
                 let made = Box::new(move |m| news(News::Made(m)));
-                let keeper = Keeper::new(Job { name, size: (self.plan.shape.w, self.plan.shape.h), hear: self.plan.hear, from: now, made, clip: false });
+                let keeper = Keeper::new(Job { name, size: (self.plan.shape.w, self.plan.shape.h), hear: self.plan.hear, from: now, made, clip: false, least: LEAST });
                 if !self.config.is_empty() {
                     keeper.put(To::Config(self.config.clone()));
                 }
@@ -282,14 +336,18 @@ impl Engine {
                 }
             }
             Do::Stop => self.stop(now),
-            Do::Replay(None) => (self.ring, self.saves) = (None, vec![]),
-            Do::Replay(Some(l)) => match &mut self.ring {
-                Some(r) => r.limits = l,
-                None => {
-                    self.ring = Some(Ring::new(l));
-                    self.want = true;
+            Do::Ended => self.file = None,
+            Do::Replay(None) => self.forget(),
+            Do::Replay(Some(l)) => {
+                self.off = false;
+                match &mut self.ring {
+                    Some(r) => r.limits = l,
+                    None => {
+                        self.ring = Some(Ring::new(l));
+                        self.want = true;
+                    }
                 }
-            },
+            }
             Do::Save(name) => self.saves.push((now, name)),
             Do::End => {
                 self.stop(now);
@@ -297,6 +355,13 @@ impl Engine {
             }
         }
         self.put(now);
+    }
+    /// Lets go of the replay, but not before what was asked for is saved. Its last sound may still be on the way.
+    fn forget(&mut self) {
+        self.off = !self.saves.is_empty();
+        if !self.off {
+            self.ring = None;
+        }
     }
     fn stop(&mut self, now: i64) {
         if let Some(f) = self.file.as_mut().filter(|f| !matches!(f.state, State::Ends(_))) {
@@ -369,7 +434,7 @@ impl Engine {
                 }
             }
             let p = Arc::new(p);
-            if let Some(ring) = &mut self.ring {
+            if let Some(ring) = self.ring.as_mut().filter(|_| p.time >= self.woke) {
                 ring.video(&p);
             }
             if let Some(f) = &mut self.file {
@@ -381,60 +446,62 @@ impl Engine {
             }
         }
     }
-    fn hear(&mut self, now: i64) {
-        if self.lanes.is_empty() {
-            return;
-        }
-        let until = place((now - LATE).max(0)) as i64 / PACKET;
-        if until <= self.heard {
+    /// Encodes the sound up to this packet.
+    fn hear(&mut self, until: i64) {
+        if self.lanes.is_empty() || until <= self.heard {
             return;
         }
         let each: Vec<Vec<f32>> = self.lanes.iter_mut().map(|l| l.1.pull(until * PACKET)).collect();
         let tracks = if let [a, b] = &each[..] { vec![step::mix(a, b), a.clone(), b.clone()] } else { each };
-        for (t, (aac, sound)) in self.aacs.iter_mut().zip(&tracks).enumerate() {
-            for (i, p) in aac.put(sound).unwrap_or_default() {
-                let s: Sound = (t, i, p.into());
-                if let Some(r) = &mut self.ring {
-                    r.sound(&s);
-                }
-                if let Some(f) = &self.file {
-                    f.keeper.put(To::Sound(s));
-                }
-            }
+        for (t, sound) in tracks.iter().enumerate().take(self.aacs.len()) {
+            let packets = self.aacs[t].put(sound).unwrap_or_default();
+            self.give(t, packets);
         }
         self.heard = until;
+    }
+    fn give(&mut self, track: usize, packets: Vec<(i64, Vec<u8>)>) {
+        for (i, p) in packets {
+            let s: Sound = (track, i, p.into());
+            if let Some(r) = &mut self.ring {
+                r.sound(&s);
+            }
+            if let Some(f) = &self.file {
+                f.keeper.put(To::Sound(s));
+            }
+        }
     }
 
     /// Does what is due, and says when it wants to be called again at the latest.
     pub fn tick(&mut self, at: i64) -> Option<i64> {
         let now = at - self.zero;
+        self.wake(now);
         if self.rig.is_none() && now >= self.retry && (self.file.is_some() || self.ring.is_some()) {
             self.build(now);
         }
         if self.rig.as_ref().is_some_and(|r| r.look.gone()) {
             (self.news)(News::Gone);
             self.stop(now);
-            (self.ring, self.rig, self.retry) = (None, None, i64::MAX);
+            self.forget();
+            (self.rig, self.retry) = (None, i64::MAX);
         }
         // A driver that hangs says nothing.
         if self.rig.as_ref().is_some_and(|r| r.inside > 0 && now - r.quiet > 5 * SECOND) {
             self.fail(now);
         }
         self.put(now);
-        self.hear(now);
+        self.hear(place((now - LATE).max(0)) as i64 / PACKET);
         let empty = self.rig.as_ref().is_none_or(|r| r.inside == 0);
         let here = |t: i64| (self.lanes.is_empty() || step::time((self.heard - INSIDE) * PACKET) >= t) && empty || now > t + 2 * SECOND;
-        if let Some(Filed { state: State::Ends(t), keeper, .. }) = &self.file {
-            if here(*t) {
-                keeper.put(To::Finish(*t));
-                self.file = None;
-            }
+        let ends = self.file.as_ref().and_then(|f| if let State::Ends(t) = f.state { Some(t) } else { None }).filter(|t| here(*t));
+        let (ready, later) = std::mem::take(&mut self.saves).into_iter().partition(|s| here(s.0));
+        self.saves = later;
+        if let Some((t, f)) = ends.and_then(|t| Some((t, self.file.take()?))) {
+            self.write(f.keeper, t);
         }
-        for i in (0..self.saves.len()).rev() {
-            if here(self.saves[i].0) {
-                let (t, name) = self.saves.remove(i);
-                self.save(t, name);
-            }
+        let ready: Vec<(i64, Names)> = ready;
+        ready.into_iter().for_each(|(t, name)| self.save(t, name));
+        if self.off {
+            self.forget();
         }
         if self.done() {
             return None;
@@ -455,11 +522,15 @@ impl Engine {
         }
         Some(next.max(now + 10_000) + self.zero)
     }
-    fn save(&self, t: i64, name: Names) {
+    fn write(&mut self, k: Keeper, t: i64) {
+        self.disks.retain(|d| !d.is_finished());
+        self.disks.extend(k.finish(t));
+    }
+    fn save(&mut self, t: i64, name: Names) {
         let Some(c) = self.ring.as_ref().and_then(|r| r.clip(t)) else { return (self.news)(News::Nothing) };
         let news = self.news.clone();
         let made = Box::new(move |m| news(News::Saved(m)));
-        let k = Keeper::new(Job { name, size: (self.plan.shape.w, self.plan.shape.h), hear: self.plan.hear, from: 0, made, clip: true });
+        let k = Keeper::new(Job { name, size: (self.plan.shape.w, self.plan.shape.h), hear: self.plan.hear, from: 0, made, clip: true, least: LEAST });
         k.put(To::Config(self.config.clone()));
         let mut sound = c.sound.into_iter().peekable();
         for v in c.video {
@@ -471,7 +542,7 @@ impl Engine {
         sound.for_each(|s| {
             k.put(To::Sound(s));
         });
-        k.put(To::Finish(t));
+        self.write(k, t);
     }
     /// It was told to end, and everything is written.
     pub fn done(&self) -> bool {
@@ -483,20 +554,21 @@ impl Engine {
     }
 }
 
-/// Runs until it is told to end.
+/// Runs until it is told to end, and all is on the disk.
 pub fn run(mut e: Engine, rx: Receiver<Msg>) {
     let mut next = Some(now());
     while let Some(at) = next {
         match rx.recv_timeout(Duration::from_nanos((at - now()).max(0) as u64 * 100)) {
             Ok(m) => e.take(m, now()),
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
         while let Ok(m) = rx.try_recv() {
             e.take(m, now());
         }
         next = e.tick(now());
     }
+    e.disks.drain(..).for_each(|d| drop(d.join()));
 }
 
 #[cfg(test)]
@@ -624,6 +696,11 @@ pub(crate) mod tests {
                 }
                 self.e.tick(self.now);
             }
+        }
+        /// Time goes on, but nobody is awake.
+        fn sleep(&mut self, seconds: i64) {
+            self.now += seconds * SECOND;
+            self.given += seconds * 48_000;
         }
         fn made(&mut self) -> crate::tape::Made {
             loop {
@@ -809,6 +886,92 @@ pub(crate) mod tests {
         // Off means that nothing is kept.
         s.act(Do::Replay(None));
         assert_eq!(s.e.kept(), 0);
+    }
+    #[test]
+    fn the_time_in_which_the_computer_slept_is_left_out() {
+        let mut s = Set::new("slept", ALL);
+        s.act(Do::Replay(Some(Limits { seconds: 60, bytes: 50 << 20 })));
+        s.record();
+        s.pass(1.0);
+        s.show(10);
+        s.pass(1.0);
+        // A replay of the time before it is asked for just then.
+        let names = s.names("before");
+        s.act(Do::Save(names));
+        s.sleep(3600);
+        s.pass(1.0);
+        s.show(20);
+        s.pass(1.0);
+        let names = s.names("after");
+        s.act(Do::Save(names));
+        s.pass(0.5);
+        s.act(Do::Stop);
+        s.pass(0.5);
+        let (mut files, mut slept) = (0, 0);
+        while files < 3 {
+            match s.news.recv_timeout(Duration::from_secs(20)).expect("a file is missing") {
+                News::Slept(t) => slept += t,
+                News::Made(_) | News::Saved(_) => files += 1,
+                _ => {}
+            }
+        }
+        assert!((slept - 3600 * SECOND).abs() < SECOND / 10, "{slept}");
+        let path = s.dir.0.join("rec1.mp4");
+        let m = movie(&path);
+        assert!((m.seconds() - 4.5).abs() < 0.05, "{}", m.seconds());
+        assert_eq!(m.len(0) * 48 / 90, m.len(1));
+        let long = |n: &str| movie(&s.dir.0.join(n)).seconds();
+        assert!((long("before1.mp4") - 2.0).abs() < 0.05, "{}", long("before1.mp4"));
+        assert!((long("after1.mp4") - 2.0).abs() < 0.05, "{}", long("after1.mp4"));
+        // Pictures and sound still belong together, in each track, before and after.
+        let f = frames(&path);
+        for track in 0..3 {
+            let pcm = sound(&path, track).unwrap();
+            for n in [10, 20] {
+                let seen = f.iter().find(|f| f.1 == n).unwrap().0 as f64 / SECOND as f64;
+                let heard = onset(&pcm, ((seen - 0.2) * 48_000.0) as usize) as f64 / 48_000.0;
+                assert!((seen - heard).abs() < 0.002, "track {track}: {seen} {heard}");
+            }
+        }
+    }
+    #[test]
+    fn a_replay_that_was_asked_for_is_saved_although_it_is_switched_off() {
+        let mut s = Set::new("off", Hear { system: true, microphone: false });
+        s.act(Do::Replay(Some(Limits { seconds: 60, bytes: 50 << 20 })));
+        s.pass(2.0);
+        let names = s.names("clip");
+        s.act(Do::Save(names));
+        s.act(Do::Replay(None));
+        s.pass(0.5);
+        assert!((movie(&s.made().path.unwrap()).seconds() - 2.0).abs() < 0.05);
+        assert_eq!(s.e.kept(), 0, "and then it is gone");
+    }
+    #[test]
+    fn a_slow_disk_is_waited_for_at_the_end() {
+        let dir = Folder::new("slow");
+        let (tell, rx) = channel();
+        let (say, news) = channel();
+        let say = Mutex::new(say);
+        let shows = Arc::new(Mutex::new(Shows { at: now(), ..Default::default() }));
+        let plan = Plan { shape: Shape { w: 320, h: 180, fps: 30 }, hear: Hear::default(), kind: D3D_DRIVER_TYPE_WARP, card: false };
+        let path = dir.0.join("a.mp4");
+        let slow: Names = Box::new(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            path.clone()
+        });
+        let to = tell.clone();
+        let ends = std::thread::spawn(move || {
+            let hears: Hears = Arc::new(move |n| say.lock().unwrap().send(n).unwrap());
+            run(Engine::new(plan, Box::new(Made(shows)), to, hears, now()), rx)
+        });
+        tell.send(Msg::Do(Do::Replay(Some(Limits { seconds: 60, bytes: 50 << 20 })))).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        for d in [Do::Save(slow), Do::Replay(None), Do::End] {
+            tell.send(Msg::Do(d)).unwrap();
+        }
+        ends.join().unwrap();
+        let saved = news.try_iter().find_map(|n| if let News::Saved(m) = n { m.path } else { None });
+        movie(&saved.expect("it did not wait"));
     }
     #[test]
     fn a_killed_recording_is_whole_up_to_the_last_half_second() {

@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
 
 /// One packet of sound: its track among those with sound, which one it is since the start, and its bytes.
 pub type Sound = (usize, i64, Arc<[u8]>);
@@ -214,6 +215,7 @@ pub struct Made {
 /// Writes on a thread of its own, so that a slow disk holds nothing up.
 pub struct Keeper {
     to: Sender<To>,
+    thread: Option<JoinHandle<()>>,
 }
 pub struct Job {
     /// Gives a free place for the next file.
@@ -224,15 +226,22 @@ pub struct Job {
     pub made: Box<dyn Fn(Made) + Send>,
     /// A clip has its place on the disk only when it is whole, and need not outlive a crash.
     pub clip: bool,
+    /// It ends when the disk has less than this left. Usually [`LEAST`].
+    pub least: u64,
 }
 /// With less than this left Windows itself gets into trouble.
-const LEAST: u64 = 300 << 20;
+pub const LEAST: u64 = 300 << 20;
 
 impl Keeper {
     pub fn new(job: Job) -> Keeper {
         let (to, rx) = channel();
-        let _ = std::thread::Builder::new().name("disk".into()).spawn(move || keep(job, rx));
-        Keeper { to }
+        let thread = std::thread::Builder::new().name("disk".into()).spawn(move || keep(job, rx)).ok();
+        Keeper { to, thread }
+    }
+    /// Ends the file at this moment. Whoever ends the program has to wait for the thread first, or the file is cut off.
+    pub fn finish(self, at: i64) -> Option<JoinHandle<()>> {
+        self.put(To::Finish(at));
+        self.thread
     }
     /// False if it has already ended.
     pub fn put(&self, m: To) -> bool {
@@ -248,7 +257,9 @@ pub fn create(path: &Path) -> io::Result<File> {
 fn full(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded | io::ErrorKind::FileTooLarge)
 }
-pub fn free(folder: &Path) -> u64 {
+/// How much room there is where this file is. Windows wants to be asked about the folder, and refuses a file.
+pub fn free(file: &Path) -> u64 {
+    let folder = file.parent().unwrap_or(file);
     let mut n = 0;
     unsafe { windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(&windows::core::HSTRING::from(folder), Some(&mut n), None, None) }.map_or(u64::MAX, |_| n)
 }
@@ -297,7 +308,7 @@ fn keep(mut job: Job, rx: Receiver<To>) {
                     if !job.clip && p.time - settled > 2 * SECOND {
                         settled = p.time;
                         tape.settle()?;
-                        if free(part) < LEAST {
+                        if free(part) < job.least {
                             return Err(io::ErrorKind::StorageFull.into());
                         }
                     }
@@ -341,6 +352,7 @@ fn keep(mut job: Job, rx: Receiver<To>) {
 mod tests {
     use super::*;
     use crate::mp4::tests::Small;
+    use crate::read::tests::Folder;
     use std::io::Cursor;
 
     fn picture(t: i64, key: bool) -> Arc<Packet> {
@@ -435,6 +447,25 @@ mod tests {
         let (m, _) = read(t, 8 * SECOND);
         assert_eq!(m.samples[0].iter().map(|s| (s.time as f64 / 90_000.0).round() as i64).collect::<Vec<_>>(), [0, 1, 5]);
         assert!((m.seconds() - 8.0).abs() < 0.022);
+    }
+    #[test]
+    fn a_disk_that_is_nearly_full_ends_the_recording_with_a_whole_file() {
+        let dir = Folder::new("nearly-full");
+        let path = dir.0.join("a.mp4");
+        let (say, hear) = channel();
+        let name = path.clone();
+        // No disk has this much room.
+        let job = Job { name: Box::new(move || name.clone()), size: (64, 64), hear: Hear::default(), from: 0, made: Box::new(move |m| drop(say.send(m))), clip: false, least: u64::MAX };
+        let k = Keeper::new(job);
+        k.put(To::Config(vec![1, 2, 3]));
+        for i in 0..5 {
+            k.put(To::Video(picture(i * SECOND, true)));
+        }
+        let m = hear.recv_timeout(std::time::Duration::from_secs(10)).expect("it goes on without room");
+        assert_eq!((m.why, m.last, m.path.as_deref()), (Why::Full, true, Some(path.as_path())));
+        assert!(Movie::read(&mut File::open(&path).unwrap()).unwrap().whole);
+        // The file itself is asked for here too, not only its folder.
+        assert!(free(&path) < u64::MAX);
     }
     #[test]
     fn nothing_is_left_of_a_recording_without_pictures() {

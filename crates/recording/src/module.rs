@@ -49,6 +49,11 @@ fn stands(t: u64) -> String {
         format!("{m}:{s:02}")
     }
 }
+/// Whoever is near should be able to see that they are heard.
+fn heard(g: &Going) -> Option<Part> {
+    let on = g.hear.microphone && g.silent != Some(Which::Microphone);
+    on.then(|| Part::Icon { mark: Mark::Glyph("microphone".into()), label: Some("Microphone".into()) })
+}
 /// What does not work at the moment, although it goes on.
 fn missing(g: &Going) -> Option<Part> {
     let text = match (g.lost, g.silent) {
@@ -92,9 +97,11 @@ pub fn items(face: &Face, store: &Store) -> Items {
         let mut more: Vec<Part> = missing(g).into_iter().collect();
         // Stop is in the line above it already.
         more.push(go.clone());
-        let pill = Activity { label: state.into(), parts: vec![dot, time(g), stop()], more, urgency: Urgency::High, open: None, action: None };
+        let line = [Some(dot), Some(time(g)), heard(g), Some(stop())].into_iter().flatten().collect();
+        let pill = Activity { label: state.into(), parts: line, more, urgency: Urgency::High, open: None, action: None };
         out.insert("recording".into(), Item::Activity(pill));
         parts.extend(missing(g));
+        parts.extend(heard(g));
         let heading = |text: String| Part::Text { text, role: TextRole::Heading };
         match g.paused {
             // Two texts would be two lines.
@@ -326,6 +333,7 @@ mod tests {
     use crate::live::add;
     use crate::read::tests::Folder;
     use crate::store::tests::video;
+    use crate::tape::Hear;
     use mantel_capture::store::now;
 
     #[test]
@@ -336,7 +344,8 @@ mod tests {
         let store = Mutex::new(Store::open(&dir.0).unwrap());
         video(&dir.0.join("Recording a.mp4"), 1, true);
         let id = add(&store, &dir.0.join("Recording a.mp4")).unwrap();
-        let going = |paused, lost, silent| Some(Going { since: now() - 83_000, paused, lost, silent });
+        let hear = Hear { system: true, microphone: true };
+        let going = |paused, lost, silent| Some(Going { since: now() - 83_000, paused, lost, hear, silent });
         let on = Settings { replay: true, ..Settings::default() };
         let faces = [
             Face::default(),
@@ -352,6 +361,9 @@ mod tests {
             assert_eq!(all.contains_key("recording"), f.going.is_some());
             let line = serde_json::to_string(&all).unwrap();
             assert_eq!(line.contains("Save replay"), f.replay);
+            // In the pill and in the panel, but not if there is none.
+            let heard = f.going.as_ref().is_some_and(|g| g.silent.is_none());
+            assert_eq!(line.matches(r#""glyph":"microphone""#).count(), if heard { 2 } else { 0 });
             assert!(line.contains(" PM") || line.contains(" AM"));
         }
         assert!(serde_json::to_string(&items(&faces[2], &lock(&store))).unwrap().contains("1:01:23"));

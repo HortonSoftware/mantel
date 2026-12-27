@@ -22,11 +22,17 @@ The first records without Core until Enter is pressed, the second opens the last
 - The file grows in parts of half a second, each complete in itself, and is called `.mp4.part` until it is finished. Every two seconds Windows is told to bring it to the disk. After a crash the module finishes such a file at its next start; about the last second is missing, after a loss of power up to about three.
 - With less than 300 MB free it stops and finishes the file. If the disk is full anyway, what is there is finished.
 - If the graphics device is lost, sound goes on and the last picture stays until there is a new device. If the new encoder describes its pictures in another way, a second file begins.
+- If a screen is unplugged or switched off, the last picture stays, the bar says so, and it is tried again until there is a screen.
+- The time in which the computer sleeps is left out, like a pause, and the replay begins anew after it. Whatever keeps the module from running for more than 10 seconds counts as sleep.
 - A closed window ends its recording. A sound device that goes away is replaced by silence until there is another one.
 
 ## Instant replay
 
-Off by default. It keeps encoded pictures and sound of the main screen in memory, up to a number of seconds and of megabytes, whichever comes first, and needs an encoder on the graphics card. A recording of the same screen with the same sound shares its encoder; any other recording has one of its own.
+Off by default. It keeps encoded pictures and sound of the main screen in memory, up to a number of seconds and of megabytes, whichever comes first, and needs an encoder on the graphics card. A recording of the same screen with the same sound shares its encoder; any other recording has one of its own. If it is switched off right after a replay was saved, that one is still written.
+
+## The microphone
+
+While it is heard, the pill and the panel show it. Switching it, or the sound, off in the settings during a recording ends that at once, and its track goes on in silence. A track that was not there at the start cannot be added.
 
 ## Where a cut falls
 

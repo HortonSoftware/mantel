@@ -21,7 +21,7 @@ use mantel_recording::module::items;
 use mantel_recording::mp4::*;
 use mantel_recording::sound::Which;
 use mantel_recording::store::Store;
-use mantel_recording::tape::create;
+use mantel_recording::tape::{create, Hear as Sounds};
 use mantel_recording::trimmer::{Page, Saving};
 use mantel_recording::video::*;
 use std::path::{Path, PathBuf};
@@ -174,12 +174,15 @@ fn video(gfx: &Gfx, path: &Path) -> Result<()> {
 }
 
 fn bar(to: &Path, store: &Store, last: u64) {
-    let going = |paused, lost, silent| Some(Going { since: now() - 83_000, paused, lost, silent });
+    let heard = |microphone, paused, lost, silent| Some(Going { since: now() - 83_000, paused, lost, hear: Sounds { system: true, microphone }, silent });
+    let going = |paused, lost, silent| heard(silent == Some(Which::Microphone), paused, lost, silent);
     let on = Settings { replay: true, ..Settings::default() };
     let states = [
         ("ready", Face::default()),
         ("replay", Face { replay: true, settings: on, ..Face::default() }),
         ("recording", Face { going: going(None, false, None), ..Face::default() }),
+        ("microphone", Face { going: heard(true, None, false, None), ..Face::default() }),
+        ("microphone-paused", Face { going: heard(true, Some(83_000), false, None), ..Face::default() }),
         ("paused", Face { going: going(Some(83_000), false, None), ..Face::default() }),
         ("no-microphone", Face { going: going(None, false, Some(Which::Microphone)), ..Face::default() }),
         ("lost", Face { going: going(None, true, None), ..Face::default() }),
