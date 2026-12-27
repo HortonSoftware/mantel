@@ -24,14 +24,21 @@ fn within(v: i32, size: i32, from: i32, to: i32) -> i32 {
     v.min(to - size).max(from)
 }
 
+/// One that is larger than the screen scrolls.
+fn fit((w, h): (i32, i32), work: Area) -> (i32, i32) {
+    (w.min(work.w), h.min(work.h))
+}
+
 /// A menu at the pointer. It opens to the right and down, and to the other sides where there is no room.
-pub fn at_point((w, h): (i32, i32), (x, y): (i32, i32), work: Area) -> Area {
+pub fn at_point(size: (i32, i32), (x, y): (i32, i32), work: Area) -> Area {
+    let (w, h) = fit(size, work);
     let left = if x + w > work.right() && x - w >= work.x { x - w } else { x };
     let top = if y + h > work.bottom() && y - h >= work.y { y - h } else { y };
     Area::new(within(left, w, work.x, work.right()), within(top, h, work.y, work.bottom()), w, h)
 }
 /// A menu that comes out of a line of another one, whose first line then lies beside that line. `over` is how far it laps over.
-pub fn beside((w, h): (i32, i32), line: Area, parent: Area, work: Area, over: i32) -> Area {
+pub fn beside(size: (i32, i32), line: Area, parent: Area, work: Area, over: i32) -> Area {
+    let (w, h) = fit(size, work);
     let (right, left) = (parent.right() - over, parent.x - w + over);
     let x = if right + w <= work.right() || left < work.x { right } else { left };
     Area::new(within(x, w, work.x, work.right()), within(line.y - over, h, work.y, work.bottom()), w, h)
@@ -61,7 +68,7 @@ mod tests {
         assert_eq!(at(-1000, 499).y, 499);
         let low = at_point((300, 700), (-1000, 600), WORK);
         assert_eq!(low.y, 340, "room neither above nor below");
-        assert_eq!(at_point((300, 2000), (-1000, 600), WORK).y, 0, "the top is always there");
+        assert_eq!(at_point((300, 2000), (-1000, 600), WORK), Area::new(-1000, 0, 300, 1040), "no higher than the screen");
     }
     #[test]
     fn the_next_menu_lies_beside_its_line() {
@@ -71,6 +78,7 @@ mod tests {
         let parent = Area::new(-300, 100, 300, 500);
         assert_eq!(beside((250, 400), line, parent, WORK, 4).x, -546);
         assert_eq!(beside((250, 900), line, parent, WORK, 4).y, 140);
+        assert_eq!(beside((250, 3000), line, parent, WORK, 4), Area::new(-546, 0, 250, 1040));
         let slim = Area::new(-400, 0, 400, 1040);
         assert_eq!(beside((300, 100), line, Area::new(-300, 0, 250, 300), slim, 4).x, -300, "no room on either side");
     }

@@ -16,11 +16,11 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
-use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE};
+use windows::Win32::System::Threading::{CreateProcessW, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, PROCESS_INFORMATION, STARTUPINFOW};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -127,7 +127,7 @@ impl Around for Computer {
         // terminal would close with the module.
         let new = Command::new("wt.exe").args(["-d", "."]).current_dir(&folder).creation_flags(CREATE_BREAKAWAY_FROM_JOB.0).spawn();
         if new.is_err() {
-            let _ = Command::new("powershell.exe").current_dir(&folder).creation_flags((CREATE_NEW_CONSOLE | CREATE_BREAKAWAY_FROM_JOB).0).spawn();
+            let _ = powershell(&folder);
         }
     }
     fn open(&self, address: &'static str) {
@@ -149,6 +149,19 @@ impl Around for Computer {
         if let Some(c) = self.core.get() {
             c.call_then(Call::new(names::CORE, names::SETTINGS_SET, json!({ "module": self.module, "key": "hidden", "value": all })), |_| {});
         }
+    }
+}
+/// Not with [`Command`]: that hands on our own input, which is at its end, and the window would close at once.
+fn powershell(folder: &Path) -> windows::core::Result<()> {
+    let windows = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let program = HSTRING::from(format!(r"{windows}\System32\WindowsPowerShell\v1.0\powershell.exe"));
+    let start = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let mut p = PROCESS_INFORMATION::default();
+    // SAFETY: the texts and structures live through the call, and both handles are ours to close.
+    unsafe {
+        CreateProcessW(&program, None, None, None, false, CREATE_NEW_CONSOLE | CREATE_BREAKAWAY_FROM_JOB, None, &HSTRING::from(folder), &start, &mut p)?;
+        let _ = CloseHandle(p.hThread);
+        CloseHandle(p.hProcess)
     }
 }
 fn copy(text: &str) -> windows::core::Result<()> {
@@ -185,7 +198,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let launch = Launch::read(std::io::stdin())?;
     let core: Line = Arc::default();
     let around = Box::new(Computer { core: core.clone(), module: launch.module.clone() });
-    let setup = Setup { program: std::env::current_exe()?, env: vec![], folder: Path::new(&launch.data).join("warm"), around, hands: (!quiet()).then_some(|| Box::new(Real)), real: true };
+    let setup = Setup { program: std::env::current_exe()?, env: vec![], folder: Path::new(&launch.data).join("warm"), around, hands: (!quiet()).then_some(|| Box::new(Real)), real: true, warm: false };
     let failed: Arc<Mutex<Option<Box<dyn Error + Send + Sync>>>> = Arc::default();
     let f = failed.clone();
     desk::run(setup, move |door| {

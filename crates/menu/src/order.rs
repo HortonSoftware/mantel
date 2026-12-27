@@ -63,12 +63,13 @@ pub struct Line {
     pub letter: Option<char>,
     pub keys: String,
     pub verb: String,
+    /// The verb means what it means in Windows, so the window of the files may do it. Programs may give theirs the same names.
+    pub sure: bool,
     pub glyph: &'static str,
     pub picture: Option<Pixels>,
     pub off: bool,
     pub chosen: bool,
     pub strong: bool,
-    pub danger: bool,
     pub apart: bool,
     pub opens: bool,
     pub kids: Vec<OwnLine>,
@@ -83,12 +84,12 @@ impl Line {
             letter: e.letter,
             keys: e.keys.clone(),
             verb: e.verb.to_lowercase(),
+            sure: false,
             glyph: if e.picture.is_some() { "" } else { glyph(&e.verb) },
             picture: e.picture.clone(),
             off: e.off,
             chosen: e.chosen,
             strong: e.main,
-            danger: false,
             apart: e.apart,
             opens: e.opens,
             kids: vec![],
@@ -105,12 +106,12 @@ impl Line {
             letter: None,
             keys: String::new(),
             verb: String::new(),
+            sure: false,
             glyph: "",
             picture: None,
             off: false,
             chosen: false,
             strong: false,
-            danger: false,
             apart: false,
             opens: false,
             kids: vec![],
@@ -140,7 +141,7 @@ fn glyph(verb: &str) -> &'static str {
         "cut" => "cut",
         "copy" | "copyaspath" => "copy",
         "paste" | "pastelink" => "paste",
-        "rename" => "text",
+        "rename" => "rename",
         "delete" => "trash",
         "undo" => "undo",
         "redo" => "redo",
@@ -180,6 +181,8 @@ pub struct Wish<'a> {
     pub all: bool,
     /// There is a menu of Windows to go to.
     pub more: bool,
+    /// It is for a folder itself and not for things in it.
+    pub back: bool,
 }
 
 pub fn arrange(entries: &[Entry], own: &[OwnLine], wish: Wish) -> Sheet {
@@ -195,8 +198,9 @@ pub fn arrange(entries: &[Entry], own: &[OwnLine], wish: Wish) -> Sheet {
             continue;
         }
         let mut l = Line::theirs(e);
-        l.danger = l.verb == "delete";
-        if !e.opens && QUICK.contains(&l.verb.as_str()) && !taken.iter().any(|t| t.verb == l.verb) {
+        // With two of the same name nobody knows which is the one of Windows. Both keep their words then, and are done by who brought them.
+        l.sure = !e.opens && !l.verb.is_empty() && entries.iter().filter(|o| o.verb.eq_ignore_ascii_case(&l.verb)).count() == 1;
+        if l.sure && QUICK.contains(&l.verb.as_str()) && (!wish.back || l.verb == "paste") {
             taken.push(l);
             continue;
         }
@@ -415,7 +419,7 @@ pub(crate) mod tests {
     fn words(s: &Sheet) -> Vec<String> {
         s.lines.iter().map(|l| format!("{}{}", if l.apart { "-" } else { "" }, l.text)).collect()
     }
-    const MORE: Wish = Wish { hidden: &[], all: false, more: true };
+    const MORE: Wish = Wish { hidden: &[], all: false, more: true, back: false };
 
     #[test]
     fn what_is_used_most_comes_first_and_nothing_is_lost() {
@@ -432,7 +436,7 @@ pub(crate) mod tests {
         );
         let nodes: std::collections::BTreeSet<u32> = s.quick.iter().chain(&s.lines).filter_map(|l| if let Act::Theirs(n) = l.act { Some(n) } else { None }).collect();
         assert_eq!(nodes.len(), file().len());
-        assert!(s.lines[0].strong && s.quick[3].danger);
+        assert!(s.lines[0].strong && s.quick.iter().all(|l| l.sure));
     }
     #[test]
     fn a_terminal_that_windows_offers_is_not_offered_twice() {
@@ -447,11 +451,26 @@ pub(crate) mod tests {
             OwnLine { kids: vec![OwnLine::new(Own::Look(0), "Details", "", Spot::Middle)], ..OwnLine::new(Own::Group, "View", "show", Spot::First) },
         ];
         let theirs = [Entry { off: true, ..entry(1, "&Paste", "paste") }, Entry { opens: true, apart: true, ..entry(2, "Ne&w", "New") }, Entry { apart: true, ..entry(3, "P&roperties", "properties") }];
-        let s = arrange(&theirs, &own, MORE);
+        let s = arrange(&theirs, &own, Wish { back: true, ..MORE });
         assert_eq!(s.quick.iter().map(|l| (l.text.as_str(), l.off, l.glyph)).collect::<Vec<_>>(), [("Paste", true, "paste"), ("New folder", false, "folder")]);
         assert_eq!(words(&s), ["View", "-New", "-Properties", "More options"]);
         assert!(s.lines[0].opens);
         assert_eq!(own_under(&s.lines[0].kids).lines[0].act, Act::Own(Own::Look(0)));
+    }
+    #[test]
+    fn a_name_that_a_program_has_taken_is_not_the_one_of_windows() {
+        // Something else that is called "delete", in the menu of a folder itself.
+        let theirs = [entry(1, "&Paste", "paste"), entry(2, "Clear the harbour", "delete")];
+        let s = arrange(&theirs, &[], Wish { back: true, ..MORE });
+        assert_eq!((s.quick.len(), words(&s)), (1, vec!["Clear the harbour".to_string(), "-More options".into()]), "with its words, not as a bin");
+        // Beside the one of Windows.
+        let mut all = file();
+        all.push(entry(20, "Remove from the list", "Delete"));
+        let s = arrange(&all, &[], MORE);
+        assert!(s.quick.iter().all(|l| l.verb != "delete"));
+        assert_eq!(s.lines.iter().filter(|l| l.verb == "delete").map(|l| l.sure).collect::<Vec<_>>(), [false, false]);
+        // In a menu that comes out of a line.
+        assert!(!under(&[entry(1, "Remove from the list", "delete")]).lines[0].sure);
     }
     #[test]
     fn hidden_entries_stay_away_until_everything_is_asked_for() {
@@ -461,7 +480,7 @@ pub(crate) mod tests {
         let hidden = ["Archive".to_string(), "Print".into(), "Give access to".into(), "More options".into()];
         let s = arrange(&file(), &[], Wish { hidden: &hidden, ..MORE });
         assert_eq!(words(&s), ["Open", "Open with", "-Copy as path", "Send to", "-Restore previous versions", "Create shortcut", "-Properties", "More options"], "the way to Windows always stays");
-        let s = arrange(&file(), &[], Wish { hidden: &hidden, all: true, more: true });
+        let s = arrange(&file(), &[], Wish { hidden: &hidden, all: true, ..MORE });
         assert_eq!(s.lines.iter().filter(|l| l.hidden).map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Print", "Archive", "Give access to"]);
     }
     #[test]

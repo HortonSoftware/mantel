@@ -100,6 +100,9 @@ impl Ticket {
     pub fn take(&self, menu: u64) -> bool {
         self.0.fetch_max(menu, AcqRel) < menu
     }
+    pub fn settled(&self, menu: u64) -> bool {
+        self.0.load(Acquire) >= menu
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,6 +168,8 @@ struct Front {
     hook: HHOOK,
     hooked: Option<Instant>,
     keys: bool,
+    /// Whose changes of focus we hear of: the process of Explorer that was last in front. There may be several, and each may start anew.
+    focus: Option<(u32, HWINEVENTHOOK)>,
 }
 thread_local! {
     static FRONT: RefCell<Option<Front>> = const { RefCell::new(None) };
@@ -254,19 +259,56 @@ fn mouse(m: Mouse) -> bool {
 }
 fn tell_open(at: (i32, i32)) {
     with(|f| {
-        if f.open {
+        // It may be coming up at this very moment.
+        if f.open || f.gate.shows() {
             f.hears.pressed(at);
         }
     });
 }
 fn late() {
+    // A button that is held for long is no fault of ours.
     with(|f| {
+        if f.gate.holds() {
+            return;
+        }
         f.misses += 1;
         if f.misses >= MISSES {
             (f.misses, f.rest) = (0, Some(Instant::now() + REST));
         }
     });
     put(In::Late);
+}
+/// Look anew at what has to be listened to.
+fn listen(again: bool) {
+    // SAFETY: no pointers.
+    let going = HOLDS.get() && with(|f| f.real && fills_its_screen(unsafe { GetForegroundWindow() })) == Some(true);
+    if going {
+        // The button going up would not reach us any more. As long as it is down, Explorer can have the press.
+        put(In::Other);
+    }
+    with(|f| f.listen(again));
+}
+/// What is missing of a key that we took for nothing, with whether it goes down. What the hand still holds is not let go of for it.
+fn missing(hot: usize, held: impl Fn(VIRTUAL_KEY) -> bool) -> Vec<(VIRTUAL_KEY, bool)> {
+    let key = if hot == 3 { VK_F10 } else { VK_APPS };
+    let shift = hot != 1 && !held(VK_SHIFT);
+    let all = [(VK_SHIFT, true, shift), (key, true, true), (key, false, !held(key)), (VK_SHIFT, false, shift)];
+    all.into_iter().filter(|a| a.2).map(|a| (a.0, a.1)).collect()
+}
+/// The key was pressed where no files have the keyboard, such as in the address bar or in a name being written. Whoever has it gets it.
+fn give_key_back(hot: usize) {
+    // SAFETY: plain numbers, and the size is that of one of them.
+    unsafe {
+        let all: Vec<INPUT> = missing(hot, |k| GetAsyncKeyState(k.0 as i32) < 0)
+            .into_iter()
+            .map(|(k, down)| {
+                let up = if down { Default::default() } else { KEYEVENTF_KEYUP };
+                let far = if k == VK_APPS { KEYEVENTF_EXTENDEDKEY } else { Default::default() };
+                INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: k, wScan: MapVirtualKeyW(k.0 as u32, MAPVK_VK_TO_VSC) as u16, dwFlags: up | far, dwExtraInfo: MARK, ..Default::default() } } }
+            })
+            .collect();
+        SendInput(&all, size_of::<INPUT>() as i32);
+    }
 }
 /// `extended`: with the Shift of Shift+menu key. That of Shift+F10 only makes it the key for the menu.
 fn key(files: Files, extended: bool) {
@@ -327,14 +369,29 @@ impl Front {
                     (self.hook, self.hooked) = (h, Some(Instant::now()));
                 }
             }
-            let keys = files_with_focus().is_some();
-            if keys != self.keys {
-                self.keys = keys;
-                for (i, (m, k)) in [(MOD_NOREPEAT, VK_APPS), (MOD_SHIFT | MOD_NOREPEAT, VK_APPS), (MOD_SHIFT | MOD_NOREPEAT, VK_F10)].into_iter().enumerate() {
-                    // If somebody else has them, Windows' menu comes as ever.
-                    let _ = if keys { RegisterHotKey(Some(self.window), i as i32 + 1, m, k.0 as u32) } else { UnregisterHotKey(Some(self.window), i as i32 + 1) };
-                }
+            if let Some(p) = explorer::explorer_of(front).filter(|p| self.focus.is_none_or(|f| f.0 != *p)) {
+                self.deaf();
+                let h = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, None, Some(on_event), p, 0, WINEVENT_OUTOFCONTEXT);
+                self.focus = (!h.is_invalid()).then_some((p, h));
             }
+        }
+        self.want_keys(files_with_focus().is_some());
+    }
+    /// No more changes of focus.
+    fn deaf(&mut self) {
+        if let Some((_, h)) = self.focus.take() {
+            // SAFETY: it was set on this thread. If its process is gone, so is it.
+            let _ = unsafe { UnhookWinEvent(h) };
+        }
+    }
+    fn want_keys(&mut self, keys: bool) {
+        if std::mem::replace(&mut self.keys, keys) == keys {
+            return;
+        }
+        for (i, (m, k)) in [(MOD_NOREPEAT, VK_APPS), (MOD_SHIFT | MOD_NOREPEAT, VK_APPS), (MOD_SHIFT | MOD_NOREPEAT, VK_F10)].into_iter().enumerate() {
+            // If somebody else has them, Windows' menu comes as ever.
+            // SAFETY: the keys belong to this thread.
+            let _ = unsafe { if keys { RegisterHotKey(Some(self.window), i as i32 + 1, m, k.0 as u32) } else { UnregisterHotKey(Some(self.window), i as i32 + 1) } };
         }
     }
 }
@@ -374,15 +431,16 @@ unsafe extern "system" fn on_mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         CallNextHookEx(None, code, w, l)
     }
 }
+fn look_later() {
+    // SAFETY: a timer of our own window.
+    with(|f| unsafe { SetTimer(Some(f.window), LOOK, 3000, None) });
+}
 unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
-    with(|f| {
-        f.listen(event == EVENT_SYSTEM_FOREGROUND);
-        if event == EVENT_SYSTEM_FOREGROUND {
-            // A game may take the whole screen only a while after it came to the front.
-            // SAFETY: a timer of our own window.
-            unsafe { SetTimer(Some(f.window), LOOK, 3000, None) };
-        }
-    });
+    listen(event == EVENT_SYSTEM_FOREGROUND);
+    if event == EVENT_SYSTEM_FOREGROUND {
+        // A game may take the whole screen only a while after it came to the front.
+        look_later();
+    }
 }
 unsafe extern "system" fn procedure(w: HWND, m: u32, a: WPARAM, l: LPARAM) -> LRESULT {
     match m {
@@ -411,13 +469,17 @@ unsafe extern "system" fn procedure(w: HWND, m: u32, a: WPARAM, l: LPARAM) -> LR
         WM_TIMER if a.0 == LOOK => {
             // SAFETY: our own timer.
             let _ = unsafe { KillTimer(Some(w), LOOK) };
-            with(|f| f.listen(false));
+            listen(false);
         }
-        WM_HOTKEY => {
-            if let Some(files) = files_with_focus() {
-                key(files, a.0 == 2);
+        WM_HOTKEY => match files_with_focus() {
+            Some(files) => key(files, a.0 == 2),
+            None => {
+                // Not ours any more, or it would come back to us.
+                with(|f| f.want_keys(false));
+                give_key_back(a.0);
+                look_later();
             }
-        }
+        },
         // SAFETY: as Windows calls it.
         _ => return unsafe { DefWindowProcW(w, m, a, l) },
     }
@@ -454,7 +516,7 @@ impl Hook {
                 let slack = (GetSystemMetrics(SM_CXDRAG).max(1), GetSystemMetrics(SM_CYDRAG).max(1));
                 let mut f = Front {
                     gate: Gate::new(slack),
-                    eyes: eyes(hears.clone(), busy.clone(), Line { to: to.clone(), window: window.0 as isize }),
+                    eyes: eyes(hears.clone(), busy.clone(), t.clone(), Line { to: to.clone(), window: window.0 as isize }),
                     hears,
                     hands,
                     ticket: t,
@@ -471,18 +533,11 @@ impl Hook {
                     hook: HHOOK::default(),
                     hooked: None,
                     keys: false,
+                    focus: None,
                 };
                 f.listen(false);
                 FRONT.set(Some(f));
-                let mut events = vec![];
-                if real {
-                    let mut shell = 0;
-                    GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell));
-                    events.push(SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT));
-                    if shell != 0 {
-                        events.push(SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, None, Some(on_event), shell, 0, WINEVENT_OUTOFCONTEXT));
-                    }
-                }
+                let front = real.then(|| SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT));
                 let _ = tell.send(Ok(Line { to, window: window.0 as isize }));
                 let mut m = MSG::default();
                 while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -491,10 +546,11 @@ impl Hook {
                 // Whatever is still held back goes to Explorer.
                 put(In::Other);
                 late();
-                for e in events {
+                if let Some(e) = front {
                     let _ = UnhookWinEvent(e);
                 }
-                if let Some(f) = FRONT.take() {
+                if let Some(mut f) = FRONT.take() {
+                    f.deaf();
                     if f.hooked.is_some() {
                         let _ = UnhookWindowsHookEx(f.hook);
                     }
@@ -516,8 +572,15 @@ impl Drop for Hook {
     }
 }
 
+/// Finds what lies under the pointer and chooses it, but only while the menu is still wanted: finding may take long, and once Windows has
+/// been given the click, the person may have chosen something else.
+fn pick<T>(ticket: &Ticket, menu: u64, find: impl FnOnce() -> Option<T>, choose: impl FnOnce(&T) -> Option<()>) -> Option<T> {
+    let found = find().filter(|_| !ticket.settled(menu))?;
+    choose(&found)?;
+    Some(found)
+}
 /// The thread that asks Explorer. If Explorer hangs, only this one does, and until it is back all clicks pass.
-fn eyes(hears: Arc<dyn Hears>, busy: Arc<AtomicBool>, line: Line) -> Sender<Job> {
+fn eyes(hears: Arc<dyn Hears>, busy: Arc<AtomicBool>, ticket: Ticket, line: Line) -> Sender<Job> {
     let (to, jobs) = channel::<Job>();
     away(move || {
         let Some(a) = explorer::automation() else { return };
@@ -526,18 +589,23 @@ fn eyes(hears: Arc<dyn Hears>, busy: Arc<AtomicBool>, line: Line) -> Sender<Job>
         let _ = unsafe { a.GetRootElement() };
         let mut last: Option<Arc<View>> = None;
         for j in jobs {
+            if ticket.settled(j.menu) {
+                busy.store(false, Release);
+                continue;
+            }
             // The folder in a window changes, and so does its view. The same one is only asked whether it is still there.
             let known = last.take().filter(|v| v.files == j.files && v.still_there());
             let found = known.or_else(|| View::find(j.files).map(Arc::new)).and_then(|v| {
                 last = Some(v.clone());
-                let at = match j.at {
+                let (at, what) = match j.at {
                     Some(at) => {
-                        v.choose(&v.hit(&a, at)?).ok()?;
-                        at
+                        let hit = pick(&ticket, j.menu, || v.hit(&a, at), |h| v.choose(h).ok())?;
+                        // Somebody may have chosen something else since.
+                        (at, v.what().filter(|w| v.is_for(&hit, w))?)
                     }
-                    None => v.focused()?,
+                    None => (v.focused()?, v.what()?),
                 };
-                Some(Found { menu: j.menu, what: v.what()?, place: v, at, extended: j.extended, keys: j.at.is_none() })
+                Some(Found { menu: j.menu, what, place: v, at, extended: j.extended, keys: j.at.is_none() })
             });
             match found {
                 Some(f) => hears.found(f),
@@ -559,6 +627,32 @@ mod tests {
         assert!(t.take(3) && !t.take(2), "an older one is over");
         let all: Vec<_> = (0..8).map(|_| t.clone()).map(|t| std::thread::spawn(move || (4..2000).filter(|m| t.take(*m)).count())).collect();
         assert!(all.into_iter().map(|t| t.join().unwrap()).sum::<usize>() <= 1996);
+    }
+    #[test]
+    fn nothing_is_chosen_for_a_click_that_was_given_back() {
+        let t = Ticket::default();
+        let chosen = Cell::new(0);
+        let choose = |n: &i32| {
+            chosen.set(*n);
+            Some(())
+        };
+        assert_eq!((pick(&t, 1, || Some(7), choose), chosen.get()), (Some(7), 7));
+        // Explorer answers only after the menu of Windows was asked for.
+        let slow = || {
+            t.take(2);
+            Some(8)
+        };
+        assert_eq!((pick(&t, 2, slow, choose), chosen.get()), (None, 7));
+        assert!(t.settled(1) && t.settled(2) && !t.settled(3));
+    }
+    #[test]
+    fn a_key_taken_for_nothing_is_given_back_once() {
+        let all = |hot, held: &[VIRTUAL_KEY]| missing(hot, |k| held.contains(&k));
+        assert_eq!(all(1, &[VK_APPS]), [(VK_APPS, true)], "the hand lets go of it");
+        assert_eq!(all(1, &[]), [(VK_APPS, true), (VK_APPS, false)]);
+        assert_eq!(all(3, &[VK_SHIFT, VK_F10]), [(VK_F10, true)]);
+        assert_eq!(all(3, &[]), [(VK_SHIFT, true), (VK_F10, true), (VK_F10, false), (VK_SHIFT, false)]);
+        assert_eq!(all(2, &[VK_SHIFT]), [(VK_APPS, true), (VK_APPS, false)]);
     }
     #[test]
     fn a_point_of_the_screens_keeps_its_place() {

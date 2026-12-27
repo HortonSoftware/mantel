@@ -217,6 +217,15 @@ impl Lab {
             Some(String::from_utf16_lossy(&b[..n as usize]))
         }
     }
+    /// Write another name in the field, and be done with it.
+    pub fn write(&self, name: &str) {
+        // SAFETY: the text lives through the call, which waits.
+        unsafe {
+            let e = child(self.files.list(), "Edit").or_else(|| child(HWND(self.files.view as _), "Edit")).expect("a name is being written");
+            SendMessageW(e, WM_SETTEXT, None, Some(LPARAM(HSTRING::from(name).as_ptr() as isize)));
+            PostMessageW(Some(e), WM_KEYDOWN, WPARAM(0x0d), LPARAM(0)).unwrap();
+        }
+    }
     /// Nobody has the keyboard here, so the field does not end by losing it.
     pub fn stop_editing(&self) {
         // SAFETY: a key for the field of the lab.
@@ -320,12 +329,16 @@ impl Around for Fake {
 }
 /// A desk on a thread of its own, that listens to what the test plays.
 pub fn desk(env: &[(&str, &str)]) -> (Door, std::thread::JoinHandle<()>) {
+    desk_for(env, true)
+}
+/// Without `hook` it is like that of another program, which asks for its menus.
+pub fn desk_for(env: &[(&str, &str)], hook: bool) -> (Door, std::thread::JoinHandle<()>) {
     let (to, from) = channel();
     let folder = std::env::temp_dir().join(format!("mantel-menu-warm-{}", std::process::id()));
     let env = env.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
     let t = std::thread::spawn(move || {
         let f = folder.clone();
-        let setup = Setup { program: env!("CARGO_BIN_EXE_mantel-menu").into(), env, folder, around: Box::new(Fake), hands: Some(|| Box::new(Fake)), real: false };
+        let setup = Setup { program: env!("CARGO_BIN_EXE_mantel-menu").into(), env, folder, around: Box::new(Fake), hands: if hook { Some(|| Box::new(Fake)) } else { None }, real: false, warm: !hook };
         desk::run(setup, |door| {
             door.settings(Settings { on: true, hidden: vec![] });
             to.send(door).unwrap();

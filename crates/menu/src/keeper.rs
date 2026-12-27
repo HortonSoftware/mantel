@@ -36,6 +36,14 @@ struct Kid {
     ready: bool,
     menus: u32,
 }
+/// One that was given something to carry out while it still owed an answer. It hears of it only once that has come: if it hangs, what
+/// was chosen must not happen at some later time.
+struct Owing {
+    kid: Kid,
+    then: Ask,
+    /// It was ended, and only its end has to be heard of.
+    over: bool,
+}
 pub struct Keeper {
     program: PathBuf,
     env: Vec<(String, String)>,
@@ -43,13 +51,14 @@ pub struct Keeper {
     warm: Vec<What>,
     hear: Hear,
     kid: Option<Kid>,
+    owing: Vec<Owing>,
     last: u64,
     strikes: u32,
     rest: Option<Instant>,
 }
 impl Keeper {
     pub fn new(program: PathBuf, env: Vec<(String, String)>, warm: Vec<What>, hear: Hear) -> Keeper {
-        Keeper { program, env, warm, hear, kid: None, last: 0, strikes: 0, rest: None }
+        Keeper { program, env, warm, hear, kid: None, owing: vec![], last: 0, strikes: 0, rest: None }
     }
     /// Have one ready.
     pub fn need(&mut self) -> bool {
@@ -118,13 +127,36 @@ impl Keeper {
     /// Carry something out. That one is on its own then; its number tells who says that it is done.
     pub fn act(&mut self, a: Ask) -> Option<u64> {
         let k = self.kid.take()?;
+        if k.open > 0 {
+            let id = k.id;
+            self.owing.push(Owing { kid: k, then: a, over: false });
+            self.need();
+            return Some(id);
+        }
         let sent = k.to.send(a).is_ok();
         self.need();
         // With the last sender its input ends, and so does the helper once nothing of it is left.
         sent.then_some(k.id)
     }
+    /// Whether one that is to carry something out has not even begun. What it says until then belongs to an older question.
+    pub fn owes(&self, id: u64) -> bool {
+        self.owing.iter().any(|o| o.kid.id == id)
+    }
     /// Take in what was heard. False if it comes from one that is not in use any more.
     pub fn heard(&mut self, id: u64, say: &Option<Say>) -> bool {
+        if let Some(i) = self.owing.iter().position(|o| o.kid.id == id) {
+            let o = &mut self.owing[i];
+            o.kid.open = o.kid.open.saturating_sub(1);
+            if say.is_none() || (o.kid.open == 0 && !o.over) {
+                let Owing { mut kid, then, over } = self.owing.swap_remove(i);
+                if say.is_some() && !over {
+                    let _ = kid.to.send(then);
+                } else {
+                    let _ = kid.child.wait();
+                }
+            }
+            return false;
+        }
         let Some(k) = self.kid.as_mut().filter(|k| k.id == id) else { return false };
         if say.is_some() {
             (k.open, k.since, k.ready) = (k.open.saturating_sub(1), Instant::now(), true);
@@ -157,13 +189,18 @@ impl Keeper {
     }
     /// Ends one that hangs. Returns when to look again.
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
-        let k = self.kid.as_ref().filter(|k| k.open > 0)?;
-        let until = k.since + if k.ready { ANSWER } else { FIRST };
-        if now < until {
-            return Some(until);
+        for o in self.owing.iter_mut().filter(|o| !o.over && now >= o.kid.since + ANSWER) {
+            // Its end is heard like that of any other, and with it that nothing was carried out.
+            o.over = true;
+            let _ = o.kid.child.kill();
         }
-        self.lose();
-        self.kid.as_ref().map(|k| k.since + FIRST)
+        let owing = self.owing.iter().filter(|o| !o.over).map(|o| o.kid.since + ANSWER).min();
+        let until = |k: &Kid| k.since + if k.ready { ANSWER } else { FIRST };
+        if self.kid.as_ref().is_some_and(|k| k.open > 0 && now >= until(k)) {
+            self.lose();
+        }
+        let next = self.kid.as_ref().filter(|k| k.open > 0).map(until);
+        next.into_iter().chain(owing).min()
     }
     pub fn process(&self) -> Option<u32> {
         self.kid.as_ref().map(|k| k.child.id())
@@ -183,5 +220,9 @@ impl Keeper {
 impl Drop for Keeper {
     fn drop(&mut self) {
         self.stop();
+        for mut o in self.owing.drain(..) {
+            let _ = o.kid.child.kill();
+            let _ = o.kid.child.wait();
+        }
     }
 }

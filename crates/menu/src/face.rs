@@ -36,7 +36,6 @@ fn lines<'a>(s: &'a Sheet, p: &'a Pics) -> Vec<MenuLine<'a>> {
         glyph: if l.hidden { Some("hide".into()) } else { (!l.glyph.is_empty()).then(|| l.glyph.into()) },
         keys: &l.keys,
         checked: l.chosen,
-        danger: l.danger,
         disabled: l.off,
         apart: l.apart,
         strong: l.strong,
@@ -90,5 +89,31 @@ pub fn draw(ui: &mut Ui<At>, s: &Sheet, p: &Pics, (w, h): (f32, f32), name: &str
             menu(ui, rect(0.0, 0.0, a.w, total));
             total
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::order::{arrange, tests::file, Wish};
+    use mantel_kit::shapes::color::rgb;
+    use mantel_kit::{compose::Gfx, offscreen, system, State, Tokens};
+
+    #[test]
+    fn a_menu_that_was_cut_short_scrolls_to_its_last_line() {
+        let _drawing = system::prepare_thread().unwrap();
+        let (gfx, t) = (Gfx::new().unwrap(), Tokens::new(true, rgb(0x4cc2ff)));
+        let s = arrange(&file(), &[], Wish { more: true, ..Wish::default() });
+        let (p, mut st, mut whole) = (Pics::of(&s), State::default(), (0.0, 0.0));
+        offscreen::record::<At>(&gfx, &t, &mut st, 0, &mut |ui| whole = size(ui, &s, &p)).unwrap();
+        let low = (whole.0, whole.1 / 2.0);
+        let last = id(At::Line(s.lines.len() - 1));
+        let rec = offscreen::record(&gfx, &t, &mut st, 0, &mut |ui| draw(ui, &s, &p, low, "Menu")).unwrap();
+        assert!(rec.spot(last).is_none_or(|l| rec.seen(l, &st).is_none()), "it does not fit");
+        st.set_focus(last, true);
+        st.show(&rec, last);
+        let rec = offscreen::record(&gfx, &t, &mut st, 0, &mut |ui| draw(ui, &s, &p, low, "Menu")).unwrap();
+        let r = rec.seen(rec.spot(last).unwrap(), &st).expect("it has come into view");
+        assert!(r.bottom() <= low.1 + 0.5 && rec.hit(r.cx(), r.cy(), &st).is_some_and(|h| h.id == last));
     }
 }

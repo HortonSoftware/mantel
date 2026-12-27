@@ -75,6 +75,7 @@ pub const GLYPHS: &[(&str, char)] = &[
     ("redo", '\u{e7a6}'),
     ("refresh", '\u{e72c}'),
     ("region", '\u{f407}'),
+    ("rename", '\u{e8ac}'),
     ("reply", '\u{e97a}'),
     ("restore", '\u{e923}'),
     ("rewind", '\u{eb9e}'),

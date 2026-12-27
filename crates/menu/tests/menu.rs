@@ -9,6 +9,7 @@ use mantel_menu::hook::{Mouse, Word};
 use mantel_menu::order::Own;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 #[test]
@@ -91,6 +92,12 @@ fn a_right_click_on_a_file_shows_our_menu_and_does_what_is_chosen() {
     l.press(w, "View");
     let next = wait("the menu of the view", || ours().get(1).copied());
     assert_eq!(l.lines(next).len(), 8);
+    let state = |name: &str| {
+        let e = l.lines(w).into_iter().find(|n| n.0 == name).unwrap().1;
+        // SAFETY: calls into our own menu.
+        unsafe { e.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId).unwrap().CurrentExpandCollapseState().unwrap() }
+    };
+    assert_eq!((state("View"), state("Sort by")), (ExpandCollapseState_Expanded, ExpandCollapseState_Collapsed));
     key(w, 0x25);
     wait("back in the first one", || (ours().len() == 1).then_some(()));
     l.press(w, "View");
@@ -171,6 +178,128 @@ fn what_is_not_ours_goes_to_windows() {
     click(&door, (x, y));
     nap(700);
     assert!(ours().is_empty() && took().is_empty());
+    door.quit();
+    thread.join().unwrap();
+}
+
+/// The line that a screen reader is on.
+fn on(l: &Lab, w: HWND) -> String {
+    // SAFETY: calls into our own menu.
+    l.lines(w).into_iter().find(|n| unsafe { n.1.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool())).map(|n| n.0).unwrap_or_default()
+}
+#[test]
+#[ignore = "opens a view of files on a hidden desktop"]
+fn enter_does_what_the_pointer_or_the_keys_were_on_last() {
+    if !hidden("enter_does_what_the_pointer_or_the_keys_were_on_last", false) {
+        return;
+    }
+    let l = Lab::open("enter");
+    let (door, thread) = desk(&[]);
+    nap(4000);
+    click(&door, l.back());
+    let w = first();
+    let sort = wait("its lines", || l.lines(w).into_iter().find(|n| n.0 == "Sort by")).1;
+    // SAFETY: calls into our own menu, and a message to it.
+    let rest = || unsafe {
+        let (r, mut p) = (sort.CurrentBoundingRectangle().unwrap(), RECT::default());
+        GetWindowRect(w, &mut p).unwrap();
+        let at = ((r.left + r.right) / 2 - p.left) | ((r.top + r.bottom) / 2 - p.top) << 16;
+        PostMessageW(Some(w), WM_MOUSEMOVE, WPARAM(0), LPARAM(at as isize)).unwrap();
+    };
+    rest();
+    wait("the focus is where the pointer is", || (on(&l, w) == "Sort by").then_some(()));
+    // There is no real pointer here, so Windows says at once that it has left. The arrows begin at the end then.
+    while on(&l, w) != "View" {
+        let was = on(&l, w);
+        key(w, 0x26);
+        wait("the next line", || (on(&l, w) != was).then_some(()));
+    }
+    // Windows says so once more, although no hand has moved.
+    rest();
+    nap(400);
+    assert_eq!((on(&l, w), ours().len()), ("View".to_string(), 1));
+    key(w, 0x0d);
+    let next = wait("the menu of the view", || ours().get(1).copied());
+    assert_eq!(l.lines(next).len(), 8);
+    key(w, 0x1b);
+    wait("back in the first one", || (ours().len() == 1).then_some(()));
+    key(w, 0x1b);
+    gone();
+    assert!(took().is_empty());
+    door.quit();
+    thread.join().unwrap();
+}
+
+#[test]
+#[ignore = "opens a view of files on a hidden desktop"]
+fn a_click_elsewhere_while_ours_is_awaited_goes_to_windows() {
+    if !hidden("a_click_elsewhere_while_ours_is_awaited_goes_to_windows", false) {
+        return;
+    }
+    let l = Lab::open("other");
+    std::fs::write(l.dir.join("slow.txt"), "").unwrap();
+    let (door, thread) = desk(&[("MANTEL_MENU_MADE", "1")]);
+    nap(2500);
+    let at = wait("the new file", || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| l.item("slow.txt"))).ok());
+    // It takes 700 ms, so ours cannot be there yet.
+    click(&door, at);
+    let up = Instant::now();
+    door.play(Word::Mouse(Mouse::Other(l.item("anchor.txt"))));
+    assert_eq!(wait("the click is given back", || Some(took()).filter(|t| !t.is_empty())), ["play and up"]);
+    assert!(up.elapsed() < Duration::from_millis(400), "at once, and not when the time is over");
+    nap(1200);
+    assert!(ours().is_empty() && took().is_empty());
+    door.quit();
+    thread.join().unwrap();
+}
+
+#[test]
+#[ignore = "opens a view of files on a hidden desktop"]
+fn several_are_renamed_together() {
+    if !hidden("several_are_renamed_together", false) {
+        return;
+    }
+    let l = Lab::open("names");
+    let v = View::find(l.files).unwrap();
+    v.choose(&Hit::Item(l.index("anchor.txt"))).unwrap();
+    // SAFETY: a call into the view of the lab.
+    unsafe { l.folder.SelectItem(l.index("harbour.txt"), windows::Win32::UI::Shell::SVSI_SELECT.0 as u32) }.unwrap();
+    let what = v.what().unwrap();
+    assert_eq!(what.items.len(), 2);
+    assert!(v.is_for(&Hit::Item(l.index("harbour.txt")), &what));
+    assert!(!v.is_for(&Hit::Item(l.index("sail.txt")), &what) && !v.is_for(&Hit::Back, &what));
+    assert!(v.rename(&what.items));
+    let was = wait("a name can be written", || l.editing());
+    assert_eq!(l.selected(), 2, "both stay chosen");
+    l.write(&was.replace("anchor", "boat").replace("harbour", "boat"));
+    let names = || std::fs::read_dir(&l.dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("boat")).count();
+    wait("both have the new name", || (names() == 2).then_some(()));
+    assert!(l.dir.join("sail.txt").exists());
+}
+
+#[test]
+#[ignore = "opens menus on a hidden desktop"]
+fn another_program_gets_its_menus_without_waiting_for_a_helper() {
+    if !hidden("another_program_gets_its_menus_without_waiting_for_a_helper", false) {
+        return;
+    }
+    use mantel_menu::{desk::Wanted, explorer::Nowhere, pidl::{Pidl, What}};
+    let l = Lab::open("show");
+    let (door, thread) = desk_for(&[], false);
+    nap(4000);
+    let mut quick = Duration::MAX;
+    for _ in 0..3 {
+        let what = What::items(&[Pidl::parse(l.dir.join("sail.txt").to_str().unwrap()).unwrap()]).unwrap();
+        let (to, shown) = std::sync::mpsc::channel();
+        let asked = Instant::now();
+        door.show(Wanted { what, at: (200, 200), extended: false, place: std::sync::Arc::new(Nowhere), done: Box::new(move |s| to.send(s).unwrap()) });
+        assert!(shown.recv_timeout(Duration::from_secs(10)).unwrap());
+        println!("until the menu: {:?}", asked.elapsed());
+        quick = quick.min(asked.elapsed());
+        key(first(), 0x1b);
+        gone();
+    }
+    assert!(quick < Duration::from_millis(700), "{quick:?}");
     door.quit();
     thread.join().unwrap();
 }

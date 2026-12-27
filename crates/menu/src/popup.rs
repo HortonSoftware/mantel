@@ -100,6 +100,10 @@ pub struct Popup {
     rec: Record<At>,
     /// Where the pointer or the keys are.
     pub at: Option<At>,
+    /// The keys have put it there, so there is a ring around it.
+    ring: bool,
+    /// The line whose menu is open.
+    open: Option<At>,
     tokens: Tokens,
     live: bool,
     stage: Stage,
@@ -144,7 +148,7 @@ impl Popup {
             let (target, stage, live, size) = made.inspect_err(|_| drop(DestroyWindow(w)))?;
             let uia = Shared::new(w, WM_ASKED);
             SetWindowLongPtrW(w, GWLP_USERDATA, Arc::into_raw(uia.clone()) as isize);
-            let mut p = Popup { window: w, pics: Pics::of(&sheet), sheet, area, scale: k, size, name: name.into(), state: State::default(), rec: Record::default(), at: None, tokens, live, stage, _target: target, uia };
+            let mut p = Popup { window: w, pics: Pics::of(&sheet), sheet, area, scale: k, size, name: name.into(), state: State::default(), rec: Record::default(), at: None, ring: false, open: None, tokens, live, stage, _target: target, uia };
             p.paint()?;
             Ok(p)
         }
@@ -153,8 +157,30 @@ impl Popup {
         let (sheet, pics, size, name) = (&self.sheet, &self.pics, self.size, &self.name);
         self.rec = self.stage.paint(&self.tokens, self.live, &mut self.state, 0, &mut |ui| face::draw(ui, sheet, pics, size, name))?;
         self.stage.look(&self.tokens, &self.state, &self.rec)?;
-        self.uia.publish(Tree::new(&self.name, &self.rec, &self.state, self.scale));
+        self.tell();
         Ok(())
+    }
+    fn tell(&mut self) {
+        let open = self.open.map(face::id);
+        self.rec.spots.iter_mut().filter(|s| s.opens.is_some()).for_each(|s| s.opens = Some(Some(s.id) == open));
+        self.uia.publish(Tree::new(&self.name, &self.rec, &self.state, self.scale));
+    }
+    /// The menu of a line is there or gone, for screen readers.
+    pub fn opened(&mut self, at: Option<At>) {
+        if std::mem::replace(&mut self.open, at) != at {
+            self.tell();
+        }
+    }
+    /// The pointer is on this now. What Enter does, the ring and what a screen reader says go along: they always mean the same line.
+    fn over(&mut self, at: Option<At>) -> bool {
+        if std::mem::replace(&mut self.at, at) == at {
+            return false;
+        }
+        if let Some(f) = at.map(face::id).or(self.state.focus()) {
+            self.state.set_focus(f, false);
+        }
+        self.ring = false;
+        true
     }
     /// The light and the ring, or everything if new lines came into view.
     pub fn follow(&mut self, paint: bool) {
@@ -195,13 +221,16 @@ impl Popup {
     pub fn moved(&mut self, p: (i32, i32)) -> bool {
         let (x, y) = self.view(p);
         let step = self.state.pointer_move(&self.rec, x, y);
+        let new = self.over(self.hit(p));
         self.follow(step.paint);
-        let at = self.hit(p);
-        std::mem::replace(&mut self.at, at) != at
+        new
     }
     pub fn left(&mut self) {
         self.state.pointer_gone();
-        self.at = None;
+        // What the keys have chosen stays.
+        if !self.ring {
+            self.at = None;
+        }
         self.follow(false);
     }
     /// Light one line, although the pointer is elsewhere: another menu has come out of it.
@@ -209,12 +238,14 @@ impl Popup {
         if let Some(r) = self.rec.spot(face::id(at)).and_then(|s| self.rec.seen(s, &self.state)) {
             let _ = self.state.pointer_move(&self.rec, r.cx(), r.cy());
             self.at = Some(at);
+            self.state.set_focus(face::id(at), self.ring);
             self.follow(false);
         }
     }
     pub fn down(&mut self, p: (i32, i32)) {
         let (x, y) = self.view(p);
         let step = self.state.pointer_down(&self.rec, x, y, Mods::default());
+        self.over(self.hit(p));
         self.follow(step.paint);
     }
     /// What was clicked on.
@@ -227,26 +258,28 @@ impl Popup {
     pub fn wheel(&mut self, p: (i32, i32), by: f32) {
         let (x, y) = self.view(p);
         let step = self.state.wheel(&self.rec, x, y, by);
+        self.over(self.hit(p));
         self.follow(step.paint);
     }
     /// The keys go to one of them.
     pub fn go(&mut self, at: At) {
-        self.at = Some(at);
+        (self.at, self.ring) = (Some(at), true);
         self.state.pointer_gone();
         self.state.set_focus(face::id(at), true);
         let step = self.state.show(&self.rec, face::id(at));
         self.follow(step.paint);
     }
-    /// What screen readers want pressed.
-    pub fn asked(&mut self) -> Vec<At> {
+    /// Where screen readers have gone, and whether they want it pressed.
+    pub fn asked(&mut self) -> Vec<(At, bool)> {
         use mantel_kit::uia::Ask;
         let mut out = vec![];
         for a in self.uia.asks() {
             match a {
-                Ask::Press(id) => out.extend(face::at(&self.sheet, id)),
+                Ask::Press(id) => out.extend(face::at(&self.sheet, id).map(|a| (a, true))),
                 Ask::Focus(id) => {
                     if let Some(at) = face::at(&self.sheet, id) {
                         self.go(at);
+                        out.push((at, false));
                     }
                 }
                 Ask::Show(id) => {

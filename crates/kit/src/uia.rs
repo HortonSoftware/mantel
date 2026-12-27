@@ -27,6 +27,7 @@ pub struct Node {
     pub value: Option<String>,
     pub range: Option<Range>,
     pub on: Option<bool>,
+    pub opens: Option<bool>,
     pub enabled: bool,
     pub can_act: bool,
     pub focusable: bool,
@@ -65,6 +66,7 @@ impl Tree {
             value: s.value.clone(),
             range: s.range,
             on: s.on,
+            opens: s.opens,
             enabled: !s.disabled,
             can_act: s.can_act(),
             focusable: s.can_act() && s.frame.is_none() && s.role != Role::List,
@@ -183,6 +185,7 @@ impl Shared {
                 News::On(id, true) => UiaRaiseAutomationEvent(&of(Some(id))?, UIA_SelectionItem_ElementSelectedEventId),
                 News::On(..) => Ok(()),
                 News::Toggle(id, on) => UiaRaiseAutomationPropertyChangedEvent(&of(Some(id))?, UIA_ToggleToggleStatePropertyId, &was, &VARIANT::from(on as i32)),
+                News::Open(id, open) => UiaRaiseAutomationPropertyChangedEvent(&of(Some(id))?, UIA_ExpandCollapseExpandCollapseStatePropertyId, &was, &VARIANT::from(expanded(open).0)),
             }
         }
     }
@@ -205,6 +208,7 @@ pub enum News {
     Level(Id, f32),
     On(Id, bool),
     Toggle(Id, bool),
+    Open(Id, bool),
 }
 
 /// What is worth telling. Places change with every scroll and are not.
@@ -230,7 +234,10 @@ pub fn changes(old: &Tree, new: &Tree) -> Vec<News> {
             out.push(News::Level(n.id, r.value));
         }
         if let (true, Some(on)) = (o.on != n.on, n.on) {
-            out.push(if n.role == Role::Switch { News::Toggle(n.id, on) } else { News::On(n.id, on) });
+            out.push(if matches!(n.role, Role::Switch | Role::MenuLine) { News::Toggle(n.id, on) } else { News::On(n.id, on) });
+        }
+        if let (true, Some(open)) = (o.opens != n.opens, n.opens) {
+            out.push(News::Open(n.id, open));
         }
     }
     if let Some(f) = new.focus.filter(|_| old.focus != new.focus) {
@@ -239,6 +246,9 @@ pub fn changes(old: &Tree, new: &Tree) -> Vec<News> {
     out
 }
 
+fn expanded(open: bool) -> ExpandCollapseState {
+    if open { ExpandCollapseState_Expanded } else { ExpandCollapseState_Collapsed }
+}
 fn kind(r: Role) -> UIA_CONTROLTYPE_ID {
     match r {
         Role::Text | Role::Heading | Role::Note => UIA_TextControlTypeId,
@@ -264,6 +274,7 @@ fn kind(r: Role) -> UIA_CONTROLTYPE_ID {
     IRawElementProviderFragmentRoot,
     IInvokeProvider,
     IToggleProvider,
+    IExpandCollapseProvider,
     IRangeValueProvider,
     IValueProvider,
     ISelectionItemProvider,
@@ -307,7 +318,8 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         let Ok(n) = self.node() else { return none() };
         let fits = match pattern {
             UIA_InvokePatternId => n.can_act && matches!(n.role, Role::Button | Role::MenuLine | Role::Row),
-            UIA_TogglePatternId => n.role == Role::Switch,
+            UIA_TogglePatternId => n.role == Role::Switch || (n.role == Role::MenuLine && n.on.is_some()),
+            UIA_ExpandCollapsePatternId => n.opens.is_some(),
             UIA_RangeValuePatternId => n.range.is_some(),
             UIA_ValuePatternId => n.role == Role::Field,
             UIA_SelectionItemPatternId => n.role == Role::Option || (n.role == Role::Row && n.on.is_some()),
@@ -435,6 +447,18 @@ impl IToggleProvider_Impl for Element_Impl {
         Ok(if self.node()?.on == Some(true) { ToggleState_On } else { ToggleState_Off })
     }
 }
+impl IExpandCollapseProvider_Impl for Element_Impl {
+    fn Expand(&self) -> Result<()> {
+        if self.node()?.opens == Some(true) { Ok(()) } else { self.act(Ask::Press) }
+    }
+    fn Collapse(&self) -> Result<()> {
+        // Going back to the line closes what came out of it.
+        if self.node()?.opens == Some(true) { self.act(Ask::Focus) } else { Ok(()) }
+    }
+    fn ExpandCollapseState(&self) -> Result<ExpandCollapseState> {
+        Ok(expanded(self.node()?.opens == Some(true)))
+    }
+}
 impl IRangeValueProvider_Impl for Element_Impl {
     fn SetValue(&self, v: f64) -> Result<()> {
         self.act(|id| Ask::Slide(id, v as f32))
@@ -514,6 +538,7 @@ mod tests {
             value: None,
             range: None,
             on: None,
+            opens: None,
             enabled: true,
             can_act: true,
             focusable: true,
@@ -579,6 +604,28 @@ mod tests {
         // What a screen reader still holds when the control is gone says so instead of guessing.
         all.publish(Tree::default());
         assert_eq!(unsafe { switch.ToggleState() }.unwrap_err().code().0 as u32, UIA_E_ELEMENTNOTAVAILABLE);
+    }
+    #[test]
+    fn uia_says_what_is_ticked_in_a_menu_and_what_opens_another() {
+        let all = Shared::new(HWND::default(), 0);
+        let line = |id: &str, on, opens| Node { on, opens, ..node(id, None, Role::MenuLine) };
+        let menu = |open| Tree { name: "Menu".into(), nodes: vec![line("plain", None, None), line("ticked", Some(true), None), line("more", None, Some(open))], focus: None };
+        all.publish(menu(false));
+        let get = |id: &str, p: UIA_PATTERN_ID| unsafe { all.element(Some(id.into())).cast::<IRawElementProviderSimple>().unwrap().GetPatternProvider(p) };
+        assert!(get("plain", UIA_TogglePatternId).is_err() && get("plain", UIA_ExpandCollapsePatternId).is_err());
+        let ticked: IToggleProvider = get("ticked", UIA_TogglePatternId).unwrap().cast().unwrap();
+        let more: IExpandCollapseProvider = get("more", UIA_ExpandCollapsePatternId).unwrap().cast().unwrap();
+        unsafe {
+            assert_eq!((ticked.ToggleState().unwrap(), more.ExpandCollapseState().unwrap()), (ToggleState_On, ExpandCollapseState_Collapsed));
+            more.Collapse().unwrap();
+            more.Expand().unwrap();
+            all.publish(menu(true));
+            assert_eq!(more.ExpandCollapseState().unwrap(), ExpandCollapseState_Expanded);
+            more.Expand().unwrap();
+            more.Collapse().unwrap();
+        }
+        assert_eq!(all.asks(), [Ask::Press("more".into()), Ask::Focus("more".into())]);
+        assert_eq!(changes(&menu(false), &menu(true)), [News::Open("more".into(), true)]);
     }
     #[test]
     fn uia_hears_of_changes_and_not_of_places() {

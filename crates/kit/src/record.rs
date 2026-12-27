@@ -79,6 +79,8 @@ pub struct Spot<A> {
     pub range: Option<Range>,
     /// On, chosen, checked; `None` for what cannot be.
     pub on: Option<bool>,
+    /// Another menu comes out of it, and whether that is there now.
+    pub opens: Option<bool>,
     pub disabled: bool,
     /// Never read out.
     pub secret: bool,

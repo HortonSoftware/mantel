@@ -1,10 +1,12 @@
-//! A handler of menus for the tests that does what handlers do at their worst. The names of the files say what: "hang", "crash" or "slow".
+//! A handler of menus for the tests that does what handlers do at their worst. The names of the files say what: "hang", "crash" or
+//! "slow", and for the menu under "New" "stuck" or "late".
 use crate::pidl::What;
 use std::path::PathBuf;
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Accessibility::{MSAAMENUINFO, MSAA_MENU_SIG};
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -19,7 +21,8 @@ pub(crate) fn handler(what: &What) -> IContextMenu {
     let m: IContextMenu3 = Made { folder: what.folder.path().unwrap_or_default(), first }.into();
     m.cast().expect("it is one")
 }
-const VERBS: [&str; 8] = ["open", "cut", "", "new", "newfolder", "drawn", "off", "gone"];
+const VERBS: [&str; 9] = ["open", "cut", "", "new", "newfolder", "drawn", "off", "gone", "words"];
+const WORDS: PCWSTR = w!("Painted words");
 
 impl IContextMenu_Impl for Made_Impl {
     fn QueryContextMenu(&self, menu: HMENU, _: u32, first: u32, _: u32, flags: u32) -> HRESULT {
@@ -42,11 +45,14 @@ impl IContextMenu_Impl for Made_Impl {
             let _ = SetMenuItemInfoW(menu, 3, true, &MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_ID, wID: first + 3, ..Default::default() });
             let _ = AppendMenuW(menu, MF_OWNERDRAW, first as usize + 5, PCWSTR(5 as _));
             let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, first as usize + 6, w!("Off"));
+            let said = MSAAMENUINFO { dwMSAASignature: MSAA_MENU_SIG as u32, cchWText: WORDS.len() as u32, pszWText: PWSTR(WORDS.0 as _) };
+            // It has to last as long as the menu, which nobody tells us.
+            let _ = AppendMenuW(menu, MF_OWNERDRAW, first as usize + 8, PCWSTR(Box::into_raw(Box::new(said)) as _));
             if flags & CMF_EXTENDEDVERBS != 0 {
                 let _ = AppendMenuW(menu, MF_STRING, first as usize + 7, w!("Only with Shift"));
             }
         }
-        HRESULT(8)
+        HRESULT(9)
     }
     fn InvokeCommand(&self, c: *const CMINVOKECOMMANDINFO) -> Result<()> {
         // SAFETY: the structure of the caller; a small number stands for the entry.
@@ -77,6 +83,13 @@ impl IContextMenu3_Impl for Made_Impl {
         unsafe {
             match m {
                 WM_INITMENUPOPUP if GetMenuItemCount(Some(HMENU(w.0 as _))) == 0 => {
+                    match self.first.as_str() {
+                        "stuck" => loop {
+                            std::thread::sleep(Duration::from_secs(1));
+                        },
+                        "late" => std::thread::sleep(Duration::from_millis(700)),
+                        _ => {}
+                    }
                     // The number of the first one is always 1 here.
                     AppendMenuW(HMENU(w.0 as _), MF_STRING, 5, w!("&Folder"))?;
                 }

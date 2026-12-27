@@ -34,6 +34,8 @@ const TIMER: usize = 1;
 const HOVER: Duration = Duration::from_millis(200);
 /// So long a pointer may be on its way to the next menu.
 const WAY: Duration = Duration::from_millis(350);
+/// So long a helper stays after a menu that did not come from the hook. The next one is often for the same folder.
+const LINGER: Duration = Duration::from_secs(60);
 /// Menus that did not come from the hook are counted from here.
 const ASKED: u64 = 1 << 40;
 const NAME: &str = "Menu";
@@ -175,6 +177,9 @@ pub struct Setup {
     pub hands: Option<fn() -> Box<dyn Hands>>,
     /// With the mouse and the keys of the person. The tests play them.
     pub real: bool,
+    /// Have a helper ready from the start and always, for a program that shows its menus with [`Door::show`]. Otherwise there is one
+    /// while the hook listens, and for a minute after a menu.
+    pub warm: bool,
 }
 
 enum By {
@@ -233,7 +238,11 @@ struct Desk {
     keeper: Keeper,
     hook: Option<Hook>,
     /// Helpers that are carrying something out, and where.
-    doing: HashMap<u64, Arc<dyn Place>>,
+    doing: HashMap<u64, (Arc<dyn Place>, (i32, i32))>,
+    /// When the helper goes if nobody has asked for another menu.
+    linger: Option<Instant>,
+    /// Where the pointer was last, on the screen. Windows also tells of a move when a window comes or goes under one that rests.
+    pointer: Option<(i32, i32)>,
     over: bool,
 }
 
@@ -290,6 +299,8 @@ impl Desk {
             keeper,
             hook: None,
             doing: HashMap::new(),
+            linger: None,
+            pointer: None,
             over: false,
         })
     }
@@ -349,7 +360,7 @@ impl Desk {
     fn listen(&mut self) {
         let Some(hands) = self.setup.hands.filter(|_| self.settings.on) else {
             self.hook = None;
-            if self.now.is_none() {
+            if self.now.is_none() && !self.setup.warm {
                 self.keeper.stop();
             }
             return;
@@ -357,11 +368,29 @@ impl Desk {
         if self.hook.is_none() {
             self.hook = Hook::start(Arc::new(self.door.clone()), hands(), self.setup.real).ok();
             self.keeper.need();
+            self.linger = None;
+        }
+    }
+    /// Nobody may need the helper soon.
+    fn idle(&mut self) {
+        self.linger = (self.hook.is_none() && !self.setup.warm).then(|| Instant::now() + LINGER);
+    }
+    /// Remember where the pointer rests, so that only a hand counts as a move.
+    fn rest(&mut self) {
+        let mut p = POINT::default();
+        // SAFETY: the point lives through the call.
+        if self.setup.real && unsafe { GetCursorPos(&mut p) }.is_ok() {
+            self.pointer = Some((p.x, p.y));
         }
     }
 
     fn begin(&mut self, a: Asked) {
+        // Windows was given the click while Explorer was still being asked. Nobody waits for this one, and nobody would close it.
+        if matches!(a.by, By::Hook) && self.hook.as_ref().is_none_or(|h| h.ticket.settled(a.menu)) {
+            return away(move || drop(a));
+        }
         self.close(false);
+        self.linger = None;
         let Asked { menu, place, what, at, extended, keys, by, view, site, things } = a;
         let own = ours::lines(Things { send: self.can_send, ..things }, view);
         let load = Ask::Load { menu, what: what.clone(), extended, view: site };
@@ -397,13 +426,24 @@ impl Desk {
         });
     }
     fn said(&mut self, kid: u64, say: Option<Say>) {
+        let owes = self.keeper.owes(kid);
         let ours = self.keeper.heard(kid, &say);
-        if let Some(place) = self.doing.get(&kid).cloned() {
+        if let Some((place, at)) = self.doing.get(&kid).cloned() {
+            if owes {
+                // What it says is not about what was chosen. If it has ended, that was not done, and the person can do it from there.
+                if say.is_none() {
+                    self.doing.remove(&kid);
+                    if place.has_windows_menu() {
+                        self.windows_menu(place, at);
+                    }
+                }
+                return;
+            }
             match say {
                 Some(Say::Done { made, .. }) => {
                     if let Some(new) = made {
                         away(move || {
-                            place.rename(&new);
+                            place.rename(&[new]);
                         });
                     }
                     self.doing.remove(&kid);
@@ -457,7 +497,7 @@ impl Desk {
         if !n.place.renames() {
             entries.retain(|e| !e.verb.eq_ignore_ascii_case("rename"));
         }
-        let sheet = arrange(&entries, &n.own, Wish { hidden: &self.settings.hidden, all: n.extended, more: n.place.has_windows_menu() });
+        let sheet = arrange(&entries, &n.own, Wish { hidden: &self.settings.hidden, all: n.extended, more: n.place.has_windows_menu(), back: n.what.items.is_empty() });
         let (work, k) = screen(n.at);
         self.gfx.recover();
         let p = self.popup(sheet, k, |size| at_point(size, n.at, work), true)?;
@@ -466,6 +506,7 @@ impl Desk {
         Ok(())
     }
     fn show_first(&mut self) {
+        self.rest();
         let (Some(n), Some((p, _))) = (&mut self.now, self.levels.first_mut()) else { return };
         n.shown = p.show(n.at).is_ok();
         let window = p.window;
@@ -511,10 +552,7 @@ impl Desk {
             }
         }
         self.keeper.renew();
-        if self.hook.is_none() {
-            // Nobody will need it soon.
-            self.keeper.stop();
-        }
+        self.idle();
         self.gfx.trim();
     }
 
@@ -522,6 +560,7 @@ impl Desk {
         if self.levels.len() > level + 1 {
             self.levels.truncate(level + 1);
             self.active = self.active.min(level);
+            self.levels[level].0.opened(None);
         }
         self.under = None;
         self.aside = false;
@@ -544,6 +583,7 @@ impl Desk {
             self.active = level + 1;
         }
         self.levels[level].0.light(at);
+        self.levels[level].0.opened(Some(at));
         self.levels.push((p, Some(at)));
     }
     fn open(&mut self, level: usize, at: At, keys: bool) {
@@ -574,7 +614,8 @@ impl Desk {
         if line.opens {
             return self.open(level, at, keys);
         }
-        let (act, verb) = (line.act.clone(), line.verb.clone());
+        // Without its verb it is done by the program that has brought it.
+        let (act, verb) = (line.act.clone(), if line.sure { line.verb.clone() } else { String::new() });
         self.act(act, verb);
     }
     fn act(&mut self, act: Act, verb: String) {
@@ -589,7 +630,7 @@ impl Desk {
             Act::Theirs(node) => {
                 self.leave();
                 away(move || {
-                    let done = if verb == "rename" { what.items.first().is_some_and(|i| place.rename(i)) } else { place.verb(&verb, &what) };
+                    let done = if verb == "rename" { place.rename(&what.items) } else { place.verb(&verb, &what) };
                     door.put(if done { Note::Finished(menu) } else { Note::Instead { menu, node } });
                 });
             }
@@ -597,7 +638,7 @@ impl Desk {
                 Own::Group => {}
                 Own::NewFolder => {
                     self.leave();
-                    self.start(Ask::NewFolder { menu, at }, place);
+                    self.start(Ask::NewFolder { menu, at }, place, at);
                 }
                 Own::Look(_) | Own::Sort(_) | Own::Descending(_) | Own::Flag(_) | Own::Refresh => {
                     self.close(true);
@@ -655,9 +696,9 @@ impl Desk {
         // SAFETY: no pointers.
         let [shift, ctrl] = [VK_SHIFT, VK_CONTROL].map(|k| self.setup.real && unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
         let Some((place, at)) = self.now.as_ref().filter(|n| n.menu == menu).map(|n| (n.place.clone(), n.at)) else { return };
-        self.start(Ask::Do { menu, node, at, shift, ctrl }, place);
+        self.start(Ask::Do { menu, node, at, shift, ctrl }, place, at);
     }
-    fn start(&mut self, a: Ask, place: Arc<dyn Place>) {
+    fn start(&mut self, a: Ask, place: Arc<dyn Place>, at: (i32, i32)) {
         self.now = None;
         if let Some(kid) = self.keeper.act(a) {
             // What opens a window has to be allowed to bring it to the front.
@@ -665,11 +706,9 @@ impl Desk {
             unsafe {
                 let _ = AllowSetForegroundWindow(ASFW_ANY);
             }
-            self.doing.insert(kid, place);
+            self.doing.insert(kid, (place, at));
         }
-        if self.hook.is_none() {
-            self.keeper.stop();
-        }
+        self.idle();
     }
 
     fn event(&mut self, w: isize, e: Event) {
@@ -683,6 +722,9 @@ impl Desk {
                 let p = &mut self.levels[level].0;
                 let was = p.at;
                 let here = (p.area.x + x, p.area.y + y);
+                if self.pointer.replace(here) == Some(here) {
+                    return;
+                }
                 if !p.moved((x, y)) {
                     return;
                 }
@@ -733,8 +775,13 @@ impl Desk {
             }
             Event::Key(key, _) => self.key(key),
             Event::Asked => {
-                for at in self.levels[level].0.asked() {
-                    self.press(level, at, true);
+                for (at, press) in self.levels[level].0.asked() {
+                    if press {
+                        self.press(level, at, true);
+                    } else {
+                        (self.active, self.turn) = (level, None);
+                        self.cut_to(level);
+                    }
                 }
             }
             Event::Away => self.close(false),
@@ -746,6 +793,8 @@ impl Desk {
         (r.x + r.w / 2, r.y + r.h / 2)
     }
     fn key(&mut self, key: Key) {
+        // What comes or goes because of a key moves no hand.
+        self.rest();
         let level = self.active.min(self.levels.len() - 1);
         let p = &mut self.levels[level].0;
         match p.sheet.key(p.at, key, level > 0) {
@@ -775,7 +824,7 @@ impl Desk {
         let area = self.levels[level].0.area;
         let Some(at) = self.levels[level].0.hit(p) else { return };
         let Some((key, hidden)) = self.levels[level].0.sheet.get(at).and_then(|l| Some((l.key()?, l.hidden))) else { return };
-        // The icons are always the same few, and what is our own is there for a reason.
+        // The icons are always the same few.
         if matches!(at, At::Quick(_)) {
             return;
         }
@@ -804,6 +853,12 @@ impl Desk {
                 }
             }
         }
+        if self.linger.is_some_and(|l| l <= now) {
+            self.linger = None;
+            if self.now.is_none() {
+                self.keeper.stop();
+            }
+        }
         // The menu that waits for it must not be forgotten when the helper is replaced.
         let before = self.keeper.process();
         let kept = self.keeper.tick(now);
@@ -814,7 +869,7 @@ impl Desk {
                 None => {}
             }
         }
-        let next = self.turn.iter().map(|t| t.when).chain(kept).min();
+        let next = self.turn.iter().map(|t| t.when).chain(kept).chain(self.linger).min();
         // SAFETY: a timer of our own window.
         unsafe {
             match next {
@@ -862,6 +917,9 @@ unsafe extern "system" fn procedure(w: HWND, m: u32, a: WPARAM, l: LPARAM) -> LR
 pub fn run(setup: Setup, ready: impl FnOnce(Door)) -> Result<()> {
     let _drawing = prepare_thread()?;
     let mut desk = Desk::new(setup)?;
+    if desk.setup.warm {
+        desk.keeper.need();
+    }
     ready(desk.door.clone());
     let mut m = MSG::default();
     // SAFETY: the messages of this thread.

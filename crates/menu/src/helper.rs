@@ -160,11 +160,19 @@ impl Open {
                 let off = i.fState.0 & (MFS_DISABLED.0 | MFS_GRAYED.0) != 0;
                 let verb = self.verb(i.wID);
                 let mut e = Entry::titled(&text_of(&text));
-                if own && e.text.is_empty() {
-                    e = Entry::titled(&spoken(i.dwItemData).unwrap_or_else(|| verb.clone()));
+                let mut words = !e.text.is_empty();
+                if own && !words {
+                    let said = spoken(i.dwItemData).filter(|s| !s.trim().is_empty());
+                    words = said.is_some();
+                    e = Entry::titled(&said.unwrap_or_else(|| verb.clone()));
                 }
                 let chosen = i.fState.contains(MFS_CHECKED);
-                e.picture = if own { self.painted(&i, off) } else { self.picture(&i, off, chosen) };
+                // What it paints is black on the grey of old menus. With its words it can be a line like all others.
+                e.picture = match (own, words) {
+                    (true, false) => self.painted(&i, off),
+                    (true, true) if i.hbmpItem.0 as isize == -1 => None,
+                    _ => self.picture(&i, off, chosen),
+                };
                 e.node = self.nodes.len() as u32;
                 (e.verb, e.off, e.chosen) = (verb, off, chosen);
                 (e.main, e.opens) = (i.fState.contains(MFS_DEFAULT), !i.hSubMenu.is_invalid());

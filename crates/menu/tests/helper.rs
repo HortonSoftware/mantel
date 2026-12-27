@@ -20,7 +20,7 @@ impl Lab {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let dir = std::env::temp_dir().join(format!("mantel-menu-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for f in ["invoked.log", "boat.txt", "hang.txt", "crash.txt", "slow.txt"] {
+        for f in ["invoked.log", "boat.txt", "hang.txt", "crash.txt", "slow.txt", "stuck.txt", "late.txt"] {
             std::fs::write(dir.join(f), "").unwrap();
         }
         let (to, heard) = channel();
@@ -71,12 +71,14 @@ fn everything_an_entry_has_arrives_and_a_new_folder_is_found() {
             ("Cut", "cut", false, false, false, false),
             ("New", "new", false, true, true, false),
             ("drawn", "drawn", false, false, false, false),
-            ("Off", "off", false, false, false, true)
+            ("Off", "off", false, false, false, true),
+            ("Painted words", "words", false, false, false, false)
         ]
     );
     assert_eq!((e[0].keys.as_str(), e[0].letter, e[1].letter), ("Enter", Some('o'), Some('t')));
     let p = e[3].picture.as_ref().expect("it paints itself");
     assert_eq!((p.w, p.h, &p.bgra[(10 * 90 + 10) * 4..][..4]), (90, 20, &[0x40, 0xa0, 0xff, 0xff][..]));
+    assert_eq!(e[5].picture, None, "with words of its own it is a line like the others");
     assert_eq!(p.bgra[3], 0, "around it there is nothing");
 
     assert!(l.keeper.ask(Ask::Under { menu: 1, node: e[2].node }));
@@ -105,7 +107,7 @@ fn a_handler_that_crashes_or_hangs_takes_only_its_helper_along() {
     assert!(l.keeper.ask(Ask::Load { menu: 1, what, extended: false, view: None }));
     assert!(matches!(l.next(Duration::from_secs(20)), Some((1, None))), "its end is heard");
     let what = l.what("boat.txt");
-    assert_eq!(l.load(2, what.clone(), false).len(), 5, "and the next one is there");
+    assert_eq!(l.load(2, what.clone(), false).len(), 6, "and the next one is there");
 
     let hung = l.keeper.process();
     let bad = l.what("hang.txt");
@@ -125,7 +127,7 @@ fn a_handler_that_crashes_or_hangs_takes_only_its_helper_along() {
             other => panic!("{other:?}"),
         }
     };
-    assert_eq!(e.len(), 5);
+    assert_eq!(e.len(), 6);
 }
 #[test]
 fn a_helper_that_never_works_is_left_alone_for_a_while() {
@@ -140,4 +142,32 @@ fn a_helper_that_never_works_is_left_alone_for_a_while() {
         ends += 1;
     }
     assert_eq!(ends, 3);
+}
+#[test]
+fn what_is_chosen_while_a_submenu_hangs_is_done_soon_or_never() {
+    let mut l = Lab::new("owing");
+    let log = l.dir.join("invoked.log");
+    let what = l.what("stuck.txt");
+    let e = l.load(1, what, false);
+    assert!(l.keeper.ask(Ask::Under { menu: 1, node: e[2].node }));
+    let act = |menu| Ask::Do { menu, node: 0, at: (0, 0), shift: false, ctrl: false };
+    let old = l.keeper.process();
+    let kid = l.keeper.act(act(1)).unwrap();
+    assert!(l.keeper.owes(kid));
+    assert_ne!(l.keeper.process(), old, "the next menu does not wait for it");
+    assert!(l.next(Duration::from_millis(300)).is_none());
+    l.keeper.tick(Instant::now() + ANSWER);
+    assert_eq!(l.next(Duration::from_secs(10)), Some((kid, None)), "it is ended");
+    assert!(!l.keeper.owes(kid));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "", "and nothing was done");
+
+    // One that is only slow gets to it.
+    let what = l.what("late.txt");
+    let e = l.load(2, what, false);
+    assert!(l.keeper.ask(Ask::Under { menu: 2, node: e[2].node }));
+    let kid = l.keeper.act(act(2)).unwrap();
+    assert!(matches!(l.next(Duration::from_secs(5)), Some((id, Some(Say::Menu { node: Some(_), .. }))) if id == kid));
+    assert!(!l.keeper.owes(kid));
+    assert!(matches!(l.next(Duration::from_secs(5)), Some((id, Some(Say::Done { .. }))) if id == kid));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "open");
 }

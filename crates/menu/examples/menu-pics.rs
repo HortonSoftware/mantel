@@ -3,13 +3,15 @@ use mantel_kit::compose::{Gfx, Painter};
 use mantel_kit::shapes::color::rgb;
 use mantel_kit::shapes::rect;
 use mantel_kit::{offscreen, system, Contrast, State, Tokens};
+use mantel_menu::draw;
 use mantel_menu::entry::{Entry, Pixels};
 use mantel_menu::face::{self, Pics};
 use mantel_menu::order::{arrange, own_under, At, Sheet, Wish};
 use mantel_menu::ours::{lines, Looks, Things};
 use std::path::{Path, PathBuf};
 use windows::core::*;
-use windows::Win32::Foundation::GENERIC_WRITE;
+use windows::Win32::Foundation::{GENERIC_WRITE, RECT};
+use windows::Win32::Graphics::Gdi::{DrawTextW, DT_SINGLELINE, DT_VCENTER};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
@@ -48,6 +50,17 @@ fn file() -> Vec<Entry> {
         line(entry(15, "P&roperties", "properties")),
     ]
 }
+/// As an old program paints its entry, for the grey menus of Windows, once with words that are known and once without.
+fn painted() -> Vec<Entry> {
+    let picture = draw::painted(170, 24, &mut |dc, r| {
+        let mut words: Vec<u16> = "Painted by hand".encode_utf16().collect();
+        // SAFETY: the text and the place live through the call.
+        unsafe { DrawTextW(dc, &mut words, &mut RECT { left: 6, ..r }, DT_SINGLELINE | DT_VCENTER) };
+    });
+    let mut all = file();
+    all.splice(2..2, [entry(20, "Painted, with words", ""), Entry { picture, ..entry(21, "x", "") }]);
+    all
+}
 fn folder() -> Vec<Entry> {
     vec![
         entry(1, "&Paste", "paste"),
@@ -68,10 +81,10 @@ fn main() -> Result<()> {
     let own = lines(Things { items: 1, real: true, folder: false, send: true }, None);
     let of_file = arrange(&file(), &own, more);
     let hidden = ["Print".to_string(), "Give access to".into()];
-    let everything = arrange(&file(), &own, Wish { hidden: &hidden, all: true, more: true });
+    let everything = arrange(&file(), &own, Wish { hidden: &hidden, all: true, ..more });
     let view = Looks { look: Some(5), sort: Some((1, true)), ..Looks::default() };
     let back = lines(Things { items: 0, real: true, ..Things::default() }, Some(view));
-    let of_folder = arrange(&folder(), &back, more);
+    let of_folder = arrange(&folder(), &back, Wish { back: true, ..more });
     let kids = |name: &str| own_under(&back.iter().find(|l| l.text == name).expect("it is one of ours").kids);
     for dark in [true, false] {
         let look = if dark { "dark" } else { "light" };
@@ -82,6 +95,7 @@ fn main() -> Result<()> {
         save(&gfx, &to, &format!("menu-sort-{look}"), &kids("Sort by"), &t, 2.0, None, &|_| {})?;
         save(&gfx, &to, &format!("menu-view-{look}"), &kids("View"), &t, 1.0, None, &light(At::Line(1)))?;
         save(&gfx, &to, &format!("menu-all-{look}"), &everything, &t, 1.0, None, &light(At::Quick(2)))?;
+        save(&gfx, &to, &format!("menu-painted-{look}"), &arrange(&painted(), &own, more), &t, 1.5, None, &|_| {})?;
         // On a low screen there is more than fits.
         save(&gfx, &to, &format!("menu-low-{look}"), &of_file, &t, 1.0, Some(260.0), &|_| {})?;
     }

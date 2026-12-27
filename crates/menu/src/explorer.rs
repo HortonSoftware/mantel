@@ -44,8 +44,8 @@ pub trait Place: Send + Sync {
     fn renames(&self) -> bool {
         false
     }
-    /// Let the person write the name of one of its things.
-    fn rename(&self, _item: &Pidl) -> bool {
+    /// Let the person write the name of one of its things, or of several that are chosen.
+    fn rename(&self, _items: &[Pidl]) -> bool {
         false
     }
     fn own(&self, _own: &Own) -> bool {
@@ -116,6 +116,10 @@ pub fn files_in(list: HWND) -> Option<Files> {
         _ => return None,
     };
     of_explorer(process_of(root)).then_some(Files { list: list.0 as _, view: view.0 as _, root: root.0 as _, desktop })
+}
+/// The process of a window that is one of Explorer's own, with files in it.
+pub(crate) fn explorer_of(root: HWND) -> Option<u32> {
+    matches!(class_of(root).as_str(), "CabinetWClass" | "ExploreWClass" | "Progman" | "WorkerW").then(|| process_of(root)).filter(|p| of_explorer(*p))
 }
 /// Whether a process is Explorer itself. Remembered for the last one, as there is nearly always only one.
 fn of_explorer(process: u32) -> bool {
@@ -325,6 +329,19 @@ impl View {
             what.filter(|w| !w.items.is_empty())
         }
     }
+    /// Whether what is chosen is what was clicked on.
+    pub fn is_for(&self, hit: &Hit, what: &What) -> bool {
+        let Hit::Item(i) = hit else { return what.items.is_empty() };
+        // SAFETY: the list from the view is given back, and the others live through the call.
+        unsafe {
+            let Ok(p) = self.folder.Item(*i) else { return false };
+            let one = Pidl::from_ptr(p);
+            CoTaskMemFree(Some(p as _));
+            // The same thing can be written down in more than one way.
+            let same = |a: &Pidl, b: &Pidl| a == b || ILIsEqual(what.folder.join(a).ptr(), what.folder.join(b).ptr()).as_bool();
+            one.is_some_and(|o| what.items.iter().any(|w| same(w, &o)))
+        }
+    }
     /// Where a menu goes that was asked for with a key: at what is chosen, or else at the corner of the files.
     pub fn focused(&self) -> Option<(i32, i32)> {
         // SAFETY: the list from the view is given back, and the rest are numbers.
@@ -342,6 +359,20 @@ impl View {
             }
             let _ = ClientToScreen(self.files.list(), &mut p);
             Some((p.x.clamp(r.left, r.right - 1), p.y.clamp(r.top, r.bottom - 1)))
+        }
+    }
+    fn rename_all(&self) -> Result<()> {
+        // SAFETY: the list from the view is given back.
+        unsafe {
+            let on = |i: i32| -> Result<bool> {
+                let id = self.folder.Item(i)?;
+                let s = self.folder.GetSelectionState(id);
+                CoTaskMemFree(Some(id as _));
+                Ok(s? & SVSI_SELECT.0 as u32 != 0)
+            };
+            // The one with the focus, if it is one of them.
+            let i = self.folder.GetFocusedItem().ok().filter(|i| on(*i).unwrap_or(false)).map_or_else(|| self.folder.GetSelectedItem(-1), Ok)?;
+            self.folder.SelectItem(i, (SVSI_EDIT.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0) as u32)
         }
     }
     fn dual(&self) -> Result<IShellFolderViewDual> {
@@ -363,6 +394,11 @@ impl View {
 }
 /// These are carried out by Explorer itself, with its undo and its windows.
 const WITHIN: [&str; 7] = ["cut", "copy", "paste", "delete", "properties", "link", "pastelink"];
+/// For the folder itself only these. The others would be done to the folder that is open.
+const WITHIN_BACK: [&str; 3] = ["paste", "pastelink", "properties"];
+fn by_window(verb: &str, what: &What) -> bool {
+    if what.items.is_empty() { WITHIN_BACK.contains(&verb) } else { WITHIN.contains(&verb) }
+}
 
 impl Place for View {
     fn window(&self) -> HWND {
@@ -398,7 +434,7 @@ impl Place for View {
         }
     }
     fn verb(&self, verb: &str, what: &What) -> bool {
-        if !WITHIN.contains(&verb) {
+        if !by_window(verb, what) {
             return false;
         }
         // SAFETY: as above.
@@ -423,7 +459,11 @@ impl Place for View {
     fn renames(&self) -> bool {
         true
     }
-    fn rename(&self, item: &Pidl) -> bool {
+    fn rename(&self, items: &[Pidl]) -> bool {
+        let [item] = items else {
+            // All of them stay chosen, and Explorer gives them the same name with numbers.
+            return self.what().is_some_and(|w| !items.is_empty() && w.items == items) && self.rename_all().is_ok();
+        };
         // A view hears of something new only after about a second, and there is no way to tell it sooner.
         let until = Instant::now() + Duration::from_secs(4);
         let how = (SVSI_EDIT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0 | SVSI_ENSUREVISIBLE.0) as u32;
@@ -507,4 +547,19 @@ pub(crate) fn automation() -> Option<IUIAutomation> {
         }
     }
     Some(a)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_open_folder_itself_is_never_deleted_by_its_window() {
+        let back = What::background(Pidl::desktop());
+        let one = What { items: vec![Pidl::desktop()], ..back.clone() };
+        for verb in ["cut", "copy", "delete", "link"] {
+            assert!(!by_window(verb, &back) && by_window(verb, &one), "{verb}");
+        }
+        assert!(by_window("paste", &back) && by_window("properties", &back) && !by_window("rename", &one));
+    }
 }

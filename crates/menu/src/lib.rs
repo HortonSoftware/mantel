@@ -13,7 +13,7 @@
 //!
 //! Nothing of ours ever runs inside Explorer. Whatever fails or takes too long, the menu of Windows opens instead.
 pub mod desk;
-mod draw;
+pub mod draw;
 pub mod entry;
 pub mod explorer;
 pub mod face;
