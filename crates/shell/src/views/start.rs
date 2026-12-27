@@ -153,7 +153,11 @@ pub fn body(ui: &mut Ui) {
 fn results(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let mut foot = a.cut_bottom(20.0);
+    let admin = st.results.get(st.selected).is_some_and(|h| h.more.iter().any(|m| matches!(m.2, Act::Admin(_))));
     for (key, what) in [("Enter", tr("Open")), ("Ctrl + Enter", tr("As administrator")), ("↑ ↓", tr("Choose")), ("Esc", tr("Close"))] {
+        if key.starts_with("Ctrl") && !admin {
+            continue;
+        }
         let w = ui.p.measure(key, 11.0, 600) + 12.0;
         let k = foot.cut_left(w);
         ui.p.fill(k, 6.0, c.track);
@@ -205,7 +209,7 @@ fn results(ui: &mut Ui, mut a: Rect) {
         let s = ui.spot(q, text, 13.0, Act::None);
         (s.role, s.glow) = (Role::Text, None);
         if matches!(say, Say::Building | Say::Off) {
-            // There it can be switched on, or be seen how far it is.
+            // There Windows says how far it is. A service that somebody has switched off is not switched on there.
             (s.role, s.glow, s.act) = (Role::Button, Some(13.0), Act::Url("ms-settings:cortana-windowssearch".into()));
         }
     }

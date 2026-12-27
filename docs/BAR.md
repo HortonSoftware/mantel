@@ -384,8 +384,8 @@ Every file is written next to the old one and then swapped in, so a power cut le
 ## Finding files
 
 - Start asks the index of Windows in its own language (`crates/platform/src/files.rs`). Names with words that begin so are there within 0.1 seconds of a letter; names that have three or more letters somewhere inside follow after about half a second, if there are fewer than eight and nobody types for 150 ms. The next letter takes back the old question, and chooses among the last 64 names until its own answer is there. The connection lasts as long as Start is open.
-- Below the last row stands "Searching this PC…" until files and modules have answered, for 0.4 seconds at least so that it does not blink with every letter. A module that has not answered after 8 seconds is not waited for. If only the web is left it says so, or that Windows Search is off or still indexing. A screen reader hears of it once it takes longer than that, and of the end.
-- What comes later than 0.15 seconds after the last letter never moves the chosen row or one above it. So Enter does what it did, even if that is the web. The height of the panel is always the same.
+- Below the last row stands "Searching this PC…" until files and modules have answered, for 0.4 seconds at least so that it does not blink with every letter. A module that has not answered after 8 seconds is not waited for. If only the web is left it says that nothing was found, but only once the index has answered; or it says that Windows Search is off or still indexing. A screen reader hears of it once it takes longer than that, and of the end.
+- What comes later than 0.15 seconds after the last letter never moves the chosen row or one above it. So Enter does what it did, even if that is the web. One exception: while the search has only just begun, for those 0.4 seconds, the first find still goes above a web search in the first row. The height of the panel is always the same.
 
 ## Finding modules
 

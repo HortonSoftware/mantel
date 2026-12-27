@@ -146,9 +146,12 @@ pub fn typed(st: &mut State) {
     if !v.is_empty() {
         v.extend(st.results.iter().filter(|h| !h.offer && matches!(h.act, Act::Ask(_)) && search::score(&q, &h.title).is_some()).cloned());
         if st.cfg.search.files && q.chars().count() >= 2 {
-            let near: Vec<_> = st.near.iter().filter(|f| looking::begins(&q, &f.name)).take(FILES).map(file_hit).collect();
+            let begins = |f: &&index::Hit| looking::begins(&q, &f.name);
+            let near: Vec<_> = st.near.iter().filter(begins).take(FILES).map(file_hit).collect();
+            // Those that begin so are in the other answer, too.
+            let twice = |f: &index::Hit| st.near.iter().any(|n| n.path == f.path && begins(&n));
             let plain = |s: &str| s.chars().map(search::fold).collect::<String>();
-            let more = st.within.iter().filter(|f| q.split_whitespace().all(|w| plain(&f.name).contains(&plain(w)))).take(FILES - near.len()).map(within);
+            let more = st.within.iter().filter(|f| !twice(f) && q.split_whitespace().all(|w| plain(&f.name).contains(&plain(w)))).take(FILES - near.len()).map(within);
             v.extend(more);
             v.extend(near);
         }
@@ -157,17 +160,22 @@ pub fn typed(st: &mut State) {
     (st.results, st.selected) = (v, 0);
 }
 /// Rows that others have found. If they are late the chosen one and those above it stay as they are, because somebody may be about to
-/// press Enter. `gone`: those that the new ones replace.
+/// press Enter. The web in the first row has nothing to say about this PC, so for as long as the search has only just begun something from
+/// here still goes above it. `gone`: those that the new ones replace.
 fn join(st: &mut State, gone: impl Fn(&Hit) -> bool, new: impl IntoIterator<Item = Hit>) {
-    let still = if st.selected == 0 && !st.looking.late() { 0 } else { (st.selected + 1).min(st.results.len()) };
+    let web = st.looking.fresh() && st.results.first().is_some_and(|h| !here(h));
+    let still = if st.selected == 0 && (web || !st.looking.late()) { 0 } else { (st.selected + 1).min(st.results.len()) };
     let mut i = 0;
     st.results.retain(|h| {
         i += 1;
         i <= still || !gone(h)
     });
     for h in new {
-        if !st.results.iter().any(|o| same(o, &h)) {
-            st.results.push(h);
+        match st.results.iter().position(|o| same(o, &h)) {
+            None => st.results.push(h),
+            // It is known better now, such as that its name begins so.
+            Some(k) if k >= still && st.results[k].score < h.score => st.results[k] = h,
+            Some(_) => {}
         }
     }
     arrange(&mut st.results, still);
@@ -539,6 +547,53 @@ mod tests {
         st.cfg.search.files = false;
         type_in(&mut st, "bo");
         assert!(!st.results.iter().any(is_file));
+    }
+    #[test]
+    fn a_file_in_both_answers_is_there_once_and_at_its_best() {
+        let mut st = state();
+        type_in(&mut st, "harb");
+        st.looking.begin(true, []);
+        files(&mut st, answer("harb", &["harbour.txt"], false));
+        files(&mut st, answer("harb", &["harbour.txt", "oldharbour.txt"], true));
+        type_in(&mut st, "harbo");
+        assert_eq!(names(&st), ["harbour.txt", "oldharbour.txt", "harbo"]);
+        st.looking.begin(true, []);
+        files(&mut st, answer("harbo", &["harbour.txt"], false));
+        assert_eq!((names(&st), st.results[0].score), (vec!["harbour.txt", "oldharbour.txt", "harbo"], 60));
+        // First known only by letters somewhere in it.
+        (st.near, st.within) = (vec![], vec![file("harbour.txt")]);
+        type_in(&mut st, "harbo");
+        assert_eq!(st.results[0].score, WITHIN);
+        st.looking.begin(true, []);
+        files(&mut st, answer("harbo", &["harbour.txt"], false));
+        assert_eq!((names(&st), st.results[0].score), (vec!["harbour.txt", "harbo"], 60));
+    }
+    #[test]
+    fn a_first_file_still_goes_above_the_web_while_the_search_has_just_begun() {
+        let pause = || std::thread::sleep(std::time::Duration::from_millis(160));
+        let mut st = state();
+        type_in(&mut st, "quay");
+        st.looking.begin(true, []);
+        pause();
+        files(&mut st, answer("quay", &["quay.txt"], false));
+        assert_eq!(names(&st), ["quay.txt", "quay"]);
+        // An address goes to its website, and an app that is there stays where it is.
+        for (q, first) in [("quay.example.com", "quay.example.com"), ("notep", "Notepad")] {
+            type_in(&mut st, q);
+            st.looking.begin(true, []);
+            pause();
+            files(&mut st, answer(q, &["quay.example.com.txt", "notepad.txt"], false));
+            assert_eq!(names(&st)[0], first);
+        }
+    }
+    #[test]
+    fn a_sign_that_was_typed_is_no_reason_to_open_a_picture() {
+        let mut st = state();
+        for q in ["c#", "c++"] {
+            (st.near, st.within) = (vec![file("cat picture.jpg")], vec![]);
+            type_in(&mut st, q);
+            assert_eq!(names(&st), [q]);
+        }
     }
     #[test]
     fn a_new_list_of_apps_leaves_the_chosen_row_alone() {

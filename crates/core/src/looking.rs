@@ -33,8 +33,8 @@ pub struct Looking {
     fresh: bool,
     /// It takes long enough to be told to somebody who only listens.
     slow: bool,
-    /// Something was looked for that is not here already.
-    asked: bool,
+    /// Files were looked for, and all that there is to say about them has come. Without that nobody can say that there are none.
+    told: bool,
     index: Index,
     begun: Option<Instant>,
 }
@@ -44,11 +44,12 @@ impl Looking {
     /// Another text: `files` and these modules are asked for it.
     pub fn begin(&mut self, files: bool, modules: impl IntoIterator<Item = String>) {
         let modules: BTreeSet<String> = modules.into_iter().collect();
-        let asked = files || !modules.is_empty();
-        *self = Looking { files, modules, fresh: asked, slow: false, asked, index: self.index, begun: Some(Instant::now()) };
+        let fresh = files || !modules.is_empty();
+        *self = Looking { files, modules, fresh, slow: false, told: false, index: self.index, begun: Some(Instant::now()) };
     }
     pub fn files(&mut self, last: bool, index: Index) {
         self.files &= !last;
+        self.told |= last;
         self.index = index;
     }
     pub fn module(&mut self, id: &str) {
@@ -71,6 +72,10 @@ impl Looking {
     pub fn late(&self) -> bool {
         !self.fresh || self.begun.is_none_or(|t| t.elapsed() > WITH_IT)
     }
+    /// The line that it searches is there in any case, so nobody takes what they see for all there is.
+    pub fn fresh(&self) -> bool {
+        self.fresh
+    }
     pub fn slow(&self) -> bool {
         self.slow && self.busy()
     }
@@ -79,7 +84,7 @@ impl Looking {
         if self.busy() || self.fresh {
             return Some(Say::Searching);
         }
-        (self.asked && !found).then_some(match self.index {
+        (self.told && !found).then_some(match self.index {
             Index::Good => Say::Nothing,
             Index::Building => Say::Building,
             Index::Off => Say::Off,
@@ -87,8 +92,20 @@ impl Looking {
     }
 }
 
-/// Whether every word that was typed begins one in this name, as the index has it.
+/// Whether every word that was typed begins one in this name, as the index has it, and those with signs are in it as they are.
 pub fn begins(query: &str, name: &str) -> bool {
+    signs(query, name) && words(query, name)
+}
+/// The index knows no signs: asked for `c#` it finds all that begins with `c`.
+pub fn signs(query: &str, name: &str) -> bool {
+    let plain = |s: &str| s.chars().map(fold).collect::<String>();
+    let mut some = query.split_whitespace().map(|w| w.trim_matches('"')).filter(|w| w.contains(|c: char| !c.is_alphanumeric())).peekable();
+    some.peek().is_none() || {
+        let name = plain(name);
+        some.all(|w| name.contains(&plain(w)))
+    }
+}
+fn words(query: &str, name: &str) -> bool {
     let split = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.chars().map(fold).collect::<String>()).collect::<Vec<_>>();
     let (typed, words) = (split(query), split(name));
     !typed.is_empty() && typed.iter().all(|t| words.iter().any(|w| w.starts_with(t.as_str())))
@@ -128,6 +145,20 @@ mod tests {
         assert_eq!((l.say(false), l.slow()), (Some(Say::Nothing), false));
     }
     #[test]
+    fn nobody_says_that_there_are_no_files_who_has_not_looked() {
+        let mut l = Looking::default();
+        // They are switched off, and only modules search.
+        l.begin(false, two());
+        l.module("a");
+        l.module("b");
+        l.settle();
+        assert_eq!(l.say(false), None);
+        // The index never answers.
+        l.begin(true, []);
+        assert!(l.settle() && !l.settle());
+        assert_eq!(l.say(false), None);
+    }
+    #[test]
     fn an_index_that_is_no_help_is_named_only_when_nothing_was_found() {
         let mut l = Looking::default();
         for (index, say) in [(Index::Off, Say::Off), (Index::Building, Say::Building)] {
@@ -139,9 +170,18 @@ mod tests {
     }
     #[test]
     fn a_name_begins_as_in_the_index() {
-        for (q, name, yes) in
-            [("fold", "m9-folder", true), ("old", "m9-folder", false), ("mar inv", "Invoice March.pdf", true), ("zrodlo", "Źródło.txt", true), ("-", "a-b", false), ("invoice.p", "invoice.pdf", true)]
-        {
+        for (q, name, yes) in [
+            ("fold", "m9-folder", true),
+            ("old", "m9-folder", false),
+            ("mar inv", "Invoice March.pdf", true),
+            ("zrodlo", "Źródło.txt", true),
+            ("-", "a-b", false),
+            ("invoice.p", "invoice.pdf", true),
+            ("c#", "cat.jpg", false),
+            ("c++", "c++ notes.txt", true),
+            ("a/b", "a b", false),
+            ("\"mar inv\"", "Invoice March.pdf", true),
+        ] {
             assert_eq!(begins(q, name), yes, "{q} {name}");
         }
     }

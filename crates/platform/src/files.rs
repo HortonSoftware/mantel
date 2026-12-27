@@ -76,12 +76,16 @@ impl Index {
     /// newest first.
     pub fn begin(&self, query: &str) -> Result<Vec<Hit>> {
         let Some(what) = begins(query) else { return Ok(vec![]) };
+        let useful = |mut v: Vec<Hit>| {
+            v.retain(|h| looking::signs(query, &h.name));
+            self.useful(v)
+        };
         let all = self.ask(&newest(&what, ""), None)?;
         let more = all.len() == NEAR;
-        let mut hits = self.useful(all);
+        let mut hits = useful(all);
         if more && hits.len() < looking::FILES && !self.home.is_empty() {
             // What is of no use has taken the places. Asking in one folder takes longer, so only now.
-            hits = self.useful(self.ask(&newest(&what, &self.home), None)?);
+            hits = joined(useful(self.ask(&newest(&what, &self.home), None)?), hits);
         }
         Ok(hits)
     }
@@ -124,6 +128,13 @@ impl Index {
             done.map(|()| out)
         }
     }
+}
+
+/// Both, each once, the first before the second.
+fn joined(mut first: Vec<Hit>, second: Vec<Hit>) -> Vec<Hit> {
+    let more: Vec<_> = second.into_iter().filter(|h| !first.iter().any(|f| f.path == h.path)).collect();
+    first.extend(more);
+    first
 }
 
 const TEXT: usize = 1100;
@@ -197,8 +208,11 @@ fn newest(what: &str, dir: &str) -> String {
 /// Every word begins one in the name.
 fn begins(query: &str) -> Option<String> {
     // Signs mean something in this language, and none of them is in the list of words.
-    let words: Vec<String> = query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| format!("\"{w}*\"")).collect();
-    (!words.is_empty()).then(|| format!("CONTAINS(System.FileName, '{}')", words.join(" AND ")))
+    let words: Vec<&str> = query.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    // Of `c#` or `a/b` only single letters are left, and the newest names that begin so say nothing.
+    let all_signs = query.trim().contains(|c: char| !c.is_alphanumeric() && !c.is_whitespace()) && words.iter().all(|w| w.chars().count() < 2);
+    let words: Vec<String> = words.iter().map(|w| format!("\"{w}*\"")).collect();
+    (!words.is_empty() && !all_signs).then(|| format!("CONTAINS(System.FileName, '{}')", words.join(" AND ")))
 }
 /// Every word is somewhere in the name.
 fn holds(query: &str) -> Option<String> {
@@ -325,6 +339,8 @@ mod tests {
         assert_eq!(begins("Q3 report").unwrap(), r#"CONTAINS(System.FileName, '"Q3*" AND "report*"')"#);
         assert_eq!(begins(r#"it's "a*b") OR ("#).unwrap(), r#"CONTAINS(System.FileName, '"it*" AND "s*" AND "a*" AND "b*" AND "OR*"')"#);
         assert_eq!(begins(" *'\" "), None);
+        assert!(["c#", "c++", "a/b", "5%"].iter().all(|q| begins(q).is_none()), "nearly every name begins with a single letter");
+        assert!(begins("c# notes").is_some() && begins("plan b").is_some());
         assert_eq!(holds("50%_[a]'").unwrap(), "System.FileName LIKE '%50[%][_][[]a]''%'");
         assert_eq!(holds("  "), None);
         assert!(newest("X", r"C:\Users\o'neil").contains("SCOPE='file:C:/Users/o''neil' AND X"));
@@ -337,6 +353,12 @@ mod tests {
         assert_eq!(path("file:///C:/x"), Some(("x".into(), r"C:\x".into())));
         assert!(hit("file:C:/Harbour", "Directory").unwrap().folder && !hit("file:C:/x", ".txt").unwrap().folder);
         assert!(path("mapi://someone/x").is_none() && path("file:C:/").is_none());
+    }
+    #[test]
+    fn a_second_answer_takes_nothing_away() {
+        let one = |p: &str| Hit { name: p.into(), path: p.into(), folder: false };
+        let v = joined(vec![one("a"), one("b")], vec![one("d"), one("a")]);
+        assert_eq!(v.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["a", "b", "d"]);
     }
     #[test]
     fn a_question_taken_back_before_it_began_never_begins() {
