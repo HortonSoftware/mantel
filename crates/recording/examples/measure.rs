@@ -1,10 +1,15 @@
 //! What a recording costs, with made-up pictures and made-up sound: `cargo run --profile fast -p mantel-recording --example measure`,
-//! and with `-- background` what background recording costs, or `-- hours` whether anything grows in it.
+//! and with `-- background` what background recording costs, `-- hours` whether anything grows in it, or `-- looking`
+//! how long it takes to look at it.
 //! Nothing is captured and nothing is shown. The files go to a scratch folder and are deleted again.
+use mantel_recording::clips::{self, Start};
 use mantel_recording::flow::*;
 use mantel_recording::footage::{Footage, Limits as Bounds, RATE};
 use mantel_recording::gpu::{rect, Draw, Gpu, Picture};
 use mantel_recording::mp4::Movie;
+use mantel_recording::peek::Card;
+use mantel_recording::play::Player;
+use mantel_recording::read::{Form, From, Reader};
 use mantel_recording::reel::{Job, Reel};
 use mantel_recording::ring::Limits;
 use mantel_recording::tape::Hear;
@@ -177,7 +182,7 @@ fn written() -> f64 {
     c.WriteTransferCount as f64
 }
 /// Background recording, with the memory a third into it and at the end. The oldest footage goes all the time.
-fn background(size: (u32, u32), fps: u32, moves: bool, seconds: u64) -> Result<()> {
+fn background(size: (u32, u32), fps: u32, moves: bool, seconds: u64, then: &dyn Fn(&Footage)) -> Result<()> {
     let dir = std::env::temp_dir().join(format!("mantel-recording-measure-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch folder");
     let footage = Footage::open(&dir, Bounds { long: 25 * RATE, bytes: 2 << 30, floor: 1 << 30 }).expect("a new folder");
@@ -235,9 +240,61 @@ fn background(size: (u32, u32), fps: u32, moves: bool, seconds: u64) -> Result<(
             _ => {}
         }
     }
+    then(&footage);
     drop(footage);
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
+}
+
+/// How long it takes to look at footage: a small and a large picture, and all of them in a row.
+fn looking(f: &Footage) {
+    let to = f.list().sessions.last().map_or(0, |s| s.to);
+    let gpu = Gpu::new(D3D_DRIVER_TYPE_HARDWARE).expect("a card");
+    let ms = |n: u32, what: &str, d: &dyn Fn(u64)| {
+        let t = Instant::now();
+        (0..n).for_each(|i| d(to / 7 * (i as u64 % 6) + RATE));
+        println!("  {what}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
+    };
+    ms(6, "a small one, processor", &|at| drop(clips::picture(f, at, 240, Start::Key).unwrap()));
+    ms(6, "a large one, processor", &|at| drop(clips::picture(f, at + RATE, 1400, Start::Exact).unwrap()));
+    ms(6, "a piece of ten seconds", &|at| drop(clips::piece(f, at, at + 10 * RATE).unwrap()));
+    ms(6, "a small one, card", &|at| {
+        let p = clips::piece(f, at, at + 1).unwrap();
+        Reader::small(From::Bytes(&p.bytes), &gpu, 240).unwrap().frame().unwrap().unwrap();
+    });
+    ms(6, "a large one, card", &|at| {
+        let p = clips::piece(f, at + RATE, at + RATE + 1).unwrap();
+        Reader::small(From::Bytes(&p.bytes), &gpu, 1400).unwrap().at(((at + RATE - p.from) * 1000 / 9) as i64).unwrap().unwrap();
+    });
+    let p = clips::piece(f, 0, 10 * RATE).unwrap();
+    for (what, mut r) in [("card", Reader::small(From::Bytes(&p.bytes), &gpu, 1400).unwrap()), ("processor", p.pictures(Form::Nv12).unwrap())] {
+        let (t, c, mut n) = (Instant::now(), cpu(), 0);
+        while let Some(f) = r.frame().unwrap() {
+            if what == "processor" {
+                mantel_recording::store::shrink_nv12(&f.px, f.w, f.h, 1400);
+            }
+            n += 1;
+        }
+        let s = t.elapsed().as_secs_f64();
+        println!("  in a row, {what}: {:.0} a second, {:.1} ms of the processor each", n as f64 / s, (cpu() - c) * 1000.0 / n as f64);
+    }
+    for (what, card) in [("card", Card::default()), ("processor", Card::none())] {
+        let (t, c, was, mut n) = (Instant::now(), cpu(), private(), 0);
+        let play = Player::new(f, 0, 1400, Arc::new(card), Arc::new(|| None), Arc::new(|| {}));
+        let mut late = 0;
+        while t.elapsed() < Duration::from_secs(12) {
+            n += play.picture().is_some() as u32;
+            late = late.max((t.elapsed().as_millis() as u64).saturating_sub(play.at() * 1000 / RATE));
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        let (c, most) = (cpu() - c, private() - was);
+        drop(play);
+        std::thread::sleep(Duration::from_secs(1));
+        println!("  playing, {what}: {:.0} pictures a second, {:.0} % of one core, begun within {late} ms, {most:.0} MB more, and {:.0} MB after", n as f64 / 12.0, c / 12.0 * 100.0, private() - was);
+    }
+    let t = Instant::now();
+    let n = p.sound().unwrap().len();
+    println!("  sound of {} seconds: {:.1} ms", n / 96_000, t.elapsed().as_secs_f64() * 1000.0);
 }
 
 /// Eight hours of small made-up packets as fast as they can be written, with ten minutes kept: whether anything grows.
@@ -285,9 +342,13 @@ fn main() -> Result<()> {
         hours();
         return Ok(());
     }
+    if std::env::args().any(|a| a == "looking") {
+        background((3440, 1440), 60, true, 24, &looking)?;
+        return background((3440, 1440), 144, true, 24, &looking);
+    }
     if std::env::args().any(|a| a == "background") {
         for (fps, moves, seconds) in [(60, true, 90), (60, false, 60), (120, true, 45), (144, true, 45)] {
-            background((3440, 1440), fps, moves, seconds)?;
+            background((3440, 1440), fps, moves, seconds, &|_| {})?;
         }
         return Ok(());
     }

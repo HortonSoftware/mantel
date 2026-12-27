@@ -133,6 +133,7 @@ fn background(face: &Face) -> Vec<Part> {
         out.push(Part::Text { text: words.join(", "), role: TextRole::Caption });
     }
     if face.kept.is_some() {
+        out.push(button("Open timeline", "video", ButtonRole::Normal, Action::new("timeline")));
         out.push(button("Delete all footage", "trash", ButtonRole::Danger, Action::new("footage.delete")));
     }
     out
@@ -351,7 +352,7 @@ impl Handler for Side {
             "timeline" => {
                 let footage = lock(&self.shelf).clone();
                 match footage {
-                    Some(f) => self.door.ask(Window::Timeline(f, answer(reply))),
+                    Some(f) => self.door.ask(Window::Timeline(f, self.shelf.clone(), answer(reply))),
                     None => answer(reply)(Err("There is no footage yet.".into())),
                 }
             }
@@ -499,11 +500,13 @@ mod tests {
             let all = items(&Face { background: on.clone(), back, kept, ..Face::default() }, &store);
             let found = check(&all, &manifest);
             assert!(found.is_empty(), "{found:?}");
+            // It goes on all day. An update must not wait for it, as it does for an activity that is not of low urgency.
+            assert!(all.values().all(|i| !matches!(i, Item::Activity(a) if a.urgency != Urgency::Low)));
             (serde_json::to_string(&all["island"]).unwrap(), serde_json::to_string(&all["panel"]).unwrap())
         };
         let (island, panel) = line(Back::Runs, Some(110));
         assert!(island.contains(r#""role":"active""#) && island.contains("microphone") && island.contains("Save replay"));
-        assert!(panel.contains("1 hr 50 min kept") && panel.contains("background.pause") && panel.contains("footage.delete"));
+        assert!(panel.contains("1 hr 50 min kept") && panel.contains("background.pause") && panel.contains("footage.delete") && panel.contains("timeline"));
         let (island, panel) = line(Back::Paused, Some(3));
         assert!(!island.contains("active") && !island.contains("microphone") && panel.contains("Paused, 3 min kept") && panel.contains("background.resume"));
         assert!(line(Back::Full, None).1.contains("nearly full") && line(Back::Broken("No folder.".into()), None).1.contains("No folder."));

@@ -697,6 +697,12 @@ impl Footage {
         }
         out
     }
+    /// Where it goes on from a place, which is later than that if there is a gap, and where the video with that ends. The next video
+    /// begins with a key.
+    pub fn next(&self, at: u64) -> Option<(u64, u64)> {
+        let a = lock(&self.0.all);
+        a.parts.get(a.parts.partition_point(|p| p.to() <= at)).map(|p| (at.max(p.from()), p.to()))
+    }
     /// How long all of it is, in places.
     pub fn long(&self) -> u64 {
         lock(&self.0.all).steps() * STEP

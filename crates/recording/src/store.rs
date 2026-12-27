@@ -124,9 +124,18 @@ pub fn small(path: &Path, seconds: f64) -> Option<Picture> {
     let f = r.frame().ok()??;
     Some(shrink(&f.px, f.w, f.h, WIDE))
 }
+/// How large a picture is that is not wider than `wide`.
+pub fn fitted((w, h): (u32, u32), wide: u32) -> (u32, u32) {
+    let wide = wide.max(1);
+    if w <= wide {
+        (w, h)
+    } else {
+        (wide, (h as u64 * wide as u64 / w as u64).max(1) as u32)
+    }
+}
 /// The mean of all points that come together in one.
 pub fn shrink(px: &[u8], w: u32, h: u32, wide: u32) -> Picture {
-    let (tw, th) = if w <= wide { (w, h) } else { (wide, (h as u64 * wide as u64 / w as u64).max(1) as u32) };
+    let (tw, th) = fitted((w, h), wide);
     let mut bgra = Vec::with_capacity((tw * th * 4) as usize);
     let span = |i: u32, of: u32, from: u32| ((i as u64 * from as u64 / of as u64) as u32, (((i + 1) as u64 * from as u64).div_ceil(of as u64) as u32).min(from));
     for y in 0..th {
@@ -148,7 +157,7 @@ pub fn shrink(px: &[u8], w: u32, h: u32, wide: u32) -> Picture {
 
 /// The same for a picture as encoders take it: brightness for each point, and colour for four of them together.
 pub fn shrink_nv12(px: &[u8], w: u32, h: u32, wide: u32) -> Picture {
-    let (tw, th) = if w <= wide { (w, h) } else { (wide.max(1), (h as u64 * wide.max(1) as u64 / w as u64).max(1) as u32) };
+    let (tw, th) = fitted((w, h), wide);
     let mut bgra = Vec::with_capacity((tw * th * 4) as usize);
     let colours = (w * h) as usize;
     let span = |i: u32, of: u32, from: u32| ((i as u64 * from as u64 / of as u64) as u32, (((i + 1) as u64 * from as u64).div_ceil(of as u64) as u32).min(from));

@@ -32,3 +32,5 @@ windows-numerics.workspace = true
 [dev-dependencies]
 # Runs the program as Core would.
 mantel-check = { path = "../check" }
+# A desktop that nobody sees, for the test with a real window.
+windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }

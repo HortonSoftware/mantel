@@ -220,6 +220,41 @@ impl Piece {
     }
 }
 
+/// What was heard between two places that have no gap between them: left and right in turn, 48000 of each in a second, for all of the time
+/// and beginning exactly there. It is silence where there is nothing. It goes on from what was heard before without a click.
+pub fn sound(footage: &Footage, from: u64, to: u64) -> io::Result<Vec<f32>> {
+    let pairs = |places: u64| (places * SOUND_RATE as u64 / RATE) as usize;
+    let mut out = vec![0.0; pairs(to - from) * 2];
+    // A decoder needs what comes before to be right from the start.
+    let mut all = footage.take(from.saturating_sub(3 * STEP), to);
+    let Some(run) = all.iter().find(|p| p.0.to() > from).map(|p| p.0.run) else { return Err(nothing()) };
+    all.retain(|p| p.0.run == run);
+    let mut w = None;
+    let (mut part, mut begun) = (Part::new(0), 0);
+    for (info, file) in &mut all {
+        let m = Movie::read(file)?;
+        let (Some(track), Some(samples)) = (m.tracks.get(1), m.samples.get(1)) else { return Ok(out) };
+        if w.is_none() {
+            let track = Track { main: true, ..track.clone() };
+            w = Some(Writer::new(Cursor::new(vec![]), vec![track])?);
+            begun = info.from() + (from.saturating_sub(3 * STEP).max(info.from()) - info.from()) / STEP * STEP;
+        }
+        let steps = begun.max(info.from()).saturating_sub(info.from()) / STEP..(to.min(info.to()) - info.from()).div_ceil(STEP).min(info.steps);
+        for i in steps {
+            match samples.get(i as usize) {
+                Some(s) => part.add(&bytes(file, s)?, PACKET, true),
+                None => part.add(silence(), PACKET, true),
+            }
+        }
+    }
+    let mut w = w.ok_or_else(nothing)?;
+    w.add(&[part])?;
+    let pcm = sound_of(From::Bytes(&w.finish()?.into_inner()), 0).map_err(|e| io::Error::other(e.message()))?;
+    let skip = pairs(from - begun.min(from)) * 2;
+    out.iter_mut().zip(pcm.iter().skip(skip)).for_each(|(o, v)| *o = *v);
+    Ok(out)
+}
+
 /// What was seen at a place, not wider than `wide`. With [`Start::Key`] it is the key before, which is a good deal quicker, for looking
 /// around. All that is read from the disk is read before it is decoded, so it holds nobody up.
 pub fn picture(footage: &Footage, at: u64, wide: u32, start: Start) -> io::Result<Picture> {

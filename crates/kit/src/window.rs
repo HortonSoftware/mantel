@@ -45,6 +45,13 @@ pub trait App: 'static {
     fn key(&mut self, _key: Key, _mods: Mods, _st: &mut State, _window: Handle) -> bool {
         false
     }
+    /// The wheel was turned at a point where nothing scrolls. `by` is in units of the view, and positive is down, or to the right if
+    /// `mods` say Shift. True if it changed something.
+    fn wheel(&mut self, _x: f32, _y: f32, _by: f32, _mods: Mods, _st: &mut State) -> bool {
+        false
+    }
+    /// The window can be seen now, or not any more because it was minimised or hidden. While it cannot, the view is not called.
+    fn seen(&mut self, _yes: bool) {}
     /// Put what paints itself, such as a video, into this visual, in pixels, with `scale` of them to a unit. Called after each view.
     fn guests(&mut self, _gfx: &Rc<Gfx>, _place: &ContainerVisual, _scale: f32) {}
     /// A context menu is wanted for something, at this point. Show it with [`Ui::popup`].
@@ -164,7 +171,7 @@ enum Event {
     Down(f32, f32, Mods),
     Up(f32, f32),
     Context(f32, f32),
-    Wheel(f32, f32, f32),
+    Wheel(f32, f32, f32, Mods),
     /// `None`: a key we have no name for. What it types still follows.
     Key(Option<Key>, Mods),
     Char(char),
@@ -188,6 +195,7 @@ struct Host<P: App> {
     scale: f32,
     size: (f32, f32),
     dirty: bool,
+    seen: bool,
     /// The last key was used up, so the letter it types is not for anybody.
     eaten: bool,
 }
@@ -306,6 +314,7 @@ impl<P: App> Window<P> {
                 scale,
                 size: (0.0, 0.0),
                 dirty: true,
+                seen: false,
                 eaten: false,
             };
             shell.events.borrow_mut().clear();
@@ -497,7 +506,14 @@ impl<P: App> Host<P> {
             Event::Down(x, y, m) => st.pointer_down(rec, x, y, m),
             Event::Up(x, y) => st.pointer_up(rec, x, y),
             Event::Context(x, y) => st.context(rec, x, y),
-            Event::Wheel(x, y, by) => st.wheel(rec, x, y, by),
+            Event::Wheel(x, y, by, m) => {
+                let step = if m.shift { Step::default() } else { st.wheel(rec, x, y, by) };
+                if !step.used && rec.popup.is_none() {
+                    self.dirty |= self.app.wheel(x, y, by, m, st);
+                    return Ok(());
+                }
+                step
+            }
             Event::Active(on) => {
                 st.away = !on;
                 self.dirty = true;
@@ -618,6 +634,11 @@ impl<P: App> Host<P> {
     }
     /// After all events: paint if needed, and set the one timer.
     fn settle(&mut self) -> Result<()> {
+        let seen = self.showing();
+        if seen != std::mem::replace(&mut self.seen, seen) {
+            self.app.seen(seen);
+            self.dirty |= seen;
+        }
         if self.stage.stale() || self.dirty {
             self.gfx.recover();
             if self.showing() {
@@ -868,13 +889,17 @@ fn answer<P: App>(sh: &Shell<P>, w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> Opt
                 let (x, y) = on_screen();
                 put(Event::Up(x, y))
             }
-            WM_MOUSEWHEEL => {
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let (x, y) = on_screen();
+                let across = m == WM_MOUSEHWHEEL;
                 let mut lines = 3u32;
-                let _ = SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some(&mut lines as *mut u32 as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+                let _ = SystemParametersInfoW(if across { SPI_GETWHEELSCROLLCHARS } else { SPI_GETWHEELSCROLLLINES }, 0, Some(&mut lines as *mut u32 as _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
                 // "One screen at a time" is a very large number.
                 let by = -((wp.0 >> 16) as i16 as f32) / 120.0 * lines.min(20) as f32 * 24.0;
-                put(Event::Wheel(x, y, by))
+                let held = mods();
+                // Turned across, positive is to the right already.
+                let by = if across { -by } else { by };
+                put(Event::Wheel(x, y, by, Mods { shift: held.shift || across, ..held }))
             }
             WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT => {
                 let field = sh.ask(|h| h.state.hover().and_then(|id| h.rec.spot(id)).is_some_and(|s| s.role == Role::Field)) == Some(true);
