@@ -1,0 +1,49 @@
+{"about": "The first look is history, what happens then is a card, and both sides dismiss."}
+{"on": "phone", "do": {"listening": [{"key": "0|example.mail|1|null|10101", "pkg": "example.mail", "app": "Mail", "title": "Harbour plan", "text": "The boat leaves at noon", "posted": 1790000000000}, {"key": "0|example.music|7|null|10102", "pkg": "example.music", "app": "Music", "title": "Now playing", "text": "", "posted": 1790000000000, "leftOut": true}, {"key": "0|example.backup|3|null|10103", "pkg": "example.backup", "app": "Backup", "title": "Backup is off", "text": "", "posted": 1790000000000, "clearable": false}]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true}}
+{"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"phone": {"kind": "all", "notices": [{"id": "690e1e94685b1157dd439970", "app": "Mail", "package": "example.mail", "title": "Harbour plan", "text": "The boat leaves at noon", "time": 1790000000000, "stamp": 1790000000000, "dismissable": true}, {"id": "85c9fe87f584f571d13b1d4f", "app": "Backup", "package": "example.backup", "title": "Backup is off", "time": 1790000000000, "stamp": 1790000000000, "dismissable": false}]}}
+{"on": "pc", "do": {"shows": {"690e1e94685b1157dd439970": "history", "85c9fe87f584f571d13b1d4f": "history"}}}
+{"on": "both", "do": {"wait": 1000}}
+{"on": "phone", "do": {"posted": {"key": "0|example.chat|5|tea|10104", "pkg": "example.chat", "app": "Chat", "title": "Robin", "text": "Tea?", "posted": 1790000001000}}}
+{"phone": {"kind": "posted", "n": 1, "notice": {"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Tea?", "time": 1790000001000, "stamp": 1790000001000, "dismissable": true}}}
+{"on": "both", "do": {"wait": 80}}
+{"pc": {"kind": "got", "n": 1}}
+{"on": "pc", "do": {"shows": {"690e1e94685b1157dd439970": "history", "85c9fe87f584f571d13b1d4f": "history", "39018be53faa1ede1f39b67c": "card"}}}
+{"on": "pc", "do": {"hide": "690e1e94685b1157dd439970"}}
+{"pc": {"kind": "dismiss", "n": 1, "id": "690e1e94685b1157dd439970", "stamp": 1790000000000}}
+{"on": "pc", "do": {"shows": {"85c9fe87f584f571d13b1d4f": "history", "39018be53faa1ede1f39b67c": "card"}}}
+{"on": "phone", "do": {"cancelled": ["0|example.mail|1|null|10101"]}}
+{"on": "both", "do": {"wait": 120}}
+{"on": "phone", "do": {"removed": "0|example.mail|1|null|10101"}}
+{"phone": {"kind": "dismissed", "n": 1, "how": "done", "state": "awake"}}
+{"on": "pc", "do": {"answered": "ok"}}
+{"on": "phone", "do": {"removed": "0|example.chat|5|tea|10104"}}
+{"phone": {"kind": "removed", "n": 2, "id": "39018be53faa1ede1f39b67c"}}
+{"on": "both", "do": {"wait": 40}}
+{"pc": {"kind": "got", "n": 2}}
+{"on": "pc", "do": {"shows": {"85c9fe87f584f571d13b1d4f": "history"}}}
+{"on": "both", "do": {"wait": 1760}}
+{"on": "phone", "do": {"posted": {"key": "0|example.chat|5|tea|10104", "pkg": "example.chat", "app": "Chat", "title": "Robin", "text": "Tea?", "posted": 1790000003000}}}
+{"phone": {"kind": "posted", "n": 3, "notice": {"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Tea?", "time": 1790000003000, "stamp": 1790000003000, "dismissable": true}}}
+{"pc": {"kind": "got", "n": 3}}
+{"on": "phone", "do": {"removed": "0|example.chat|5|tea|10104"}}
+{"on": "pc", "do": {"hide": "39018be53faa1ede1f39b67c"}}
+{"pc": {"kind": "dismiss", "n": 2, "id": "39018be53faa1ede1f39b67c", "stamp": 1790000003000}}
+{"phone": {"kind": "removed", "n": 4, "id": "39018be53faa1ede1f39b67c"}}
+{"phone": {"kind": "dismissed", "n": 2, "how": "missing", "state": "awake"}}
+{"pc": {"kind": "got", "n": 4}}
+{"on": "pc", "do": {"answered": "ok"}}
+{"on": "pc", "do": {"hide": "85c9fe87f584f571d13b1d4f"}}
+{"on": "pc", "do": {"answered": "ok"}}
+{"on": "pc", "do": {"shows": {}}}
+{"on": "both", "do": {"wait": 1000}}
+{"on": "phone", "do": {"posted": {"key": "0|example.shop|9|null|10105", "pkg": "example.shop", "app": "Shop", "title": "Your parcel", "text": "", "posted": 1790000004000, "quiet": true}}}
+{"phone": {"kind": "posted", "n": 5, "notice": {"id": "d63a6488d16024ea682b5aed", "app": "Shop", "package": "example.shop", "title": "Your parcel", "time": 1790000004000, "stamp": 1790000004000, "dismissable": true, "quiet": true}}}
+{"pc": {"kind": "got", "n": 5}}
+{"on": "pc", "do": {"shows": {"d63a6488d16024ea682b5aed": "history"}}}
+{"on": "pc", "do": {"hears": true}}
+{"pc": {"kind": "record", "seen": 1}}
+{"phone": {"kind": "record", "lines": [{"n": 2, "at": 1790000001080, "what": "posted", "ms": 80, "state": "awake"}, {"n": 3, "at": 1790000001240, "what": "removed", "ms": 40, "state": "awake"}, {"n": 4, "at": 1790000003000, "what": "posted", "ms": 0, "state": "awake"}, {"n": 5, "at": 1790000003000, "what": "removed", "ms": 0, "state": "awake"}, {"n": 6, "at": 1790000004000, "what": "posted", "ms": 0, "state": "awake"}]}}
+{"on": "pc", "do": {"noted": [{"at": 1790000000000, "what": "up"}, {"at": 1790000001200, "what": "dismissed", "ms": 120, "state": "awake"}]}}
