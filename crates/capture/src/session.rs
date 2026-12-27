@@ -151,6 +151,8 @@ pub struct Session {
     pub shots: Shots,
     pub screens: Vec<Screen>,
     windows: Vec<Area>,
+    /// What an area can lie on: all screens, or the picture that is drawn on.
+    all: Area,
     measure: Measure,
     pub mode: Mode,
     pub pointer: (i32, i32),
@@ -175,12 +177,23 @@ impl Session {
     pub fn new(shots: Shots, windows: Vec<Area>, measure: Measure, pointer: (i32, i32)) -> Session {
         let screens = shots.screens();
         let all = desktop(&screens);
+        Session::on(shots, screens, all, windows, measure, pointer)
+    }
+    /// To draw on a picture, which lies somewhere on an empty screen. All of it is chosen.
+    pub fn upon(shots: Shots, screen: Screen, measure: Measure, pointer: (i32, i32)) -> Session {
+        let all = desktop(&shots.screens());
+        let mut s = Session::on(shots, vec![screen], all, vec![all], measure, pointer);
+        s.choose(all);
+        s
+    }
+    fn on(shots: Shots, screens: Vec<Screen>, all: Area, windows: Vec<Area>, measure: Measure, pointer: (i32, i32)) -> Session {
         // What sticks out of the screens cannot be in a picture.
         let windows = windows.into_iter().filter_map(|w| w.common(all)).collect();
         Session {
             shots,
             screens,
             windows,
+            all,
             measure,
             mode: Mode::Area,
             pointer,
@@ -419,7 +432,7 @@ impl Session {
     pub fn moved(&mut self, x: i32, y: i32, m: Mods) {
         self.pointer = (x, y);
         let p = (x as f32 + 0.5, y as f32 + 0.5);
-        let all = desktop(&self.screens);
+        let all = self.all;
         let near = self.reach(4.0);
         let lines = self.lines(x, y, m);
         match self.drag.as_mut() {
@@ -658,8 +671,9 @@ impl Session {
     fn nudge(&mut self, dx: i32, dy: i32, m: Mods) -> Option<Out> {
         let k = if m.ctrl { 10 } else { 1 };
         let (dx, dy) = (dx * k, dy * k);
-        let all = desktop(&self.screens);
+        let all = self.all;
         if !self.chosen() || self.drag.is_some() {
+            let all = desktop(&self.screens);
             let (x, y) = self.pointer;
             return Some(Out::Pointer((x + dx).clamp(all.x, all.right() - 1), (y + dy).clamp(all.y, all.bottom() - 1)));
         }

@@ -256,6 +256,27 @@ Something that has happened, in the history of notifications. What goes on right
 - Dismissing calls `dismiss`, and changes nothing by itself: the notice goes when the module takes it out of its items. The bar hides it at once, and shows it again, without a card, if the call ends in anything but `ok`. A click and the buttons do not dismiss, unless the module does so. The command of `dismiss` cannot be `destructive`.
 - The module keeps the list, up to 100. Of more, the bar has the newest.
 
+## Files
+
+A module that makes files, such as pictures or videos, owns them and its own list of them. Others, such as the library, read these and keep nothing.
+
+- The event `files`: the newest first, at most 200, with `count` for how many there are in all.
+- `files.list` with `{"before":41,"limit":500}` for older ones: those after the file with the id 41. Without `before` from the newest on. `limit` is at most 500. It answers with `files` alone; fewer than asked for means that there are no more. If 41 is not there any more it fails with `gone`.
+- `show` (in its folder), `copy` and `delete`, each with `{"id":41}`. `delete` is `destructive`. If the file is not there any more they fail with `gone`.
+
+```json files
+{
+  "files": [
+    { "id": 7, "kind": "video", "path": "C:\\Videos\\Harbour.mp4", "thumb": "C:\\Videos\\thumbs\\Harbour.jpg", "name": "Harbour", "time": 1790000060000, "width": 1920, "height": 1080, "bytes": 48211004, "seconds": 83.5 },
+    { "id": 6, "kind": "picture", "path": "C:\\Pictures\\shot.png", "name": "shot", "time": 1790000000000, "width": 1280, "height": 720, "bytes": 310442 }
+  ],
+  "count": 214
+}
+```
+
+- `id` is given once and never to another file. `kind`: `picture` or `video`. `thumb`, a small picture, and `seconds`, for videos, may be missing.
+- `name` is for people. `time` is when it was made. With the same time, the higher id is the newer one.
+
 ## Samples
 
 `crates/protocol/samples/*.jsonl` are recorded conversations, played by `tests/samples.rs`. The first line has `about` and `side`, which side is ours; `room` is how many bytes fit in the pipe. Then one step per line: `they` say (`they_raw`, `they_long`, `they_leave`), `we` answer (`we_after_changes`, `we_leave`), `do` something on our side, or something that our side is told: `outcome`, `changed`, `closed`, `visible`, `ended`, `refused`.

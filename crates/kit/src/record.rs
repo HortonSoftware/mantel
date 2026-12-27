@@ -1,7 +1,9 @@
 //! What a pass over a view leaves behind: everything on it, where it is, what it does and what it is called.
+use crate::cells::Cells;
 use crate::state::State;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
+use std::rc::Rc;
 
 /// Tells one control from the others, from one pass to the next. It must not depend on where the control is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -80,6 +82,8 @@ pub struct Spot<A> {
     pub disabled: bool,
     /// Never read out.
     pub secret: bool,
+    /// Can be pulled out of the window, see [`crate::window::App::drag`].
+    pub drags: bool,
     /// The list, choice or menu it is a part of, and its place there. The Tab key stops once per group.
     pub group: Option<Id>,
     pub index: usize,
@@ -105,6 +109,8 @@ impl<A> Spot<A> {
 pub enum GroupKind {
     Choice,
     List,
+    /// Its places are in `cells`.
+    Grid,
     Menu,
 }
 
@@ -117,6 +123,16 @@ pub struct Group {
     pub step: f32,
     /// The row that had the focus last, looked up anew in every pass because lists change.
     pub current: Option<(usize, Id)>,
+    pub cells: Option<Rc<Cells>>,
+}
+impl Group {
+    /// From where to where one of a list or a grid reaches, from the top of the content.
+    pub(crate) fn span(&self, i: usize) -> (f32, f32) {
+        match &self.cells {
+            Some(c) => (c.place(i).y, c.place(i).bottom()),
+            None => (i as f32 * self.step, (i + 1) as f32 * self.step),
+        }
+    }
 }
 
 /// Scrolled content. Only the part between `from` and `to` is painted.

@@ -58,6 +58,10 @@ impl<A> Ui<'_, '_, A> {
     pub fn wake(&mut self, at: u64) {
         self.rec.wake = Some(self.rec.wake.map_or(at, |w| w.min(at)));
     }
+    /// Pixels to one unit, for pictures that are made to fit.
+    pub fn scale(&self) -> f32 {
+        self.p.scale
+    }
     pub fn has_focus(&self, id: impl Into<Id>) -> bool {
         !self.st.away && self.st.focus() == Some(id.into())
     }
@@ -154,6 +158,7 @@ impl<A> Ui<'_, '_, A> {
             on: None,
             disabled: false,
             secret: false,
+            drags: false,
             group: at.group.map(|g| g.0),
             index: at.group.map_or(0, |g| g.1),
             within: at.within,
@@ -189,6 +194,10 @@ impl<A> Ui<'_, '_, A> {
         if !name.is_empty() {
             self.spot(self.unnamed(name), r, Role::Picture, name);
         }
+    }
+    /// Something the program has painted itself; `name` says what.
+    pub fn picture(&mut self, id: impl Into<Id>, r: Rect, name: &str) {
+        self.spot(id.into(), r, Role::Picture, name);
     }
     /// The name of a group of things, cut off the top of `area` with the room around it.
     pub fn heading(&mut self, area: &mut Rect, s: &str) {

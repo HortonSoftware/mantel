@@ -1,6 +1,7 @@
 //! Capture as a module of Core: its island, the panel with the last picture, and its commands.
 use crate::app::{Answer, App, Ask, Door, Ear};
 use crate::store::{when, Store};
+use mantel_protocol::files::{self, ListInput};
 use mantel_protocol::item::*;
 use mantel_protocol::look::Look;
 use mantel_protocol::message::{code, ItemRef, Stop};
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 const SHORT: Duration = Duration::from_secs(5);
 const ITEMS: &str = "capture/items";
+const FILES: &str = "capture/files";
 
 /// What the bar gets to see. `trouble` is the last thing that went wrong, until something works again.
 pub fn items(store: &Store, trouble: Option<&str>) -> Items {
@@ -67,7 +69,12 @@ impl Shown {
     }
     fn show(&self) {
         let trouble = self.trouble.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let _ = self.hub.set(ITEMS, serde_json::to_value(items(&self.store(), trouble.as_deref())).unwrap_or_default());
+        let (items, files) = {
+            let s = self.store();
+            (items(&s, trouble.as_deref()), s.latest())
+        };
+        let _ = self.hub.set(ITEMS, serde_json::to_value(items).unwrap_or_default());
+        let _ = self.hub.set(FILES, serde_json::to_value(files).unwrap_or_default());
     }
 }
 impl Ear for Shown {
@@ -122,6 +129,20 @@ impl Handler for Side {
                 Some(p) => answer(reply)(show(&p).map_err(|e| e.to_string())),
                 None => gone(reply),
             },
+            files::LIST => {
+                let found = serde_json::from_value::<ListInput>(call.input).ok().and_then(|i| self.shown.store().older(i.before, i.limit));
+                match found {
+                    Some(f) => reply.finish(Outcome::ok(serde_json::to_value(f).unwrap_or_default())),
+                    None => gone(reply),
+                }
+            }
+            "draw" => {
+                let path = PathBuf::from(call.input["path"].as_str().unwrap_or_default());
+                if !files::on_drive(&path) {
+                    return reply.finish(Outcome::failed(code::BAD_INPUT, "The picture has to be on a drive of this computer."));
+                }
+                self.door.ask(Ask::Draw(path, answer(reply)));
+            }
             "delete" => {
                 let done = call.input["id"].as_u64().map_or(Ok(false), |id| self.shown.store().delete(id));
                 self.shown.show();
@@ -182,6 +203,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     use crate::shots::Picture;
+    use crate::store::Made;
 
     #[test]
     fn the_items_fit_the_manifest() {
@@ -192,7 +214,7 @@ mod tests {
         let mut store = Store::open(&folder).unwrap();
         for with in [false, true] {
             if with {
-                store.add(&Picture { w: 2, h: 1, bgra: vec![255; 8] }).unwrap();
+                store.add(&Made::of(&Picture { w: 2, h: 1, bgra: vec![255; 8] }).unwrap()).unwrap();
             }
             let all = items(&store, with.then_some("The picture could not be copied."));
             let found = check(&all, &manifest);

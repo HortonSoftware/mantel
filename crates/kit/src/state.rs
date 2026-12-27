@@ -42,6 +42,8 @@ pub enum Value {
     Pick(usize),
     /// The letter of a field in front of which the caret should go. With `true` the mark reaches from where it was to there.
     Letter(usize, bool),
+    /// In a grid: the Shift key and an arrow went from the first to the second.
+    Span(usize, usize),
     /// All of a field at once, from a screen reader or a program that dictates.
     Text(String),
 }
@@ -54,6 +56,16 @@ pub struct Act<A> {
     pub value: Option<Value>,
 }
 
+/// How something was pressed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Way {
+    Pointer(Mods),
+    Key(Key, Mods),
+    /// By a screen reader.
+    #[default]
+    Other,
+}
+
 /// What became of an input.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step<A> {
@@ -61,6 +73,8 @@ pub struct Step<A> {
     pub frame: Option<Frame>,
     /// A context menu is wanted for this, at this point of the window.
     pub menu: Option<(Id, A, f32, f32)>,
+    /// This is being pulled out.
+    pub drag: Option<(Id, A)>,
     /// Somebody did something with it. If not, a key belongs to the program.
     pub used: bool,
     /// The view has to be painted. Without it moving the ring, the light and the strips is enough.
@@ -68,7 +82,7 @@ pub struct Step<A> {
 }
 impl<A> Default for Step<A> {
     fn default() -> Self {
-        Self { act: None, frame: None, menu: None, used: false, paint: false }
+        Self { act: None, frame: None, menu: None, drag: None, used: false, paint: false }
     }
 }
 impl<A> Step<A> {
@@ -101,6 +115,9 @@ enum Stop {
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pointer: Option<(f32, f32)>,
+    /// Where it was pressed.
+    pressed: (f32, f32),
+    way: Way,
     hover: Option<Id>,
     held: Option<Held>,
     focus: Option<Id>,
@@ -131,6 +148,10 @@ impl State {
     pub fn focus(&self) -> Option<Id> {
         self.focus
     }
+    /// How the last thing was pressed.
+    pub fn way(&self) -> Way {
+        self.way
+    }
     pub fn hover(&self) -> Option<Id> {
         self.hover
     }
@@ -149,6 +170,13 @@ impl State {
     /// Put the focus somewhere. `keys`: show it, as if the keyboard had done it.
     pub fn set_focus(&mut self, id: impl Into<Id>, keys: bool) {
         self.focus = Some(id.into());
+        self.keyboard = keys;
+    }
+
+    /// Put the focus on one of a list or a grid by its place, also if that is not on the record yet or far from the view.
+    pub fn go_to(&mut self, group: impl Into<Id>, i: usize, keys: bool) {
+        self.focus = None;
+        self.seek = Some((group.into(), i));
         self.keyboard = keys;
     }
 
@@ -182,7 +210,7 @@ impl State {
         }
         for g in &rec.groups {
             match (self.current.get(&g.id).copied(), g.current) {
-                (Some((i, id)), None) if g.kind == GroupKind::List => {
+                (Some((i, id)), None) if matches!(g.kind, GroupKind::List | GroupKind::Grid) => {
                     // The row is gone; the one that took its place is the nearest to it.
                     self.current.remove(&g.id);
                     if self.focus == Some(id) {
@@ -271,7 +299,8 @@ impl State {
         s.action.clone().map_or_else(Step::used, |a| Step::act(s.id, a, value))
     }
     /// As if it had been clicked. For screen readers.
-    pub fn press<A: Clone>(&self, rec: &Record<A>, id: Id) -> Step<A> {
+    pub fn press<A: Clone>(&mut self, rec: &Record<A>, id: Id) -> Step<A> {
+        self.way = Way::Other;
         rec.spot(id).map_or_else(Step::default, |s| self.act(s, None))
     }
     /// Give a slider a value. For screen readers.
@@ -310,6 +339,14 @@ impl State {
                 let to = if room > 0.0 { (y - grip - s.view.y) / room * s.most() } else { 0.0 };
                 Step { paint: self.roll(s, to), ..Step::used() }
             }
+            // A hand that shakes a little still clicks.
+            Some(Held::Spot(id)) if (x - self.pressed.0).hypot(y - self.pressed.1) > 5.0 => match rec.spot(id).filter(|s| s.drags) {
+                Some(s) => {
+                    self.held = None;
+                    Step { drag: s.action.clone().map(|a| (id, a)), ..Step::used() }
+                }
+                None => Step::default(),
+            },
             _ => Step::default(),
         };
         self.look(rec);
@@ -327,6 +364,7 @@ impl State {
     }
     pub fn pointer_down<A: Clone>(&mut self, rec: &Record<A>, x: f32, y: f32, mods: Mods) -> Step<A> {
         self.pointer = Some((x, y));
+        (self.pressed, self.way) = ((x, y), Way::Pointer(mods));
         self.keyboard = false;
         self.look(rec);
         let popup = rec.popup.is_some();
@@ -347,7 +385,8 @@ impl State {
         // A field paints its caret, so gaining and losing the focus there has to be painted.
         let typing = |id: Option<Id>| id.and_then(|id| rec.spot(id)).is_some_and(|s| s.role == Role::Field);
         let was = typing(self.focus);
-        if s.frame.is_none() {
+        // A click beside the cells of a grid leaves the focus on one of them.
+        if s.frame.is_none() && s.role != Role::List {
             self.focus_on(rec, s.id);
         }
         let mut step = match s.role {
@@ -382,6 +421,9 @@ impl State {
     }
     pub fn context<A: Clone>(&mut self, rec: &Record<A>, x: f32, y: f32) -> Step<A> {
         let Some((id, action)) = rec.hit(x, y, self).filter(|s| s.can_act()).and_then(|s| Some((s.id, s.action.clone()?))) else { return Step::default() };
+        if rec.group(id).is_some() {
+            return Step::default();
+        }
         self.focus_on(rec, id);
         Step { menu: Some((id, action, x, y)), paint: true, ..Step::used() }
     }
@@ -403,6 +445,7 @@ impl State {
     pub fn key<A: Clone>(&mut self, rec: &Record<A>, key: Key, m: Mods) -> Step<A> {
         let typing = |id: Option<Id>| id.and_then(|id| rec.spot(id)).is_some_and(|s| s.role == Role::Field);
         let was = typing(self.focus);
+        self.way = Way::Key(key, m);
         let mut step = self.key_inner(rec, key, m);
         if step.used {
             self.keyboard = true;
@@ -437,7 +480,7 @@ impl State {
         let group = self.current.iter().find(|(_, c)| Some(c.1) == self.focus).map(|(g, _)| *g);
         let spot = self.focus.and_then(|f| rec.spot(f));
         if let Some(g) = group.and_then(|g| rec.group(g)) {
-            if let Some(step) = self.key_in_group(rec, g, key) {
+            if let Some(step) = self.key_in_group(rec, g, key, m.shift) {
                 return step;
             }
         }
@@ -461,7 +504,7 @@ impl State {
             (_, Role::Field) => Step::default(),
             // A held key would press again and again.
             (Key::Enter | Key::Space, _) if m.repeat => Step::used(),
-            (Key::Enter | Key::Space, role) if role != Role::Slider => self.act(s, None),
+            (Key::Enter | Key::Space, role) if !matches!(role, Role::Slider | Role::List) => self.act(s, None),
             (_, Role::Slider) => {
                 let Some(r) = s.range else { return Step::default() };
                 let one = if r.step > 0.0 { r.step } else { (r.max - r.min) / 50.0 };
@@ -479,7 +522,7 @@ impl State {
             _ => Step::default(),
         }
     }
-    fn key_in_group<A: Clone>(&mut self, rec: &Record<A>, g: &Group, key: Key) -> Option<Step<A>> {
+    fn key_in_group<A: Clone>(&mut self, rec: &Record<A>, g: &Group, key: Key, shift: bool) -> Option<Step<A>> {
         let i = self.current.get(&g.id)?.0;
         let last = g.count.checked_sub(1)?;
         match g.kind {
@@ -495,6 +538,12 @@ impl State {
                     _ => return None,
                 };
                 Some(Step { paint: self.focus_row(rec, g.id, to), ..Step::used() })
+            }
+            GroupKind::Grid => {
+                let to = g.cells.as_ref()?.step(i, key, rec.strip(g.id).map_or(0.0, |s| s.view.h))?;
+                let paint = self.focus_row(rec, g.id, to);
+                let mark = rec.spot(g.id).filter(|_| shift).and_then(|s| s.action.clone());
+                Some(mark.map_or_else(|| Step { paint, ..Step::used() }, |a| Step::act(g.id, a, Some(Value::Span(i, to)))))
             }
             GroupKind::Choice => {
                 let to = match key {
@@ -542,7 +591,7 @@ impl State {
         for s in rec.spots.iter().filter(|s| s.popup == popup) {
             if let Some(g) = rec.group(s.id) {
                 let chosen = || rec.spots.iter().find(|s| s.group == Some(g.id) && s.on == Some(true) && s.can_act()).map(|s| s.index);
-                let able = |i: &usize| g.kind == GroupKind::List || rec.member(g.id, *i).is_some_and(|s| s.can_act());
+                let able = |i: &usize| matches!(g.kind, GroupKind::List | GroupKind::Grid) || rec.member(g.id, *i).is_some_and(|s| s.can_act());
                 let last = self.current.get(&g.id).map(|c| c.0).filter(|i| *i < g.count);
                 let at = if g.kind == GroupKind::Choice { chosen().or(last) } else { last.or_else(chosen) };
                 if let Some(i) = at.filter(able).or_else(|| (0..g.count).find(able)) {
@@ -599,8 +648,8 @@ impl State {
     }
     fn reveal_row<A>(&mut self, rec: &Record<A>, group: Id, i: usize) -> bool {
         let (Some(g), Some(v)) = (rec.group(group), rec.strip(group)) else { return false };
-        let y = i as f32 * g.step;
-        self.reveal(v, y, y + g.step)
+        let (top, bottom) = g.span(i);
+        self.reveal(v, top, bottom)
     }
     /// Scroll just far enough, with a little room, since the edges of a view fade.
     fn reveal(&mut self, v: &Strip, top: f32, bottom: f32) -> bool {
@@ -611,7 +660,7 @@ impl State {
     }
     /// Go to something that is on the record. For screen readers.
     pub fn focus_at<A>(&mut self, rec: &Record<A>, id: Id) {
-        if rec.spot(id).is_some_and(|s| s.can_act() && s.frame.is_none()) {
+        if rec.spot(id).is_some_and(|s| s.can_act() && s.frame.is_none() && s.role != Role::List) {
             self.keyboard = true;
             self.focus_on(rec, id);
         }

@@ -1,8 +1,9 @@
 //! The windows over the frozen screens, one for each. They are made for a capture and gone after it. The window procedure only
 //! writes down what happened; one posted message later all of it is handled in one place, as in the windows of the kit.
+use crate::easel::{self, View};
 use crate::front::Front;
 use crate::geom::*;
-use crate::session::{Out, Pointer, Session, TOOLS};
+use crate::session::{Measure, Out, Pointer, Session, TOOLS};
 use crate::shots::{Picture, Shots};
 use crate::{clip, store};
 use mantel_kit::compose::Gfx;
@@ -71,10 +72,15 @@ struct Overlay {
     front: Front,
     gfx: Rc<Gfx>,
     windows: Vec<(HWND, DesktopWindowTarget)>,
+    /// How the picture that is drawn on lies on the screen. `None` for frozen screens, where a pixel is a pixel.
+    view: Option<View>,
     now: Now,
     tell: Tell,
 }
 impl Overlay {
+    fn inside(&self, x: i32, y: i32) -> (i32, i32) {
+        self.view.map_or((x, y), |v| v.inside(x, y))
+    }
     fn all(&self) -> Vec<HWND> {
         self.windows.iter().map(|w| w.0).collect()
     }
@@ -100,24 +106,41 @@ pub fn leaving() -> bool {
 
 /// The session for a set of frozen screens, with real letters to measure by.
 pub fn session(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, pointer: (i32, i32)) -> Session {
+    Session::new(shots, windows, measure(gfx), pointer)
+}
+pub fn measure(gfx: &Rc<Gfx>) -> Measure {
     let shared = gfx.shared.clone();
-    Session::new(shots, windows, Rc::new(move |s, size| shared.measure(s, size, crate::mark::TEXT_WEIGHT, None)), pointer)
+    Rc::new(move |s, size| shared.measure(s, size, crate::mark::TEXT_WEIGHT, None))
+}
+fn pointer() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
 }
 
 /// Put the frozen screens in front of everything. `tell` hears how it ended, on this thread. After anything but a discarded one
 /// [`settled`] has to be called, and if that says that it failed, `tell` can hear of another end.
 pub fn show(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell: Tell) -> Result<()> {
+    open_with(gfx, Front::new(gfx, session(gfx, shots, windows, pointer()), looks.tokens(), looks.glass)?, None, tell)
+}
+/// Put a picture to draw on in front of everything on the screen of the pointer. The rest is as with [`show`].
+pub fn draw_on(gfx: &Rc<Gfx>, p: Picture, screens: &[Screen], looks: &Looks, tell: Tell) -> Result<()> {
+    let at = pointer();
+    let screen = *screens.get(screen_at(screens, at.0, at.1)).ok_or_else(Error::empty)?;
+    let (front, view) = easel::front(gfx, p, screen, at, looks.tokens(), looks.glass)?;
+    open_with(gfx, front, Some(view), tell)
+}
+fn open_with(gfx: &Rc<Gfx>, front: Front, view: Option<View>, tell: Tell) -> Result<()> {
     unsafe {
-        let mut p = POINT::default();
-        GetCursorPos(&mut p)?;
-        let front = Front::new(gfx, session(gfx, shots, windows, (p.x, p.y)), looks.tokens(), looks.glass)?;
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: w!("Mantel.Capture"), ..Default::default() };
         // Fails for the second capture, which is fine: it is there already.
         RegisterClassExW(&class);
-        let mut o = Overlay { front, gfx: gfx.clone(), windows: vec![], now: Now::Open, tell };
+        let mut o = Overlay { front, gfx: gfx.clone(), windows: vec![], view, now: Now::Open, tell };
         for s in &o.front.scenes {
-            let a = s.screen.area;
+            let a = view.map_or(s.screen.area, |v| v.screen.area);
             let w = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, class.lpszClassName, w!("Capture"), WS_POPUP, a.x, a.y, a.w, a.h, None, None, Some(instance), None);
             let made = w.and_then(|w| {
                 let set = |what: DWMWINDOWATTRIBUTE| DwmSetWindowAttribute(w, what, &1i32 as *const i32 as _, 4);
@@ -147,7 +170,7 @@ pub fn show(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell
     }
 }
 fn appear() {
-    let Some((all, screens)) = ON.with_borrow(|o| o.as_ref().map(|o| (o.all(), o.front.session.screens.clone()))) else { return };
+    let Some((all, screens)) = ON.with_borrow(|o| o.as_ref().map(|o| (o.all(), o.view.map_or_else(|| o.front.session.screens.clone(), |v| vec![v.screen])))) else { return };
     unsafe {
         for w in &all {
             let _ = ShowWindow(*w, SW_SHOWNOACTIVATE);
@@ -256,6 +279,12 @@ fn pump(w: HWND) {
             if last.is_some() {
                 break;
             }
+            let e = match e {
+                Event::Move(x, y, m) => Event::Move(o.inside(x, y).0, o.inside(x, y).1, m),
+                Event::Down(x, y, m) => Event::Down(o.inside(x, y).0, o.inside(x, y).1, m),
+                Event::Up(x, y, m) => Event::Up(o.inside(x, y).0, o.inside(x, y).1, m),
+                e => e,
+            };
             let f = &mut o.front;
             let out = match e {
                 Event::Gone => {
@@ -288,6 +317,7 @@ fn pump(w: HWND) {
             match out {
                 None => {}
                 Some(Out::Pointer(x, y)) => unsafe {
+                    let (x, y) = o.view.map_or((x, y), |v| v.outside(x, y));
                     let _ = SetCursorPos(x, y);
                 },
                 Some(Out::Color(c)) => {
@@ -350,7 +380,11 @@ fn end(w: HWND, out: Out) {
             Out::Copy => picture().map(End::Copy),
             Out::Save => picture().map(End::Save),
             Out::SaveAs => picture().map(|p| End::SaveAs(p, path.unwrap_or_default())),
-            Out::Pin => picture().map(|p| End::Pin(p, a, scale)),
+            // Where it was seen, and as large as it is.
+            Out::Pin => picture().map(|p| match o.view {
+                Some(v) => End::Pin(p, area(v.outside(a.x, a.y).0, v.outside(a.x, a.y).1, a.w, a.h).within(v.screen.area), v.screen.scale),
+                None => End::Pin(p, a, scale),
+            }),
             _ => Ok(End::Discarded),
         };
         if let Ok(end) = &end {
@@ -506,7 +540,7 @@ unsafe extern "system" fn procedure(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
 pub mod bare {
     use super::*;
     pub fn open(gfx: &Rc<Gfx>, front: Front, tell: Tell) {
-        ON.replace(Some(Overlay { front, gfx: gfx.clone(), windows: vec![], now: Now::Open, tell }));
+        ON.replace(Some(Overlay { front, gfx: gfx.clone(), windows: vec![], view: None, now: Now::Open, tell }));
     }
     pub fn press(out: Out) {
         end(HWND::default(), out);

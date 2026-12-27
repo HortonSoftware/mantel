@@ -67,7 +67,7 @@ impl Tree {
             on: s.on,
             enabled: !s.disabled,
             can_act: s.can_act(),
-            focusable: s.can_act() && s.frame.is_none(),
+            focusable: s.can_act() && s.frame.is_none() && s.role != Role::List,
             secret: s.secret,
             place: s.group.and_then(|g| rec.group(g)).map(|g| (s.index + 1, g.count)),
         };

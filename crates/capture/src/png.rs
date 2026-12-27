@@ -18,21 +18,23 @@ fn factory() -> Result<IWICImagingFactory> {
 pub fn encode(p: &Picture) -> Result<Vec<u8>> {
     // Without the fourth byte, which says nothing here and makes the file larger.
     let rgb: Vec<u8> = p.bgra.chunks_exact(4).flat_map(|c| [c[0], c[1], c[2]]).collect();
+    unsafe { file(&factory()?, &GUID_ContainerFormatPng, p.w, p.h, &rgb) }
+}
+unsafe fn file(f: &IWICImagingFactory, kind: &GUID, w: u32, h: u32, rgb: &[u8]) -> Result<Vec<u8>> {
     unsafe {
-        let f = factory()?;
         let to: IStream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
-        let e = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        let e = f.CreateEncoder(kind, std::ptr::null())?;
         e.Initialize(&to, WICBitmapEncoderNoCache)?;
         let mut frame = None;
         e.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
         let frame = frame.ok_or_else(Error::empty)?;
         frame.Initialize(None)?;
-        frame.SetSize(p.w, p.h)?;
+        frame.SetSize(w, h)?;
         let mut format = GUID_WICPixelFormat24bppBGR;
         frame.SetPixelFormat(&mut format)?;
         // In parts, because Windows takes no more than 4 GB at once and wants the length as a whole.
-        for rows in rgb.chunks(p.w as usize * 3 * 512) {
-            frame.WritePixels((rows.len() / (p.w as usize * 3)) as u32, p.w * 3, rows)?;
+        for rows in rgb.chunks(w as usize * 3 * 512) {
+            frame.WritePixels((rows.len() / (w as usize * 3)) as u32, w * 3, rows)?;
         }
         frame.Commit()?;
         e.Commit()?;
@@ -43,6 +45,26 @@ pub fn encode(p: &Picture) -> Result<Vec<u8>> {
         // It says "not locked any more" as an error.
         let _ = GlobalUnlock(h);
         Ok(out)
+    }
+}
+
+/// The longest a side of a small picture gets.
+const SMALL: u32 = 480;
+/// A small one as a JPEG file, never larger than the picture itself. Those are a tenth of the size of a PNG file, and there may be
+/// thousands.
+pub fn thumb(p: &Picture) -> Result<Vec<u8>> {
+    let k = (SMALL as f64 / p.w.max(p.h) as f64).min(1.0);
+    let (w, h) = (((p.w as f64 * k).round() as u32).max(1), ((p.h as f64 * k).round() as u32).max(1));
+    unsafe {
+        let f = factory()?;
+        let b = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppBGR, p.w * 4, &p.bgra)?;
+        let s = f.CreateBitmapScaler()?;
+        s.Initialize(&b, w, h, WICBitmapInterpolationModeFant)?;
+        let c = f.CreateFormatConverter()?;
+        c.Initialize(&s, &GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let mut rows = vec![0; w as usize * 3 * h as usize];
+        c.CopyPixels(std::ptr::null(), w * 3, &mut rows)?;
+        file(&f, &GUID_ContainerFormatJpeg, w, h, &rows)
     }
 }
 

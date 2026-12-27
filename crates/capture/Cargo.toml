@@ -23,6 +23,7 @@ windows = { workspace = true, features = ["Graphics_Capture", "Win32_System_WinR
 windows-core.workspace = true
 windows-numerics.workspace = true
 
-# Only the example that makes pictures and measures.
+# The checker for a test, and what the example needs to measure.
 [dev-dependencies]
+mantel-check = { path = "../check" }
 windows = { workspace = true, features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }

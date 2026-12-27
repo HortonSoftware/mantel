@@ -1,11 +1,11 @@
 //! The program as Core would meet it, and pictures of the window. Nobody is signed in, so nothing leaves the computer.
 
 use mantel_check::{check, Options};
-use mantel_google::window::{size, Form, Line, Status};
+use mantel_google::window::{size, Form, Status};
 use mantel_kit::compose::Gfx;
 use mantel_kit::shapes::color::rgb;
 use mantel_kit::shapes::rect;
-use mantel_kit::{offscreen, system, State, Tokens};
+use mantel_kit::{offscreen, system, Line, State, Tokens};
 use mantel_protocol::json;
 use std::path::Path;
 

@@ -2,7 +2,7 @@
 //! the one implementation all of them use.
 //!
 //! - [`message`]: what can be said. [`item`]: what a module shows in the bar.
-//! - [`look`]: how the bar looks. [`glyph`]: the names of the signs.
+//! - [`files`]: how a module offers the files it makes. [`look`]: how the bar looks. [`glyph`]: the names of the signs.
 //! - [`manifest`] and [`schema`]: what a module says about itself without being run.
 //! - [`line`]: one JSON object per line, with a cap. [`hello`]: who is there and which version.
 //! - [`connection`]: both ends of a conversation. [`events`]: topics with numbered changes.
@@ -12,6 +12,7 @@
 pub mod connection;
 pub mod ends;
 pub mod events;
+pub mod files;
 pub mod glyph;
 pub mod hello;
 pub mod item;
