@@ -78,7 +78,7 @@ A topic is an object that says how something is now, not what happened. Its name
 
 ## What is visible
 
-The bar names all items that can be seen now, on any screen, whenever that changes. Core gives each module its part. A module measures only for these.
+The bar names all items that can be seen now, on any screen, whenever that changes. Core gives each module its part. A module measures only for these. Notices are not among them, as nothing is measured for a notice.
 
 ```json
 {"kind":"visible","items":[{"module":"capture","item":"rec"}]}
@@ -246,8 +246,8 @@ Something that has happened, in the history of notifications. What goes on right
 - The id of the item stays the same for as long as it is about the same thing, also after a restart.
 - `source`, `title`, `time` and `dismiss` have to be there. `group` puts notices of a module together and is not shown.
 - `show`: `card` comes out by itself, `history` does not and is the default. `card` is only for what has just happened: everything that a first or late look brings along is `history`.
-- A card comes out once for an id and its `time`, and the bar remembers that when it starts anew. A new `time` lets it come out again. The bar may keep cards back.
-- Dismissing calls `dismiss`, and changes nothing by itself: the notice goes when the module takes it out of its items. If the call fails, it stays. A click and the buttons do not dismiss, unless the module does so. The command of `dismiss` cannot be `destructive`.
+- A card comes out once for an id and its `time`, and the bar remembers that when it starts anew. A new `time` lets it come out again. The bar may keep cards back: what happened more than ten minutes ago, more than three of a module in half a minute, all but the newest of a `group` that come together, and what Windows has shown already. Those are only in the history, and do not come out later.
+- Dismissing calls `dismiss`, and changes nothing by itself: the notice goes when the module takes it out of its items. The bar hides it at once, and shows it again, without a card, if the call ends in anything but `ok`. A click and the buttons do not dismiss, unless the module does so. The command of `dismiss` cannot be `destructive`.
 - The module keeps the list, up to 100. Of more, the bar has the newest.
 
 ## Samples

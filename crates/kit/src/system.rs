@@ -80,6 +80,11 @@ impl System {
             glass: s.AdvancedEffectsEnabled().unwrap_or(true),
         }
     }
+    /// The same with what the bar says of itself on top, if there is one.
+    pub fn looks_with(&self, bar: Option<&Look>) -> Looks {
+        let windows = self.looks();
+        bar.map_or(windows, |b| windows.like(b))
+    }
     /// `told` is called on a thread of Windows. A contrast theme also changes the colours.
     pub fn on_change(&self, told: impl Fn() + Send + Clone + 'static) -> Result<()> {
         let (a, b, c) = (told.clone(), told.clone(), told);
