@@ -43,13 +43,15 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let windows = st.windows_on(id, monitor).len();
             let open = windows > 0;
             let game = id.starts_with("steam:");
+            // Core has started it, and ends it when it is switched off.
+            let ours = id.starts_with(ext::APP);
             let mut v = vec![];
             if open && !game {
                 v.push(i(g::ADD, tr("New window"), Act::NewWindow(id.clone())));
             } else if !open {
                 v.push(i(g::WINDOW, tr("Open"), Act::Launch(id.clone())));
             }
-            if !game {
+            if !game && !ours {
                 v.push(i(g::SHIELD, tr("Run as administrator"), Act::Admin(id.clone())));
             }
             v.extend(search::place(st, id).map(|(glyph, label, act)| i(glyph, label, act)));
@@ -65,7 +67,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(None);
                 v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
                 // Explorer is also the desktop.
-                if !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
+                if !ours && !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
                     v.push(bad(g::STOP, tr("End task"), Act::EndTask(id.clone())));
                 }
             }
@@ -125,6 +127,11 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                     Some(Item { glyph, label: m.title.clone(), act: Act::Ask(Ask::new(&at.module, &m.title, &m.action)), bad: false, pic: (glyph == NONE).then_some(icon) })
                 })
                 .collect();
+            // Windows of modules, which have no line of their own.
+            lines.extend(st.ext.programs().filter(|p| p.1.wanted()).take(3).map(|(id, m, _)| {
+                let id = format!("{}{id}", ext::APP);
+                Some(Item { glyph: NONE, label: m.name.clone(), act: Act::Launch(id.clone()), bad: false, pic: Some(IconRef::App(id)) })
+            }));
             if !lines.is_empty() {
                 lines.push(None);
             }

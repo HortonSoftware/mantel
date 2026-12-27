@@ -58,6 +58,10 @@ fn own_targets(v: Vec<(App, bool)>) -> Vec<App> {
 }
 
 /// Everything in the Start menu's app list.
+/// What the list of apps is sorted by.
+pub fn by_name(name: &str) -> String {
+    name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect()
+}
 pub fn installed() -> Vec<App> {
     let read = || -> Result<Vec<(App, bool)>> {
         unsafe {

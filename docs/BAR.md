@@ -367,7 +367,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - `mantel --try` starts beside the taskbar and takes no keys.
 - `mantel --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`…
-  With made-up modules: `settings-modules`, `settings-modules-off`, `settings-modules-menu`, `settings-modules-hear`, `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`, `notices`, `notices-more`, `notices-reply`, `notices-kept`,
+  With made-up modules: `settings-modules`, `settings-modules-off`, `settings-modules-menu`, `settings-modules-hear`, `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`, `menu-bar`, `look-<words>` (with files; `look-harbour+` while they are looked for, `+off` and `+building` without the help of the index), `notices`, `notices-more`, `notices-reply`, `notices-kept`,
   `card`, `card-notice`, `card-plain`, `card-long`, `card-own`, `card-clear`.
 - `mantel --render cards out.png [cards=long,notice,,own] [with=settings-look] [open] [solid] [edge=top]` paints a whole screen with the bar, a stack of cards and a panel beside it.
 - `mantel --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
@@ -382,7 +382,15 @@ Every file is written next to the old one and then swapped in, so a power cut le
 - Updates that install themselves: a shell should not restart in the middle of something. It says that there is one, and waits.
 - Replacing Win+Tab and virtual desktops: Windows has no public interface for them.
 
+## Finding files
+
+- Start asks the index of Windows in its own language (`crates/platform/src/files.rs`). Names with words that begin so are there within 0.1 seconds of a letter; names that have three or more letters somewhere inside follow after about half a second, if there are fewer than eight and nobody types for 150 ms. The next letter takes back the old question, and chooses among the last 64 names until its own answer is there. The connection lasts as long as Start is open.
+- Below the last row stands "Searching this PC…" until files and modules have answered, for 0.4 seconds at least so that it does not blink with every letter. A module that has not answered after 8 seconds is not waited for. If only the web is left it says that nothing was found, but only once the index has answered; or it says that Windows Search is off or still indexing. A screen reader hears of it once it takes longer than that, and of the end.
+- What comes later than 0.15 seconds after the last letter never moves the chosen row or one above it. So Enter does what it did, even if that is the web. One exception: while the search has only just begun, for those 0.4 seconds, the first find still goes above a web search in the first row. The height of the panel is always the same.
+
 ## Finding modules
 
-- Start offers at most three things of modules for whole or begun words of three letters and more (`crates/core/src/offers.rs`): what still has to be set up, commands, settings. They stand below programs and files, and above the web if they or their module are called so. What only has the word in its manifest, such as "youtube", stands below the web, so that Enter still goes there. Words that belong together count once two of them are typed. Nothing is asked of a module for that; it all comes from the [manifests](PROTOCOL.md#modules).
+- A module with a [window](PROTOCOL.md#modules) is found as an app, by its name and its words. `crates/shell/src/search/whole.rs` has whole lists, as a real PC has them, with what comes first for everyday words.
+
+- Start offers at most three things of modules for whole or begun words of three letters and more (`crates/core/src/offers.rs`): what still has to be set up, commands, settings. They stand below programs and files, and above the web if they or their module are called so. One that goes exactly by the word stands before settings that only have it in their title. What only has the word in its manifest, such as "youtube", stands below the web, so that Enter still goes there. Words that belong together count once two of them are typed. Nothing is asked of a module for that; it all comes from the [manifests](PROTOCOL.md#modules).
 - A module with a main switch that is off is shown on one card, once. The first comes 90 seconds after the start or after the welcome window, the next an hour later, and none while something is full screen, a card or panel is open, or nobody is there. Which ones were shown is in `met.json`.

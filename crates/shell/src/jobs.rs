@@ -56,7 +56,7 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
-    Files(String, Vec<os::files::Hit>),
+    Files(os::files::Answer),
     Module(crate::ext::Told),
     /// There is a newer version of Mantel.
     Newer(String),
@@ -249,7 +249,7 @@ pub fn apps(link: &Link) {
                 v.push(g);
             }
         }
-        v.sort_by_key(|a| a.name.chars().flat_map(|c| smooth_core::search::fold(c).to_lowercase()).collect::<String>());
+        v.sort_by_key(|a| os::apps::by_name(&a.name));
         // A newer scan has started in the meantime.
         if APPS.load(SeqCst) == turn {
             link.send(Msg::Apps(v));
@@ -298,28 +298,6 @@ pub fn recent(link: &Link) {
 pub fn wallpapers(link: &Link) {
     let link = link.clone();
     thread("wallpapers", move || link.send(Msg::Wallpapers(os::wallpaper::choices(60))));
-}
-
-static QUERY: AtomicU64 = AtomicU64::new(0);
-pub fn files(link: &Link, query: String) {
-    let link = link.clone();
-    let turn = QUERY.fetch_add(1, SeqCst) + 1;
-    thread("files", move || {
-        const MAX: usize = 8;
-        // Something else may be typed in the meantime.
-        let current = || QUERY.load(SeqCst) == turn;
-        let mut hits = os::files::search(&query, MAX).unwrap_or_default();
-        if current() {
-            link.send(Msg::Files(query.clone(), hits.clone()));
-        }
-        if hits.len() < MAX && current() {
-            let more = os::files::elsewhere(&query, MAX - hits.len());
-            if !more.is_empty() && current() {
-                hits.extend(more);
-                link.send(Msg::Files(query, hits));
-            }
-        }
-    });
 }
 
 pub fn weather(link: &Link, t: &Town) {

@@ -16,7 +16,7 @@ A window for files and folders, the first step towards using our own in place of
 
 Not there: pulling with the right button, making links by pulling, and taking files that another program does not have as files yet, such as those in a mail.
 
-In Start, "Files", the names of folders and drives, and a typed path open a window. There is nothing in the bar. View, order, hidden files and size of the window are kept for the next one, in `window.json` in the folder of the module.
+It is an app like any other: Start finds it as "Files", and just below File Explorer by "explorer", "folder" and the like. It can be pinned to the bar or in Start, and has a line in the menu of the bar. For that it only says in its manifest that it has a [`window`](PROTOCOL.md#modules). In Start the names of folders and drives and a typed path open a window as well. View, order, hidden files and size of the window are kept for the next one, in `window.json` in the folder of the module.
 
 ## How it is made
 

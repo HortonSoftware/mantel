@@ -124,7 +124,8 @@ Each is a folder with a `module.json`, which is read without running anything.
   "events": [{ "name": "items", "about": "What it shows in the bar." }],
   "settings": [{ "key": "format", "title": "Format", "value": { "enum": ["png", "jpg"] }, "default": "png" }],
   "shortcuts": [{ "id": "shoot", "title": "Take a picture", "command": "shoot", "keys": "Win+Shift+S" }],
-  "needs": [{ "what": "screen", "why": "To take pictures of it." }]
+  "needs": [{ "what": "screen", "why": "To take pictures of it." }],
+  "window": { "command": "shoot", "words": ["camera"] }
 }
 ```
 
@@ -135,6 +136,7 @@ Each is a folder with a `module.json`, which is read without running anything.
 - A module that shows something has the event `items`.
 - Settings are kept and checked by Core. Secrets are never settings. All settings of a module go out in one line, so one that makes them too long together is refused.
 - `words`, optional on the module, a command, a setting and a shortcut: what people also call it, such as `["youtube", "video"]`. Start finds settings and shortcuts by their titles, by these and by `about`. A command is found only if it has some, and then it is called without input.
+- `window`, optional: the module has a window that is opened like an app. It then stands among the apps in Start and in the menu of the bar, under its name and with the icon of its `program`, can be pinned, and its windows belong to that icon. `command` opens it, or another one: it takes no input that is required, and is not `destructive`. `words` are what people also call it; an app that is really called so stays above it.
 - `main: true` on one setting that is a boolean: the switch without which the module does nothing. While it is off, the bar shows one card about it, once, and Start offers to turn it on.
 - `needs` tells the person something. It protects nothing.
 - `data_version` goes up when older versions could no longer read the data. Core does not start an older one on newer data.

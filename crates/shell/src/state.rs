@@ -524,6 +524,10 @@ pub struct State {
     pub field: Option<Field>,
     pub sent: BTreeMap<Field, Sent>,
     pub results: Vec<Hit>,
+    pub looking: smooth_core::looking::Looking,
+    /// The last files that came: with words that begin so, and with those letters somewhere else. The next letter chooses among them.
+    pub near: Vec<os::files::Hit>,
+    pub within: Vec<os::files::Hit>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -628,6 +632,9 @@ impl State {
             field: None,
             sent: Default::default(),
             results: vec![],
+            looking: Default::default(),
+            near: vec![],
+            within: vec![],
             clips: vec![],
             sort: Sort::All,
             selected: 0,
@@ -765,10 +772,40 @@ impl State {
         if let Some(a) = self.app(id) {
             return a.name.clone();
         }
+        if let Some(module) = id.strip_prefix(smooth_core::ext::APP) {
+            return self.ext.name(module).into();
+        }
         self.names.get(id).cloned().unwrap_or_else(|| os::util::file_stem(id))
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
+    }
+    /// Put the modules that have a window among the apps. Whether anything is different now.
+    pub fn join_modules(&mut self) -> bool {
+        use smooth_core::ext::APP;
+        // While Core starts anew its modules are only away for a moment, and so are their windows.
+        if !self.ext.core() {
+            return false;
+        }
+        // Of some it is only known so far that they are there.
+        let unread = |id: &str| id.strip_prefix(APP).and_then(|m| self.ext.installed().get(m)).is_some_and(|m| m.listed == Default::default());
+        let mut v: Vec<os::apps::App> = self.apps.iter().filter(|a| !a.id.starts_with(APP) || unread(&a.id)).cloned().collect();
+        for (id, m, _) in self.ext.programs() {
+            let a = os::apps::App { id: format!("{APP}{id}"), name: m.name.clone(), target: m.listed.program.clone().unwrap_or_default(), ..Default::default() };
+            // One that is off is nothing to start, but if it is pinned it keeps its name and its icon.
+            if m.wanted() || self.pins().contains(&a.id) || crate::views::start::pinned(self).contains(&a.id) {
+                let at = v.iter().position(|b| os::apps::by_name(&b.name) > os::apps::by_name(&a.name)).unwrap_or(v.len());
+                v.insert(at, a);
+            }
+        }
+        crate::icons::programs(v.iter().filter(|a| a.id.starts_with(APP)).map(|a| (a.id.clone(), a.target.clone())).collect());
+        if v == self.apps {
+            return false;
+        }
+        // It may have been looked for before it was known where it is.
+        self.icons.borrow_mut().retain(|k, _| !k.starts_with(APP));
+        self.apps = v;
+        true
     }
     /// What of an app may have a sound.
     pub fn program(&self, id: &str) -> os::audio::Program {

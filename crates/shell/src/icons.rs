@@ -2,6 +2,7 @@
 use smooth_platform::image::Pixels;
 use smooth_platform::{apps, image, wins};
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::Mutex;
 
 /// Pixels of an app icon; depends on how fine the screens are.
 pub static SIZE: AtomicI32 = AtomicI32::new(64);
@@ -14,6 +15,12 @@ pub const MODULE: &str = "module:";
 
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
+
+/// The programs of modules that stand among the apps, by the id they have there. Their icons are in them.
+static PROGRAMS: Mutex<Vec<(String, String)>> = Mutex::new(vec![]);
+pub fn programs(all: Vec<(String, String)>) {
+    *PROGRAMS.lock().unwrap() = all;
+}
 
 /// Slow; runs on a worker thread. `window` is one of the app's, if it has any.
 pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
@@ -31,6 +38,11 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     }
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
+    }
+    if key.starts_with(smooth_core::ext::APP) {
+        let program = PROGRAMS.lock().unwrap().iter().find(|p| p.0 == key).map(|p| p.1.clone())?;
+        // Without an icon in it the first letter of its name says more than the blank one of Windows.
+        return apps::has_icon(&program).then(|| apps::icon(&program, SIZE.load(Relaxed))).flatten();
     }
     if key.starts_with("tray:") || key.is_empty() {
         return None;

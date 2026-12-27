@@ -12,6 +12,7 @@ use crate::surface::Place;
 use crate::ui::Role;
 use crate::win::{self, Ev};
 use smooth_core::config::Island;
+use smooth_core::looking::Say;
 use smooth_core::Rect;
 use smooth_platform::util::{hwnd, id as handle};
 use std::cell::RefCell;
@@ -148,7 +149,10 @@ pub fn publish(a: &App) {
     SNAPS.set(all);
     // The keyboard stays in the field while the arrows move through a list: say what is chosen.
     let chosen = match a.panel() {
-        Some(What::Start) => a.st.results.get(a.st.selected).map(|h| format!("{}, {}", h.title, h.kind)),
+        Some(What::Start) => a.st.results.get(a.st.selected).map(|h| {
+            let said = crate::views::start::said(&a.st).filter(|s| s.0 != Say::Searching || a.st.looking.slow());
+            format!("{}, {}{}", h.title, h.kind, said.map_or(String::new(), |s| format!(". {}", s.1)))
+        }),
         Some(What::Clips) => a.st.clips.get(a.st.selected).and_then(|id| a.st.stash.get(*id)).map(crate::views::clips::title),
         Some(What::Switcher) => a.st.switch.get(a.st.selected).and_then(|h| a.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.title.clone()),
         _ => None,

@@ -305,6 +305,8 @@ impl<P: App> Window<P> {
                 lpfnWndProc: Some(procedure::<P>),
                 hInstance: instance,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
+                // The first one of the program. Many have none.
+                hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
                 lpszClassName: PCWSTR(class.as_ptr()),
                 ..Default::default()
             };
