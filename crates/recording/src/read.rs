@@ -258,7 +258,10 @@ pub(crate) mod tests {
     pub struct Folder(pub std::path::PathBuf);
     impl Folder {
         pub fn new(name: &str) -> Folder {
-            let p = std::env::temp_dir().join(format!("mantel-recording-{name}-{}", std::process::id()));
+            // Two tests may choose the same name, and run at the same time.
+            static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("mantel-recording-{name}-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(&p).unwrap();
             Folder(p)
