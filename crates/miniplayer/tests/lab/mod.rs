@@ -178,6 +178,10 @@ impl Lab {
         let s = self.browser.session(&p);
         self.browser.call("Input.dispatchMouseEvent", Some(&s), json!({ "type": kind, "x": x, "y": y, "button": button, "buttons": held | u32::from(down), "clickCount": clicks }));
     }
+    /// Where the small window was last, as it was written down.
+    pub fn kept(&self) -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(self.folder.join("miniplayer.json")).ok()?).map(|v: Value| v["screens"].clone()).ok()
+    }
     pub fn click(&mut self, x: i32, y: i32) {
         self.mouse("mouseMoved", x, y, 0);
         self.mouse("mousePressed", x, y, 1);

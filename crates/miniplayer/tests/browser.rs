@@ -303,6 +303,19 @@ fn a_title_bar_never_stays() {
                 settle(1500);
                 assert!(small.full() && small.area().w > 1000, "the browser may fill the screen");
                 assert_eq!(l.shown_part(small).w % small.area().w, 0, "and all of it is seen");
+                // Pulled there, it stays, and so does the place that it goes back to.
+                let kept = l.kept();
+                hand.press((500, 400));
+                l.mouse("mousePressed", 500, 400, 1);
+                settle(200);
+                hand.go((700, 300));
+                l.mouse("mouseMoved", 700, 300, 1);
+                settle(200);
+                hand.release();
+                l.mouse("mouseReleased", 700, 300, 1);
+                settle(200);
+                assert!(small.full());
+                assert_eq!(l.kept(), kept);
                 window(&mut l, "{ state: 'normal' }");
             }
             "full screen of the page" => {
@@ -343,25 +356,30 @@ fn a_title_bar_never_stays() {
     l.mouse("mousePressed", page.w - 4, page.h - 4, 1);
     settle(50);
     let (mut looks, mut bad, mut sizes) = (0, 0, std::collections::BTreeSet::new());
+    let (mut none, mut gap) = (None::<Instant>, Duration::ZERO);
     for i in 0..80 {
         let by = if i < 40 { -4 * i } else { -4 * (80 - i) };
         hand.go((page.right() + by, page.bottom() + by * 9 / 16));
         let until = Instant::now() + Duration::from_millis(10);
         while Instant::now() < until {
-            let mut shown = l.shown_part(small);
-            if shown.w == 0 {
-                // Windows has no answer in the very moment of a change.
-                shown = l.shown_part(small);
-            }
+            let shown = l.shown_part(small);
             looks += 1;
-            bad += usize::from(small.framed() || shown.w == 0 || shown.y != page.y);
+            // In the very moment in which one shape takes the place of another Windows has none to tell. That may not last.
+            if shown.w == 0 {
+                bad += usize::from(small.framed());
+                none.get_or_insert_with(Instant::now);
+                continue;
+            }
+            gap = gap.max(none.take().map_or(Duration::ZERO, |t| t.elapsed()));
+            bad += usize::from(small.framed() || shown.y != page.y);
             sizes.insert(shown.w);
         }
     }
     hand.release();
     l.mouse("mouseReleased", page.w - 4, page.h - 4, 1);
     settle(500);
-    println!("while it is pulled: {bad} of {looks} looks saw a frame, in {} sizes", sizes.len());
+    println!("while it is pulled: {bad} of {looks} looks saw a frame, in {} sizes; longest without a shape {gap:?}", sizes.len());
+    assert!(none.is_none() && gap < Duration::from_millis(2), "{gap:?}");
     assert!(bad == 0 && sizes.len() > 20 && bare(&l, small));
     // The clicks still arrive where they should.
     let page = l.shown_part(small);

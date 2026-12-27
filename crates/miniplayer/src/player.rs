@@ -297,7 +297,8 @@ impl Stage {
             let to = put(&keep(&m.page, &m.screen), r, &m.screen);
             m.go(to, still || m.since.elapsed() < Duration::from_secs(1));
         }
-        if let (Some(way), None) = (v["drag"].as_str(), &m.leaves) {
+        // While it fills the screen it cannot be pulled, and nothing of that may be left for later.
+        if let (Some(way), None, false) = (v["drag"].as_str(), &m.leaves, m.window.is_some_and(Small::full)) {
             m.motion = Some(Motion::Held { way: way.into(), hand: self.hand.at(), page: m.page });
         }
     }
@@ -374,6 +375,8 @@ impl Stage {
         }
         let Some(w) = m.window else { return };
         match m.motion.take() {
+            // It has become full in the hand of the person. Afterwards it is where it was before.
+            Some(Motion::Held { page, .. }) if w.full() => m.page = page,
             Some(Motion::Held { way, hand, page }) => {
                 let at = self.hand.at();
                 let by = (at.0 - hand.0, at.1 - hand.1);
