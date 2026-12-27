@@ -16,7 +16,7 @@ One program to look at, separate modules underneath. For one person first. Toru 
 ## Order
 
 1. Done: this repo, and Smooth no longer merged by itself.
-2. Done, not yet seen live: [Core](CORE.md), the [module protocol](PROTOCOL.md) with a checker, the design kit, and the bar running on them.
+2. Done, tried as a whole by hand on 2026-12-26: [Core](CORE.md), the [module protocol](PROTOCOL.md) with a checker, the design kit, and the bar running on them.
 3. At the same time:
    - Capture: the [prototype](CAPTURE.md) was tried by hand on 2026-12-26 and its look and feel stay. Drawing, the [library](LIBRARY.md), and [recording and replay](RECORDING.md) are built, not yet seen live.
    - [Google](GOOGLE.md): sign-in, Calendar, Tasks and Gmail are built against a made-up server, not yet tried with a real account.
