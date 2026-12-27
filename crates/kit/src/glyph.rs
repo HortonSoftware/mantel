@@ -9,6 +9,8 @@ pub struct Glyph(pub(crate) Option<char>);
 
 impl Glyph {
     pub const DOT: Glyph = Glyph(None);
+    /// Nothing, for a button whose picture the view paints itself.
+    pub const BLANK: Glyph = Glyph(Some(' '));
     pub fn named(name: &str) -> Glyph {
         Glyph(find(name))
     }

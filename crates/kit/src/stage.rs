@@ -114,6 +114,12 @@ impl Stage {
             corner: 0.0,
         })
     }
+    /// A stage inside a window that has a picture of its own: the glass blurs what lies under it in the same window.
+    pub fn over(gfx: &Rc<Gfx>) -> Result<Stage> {
+        let s = Stage::new(gfx)?;
+        s.glass.over()?;
+        Ok(s)
+    }
     /// `size` in units of the view. `corner` is the rounding the window gets from Windows.
     pub fn resize(&mut self, size: (f32, f32), scale: f32, corner: f32) -> Result<()> {
         if (size, scale, corner) == (self.size, self.scale, self.corner) {

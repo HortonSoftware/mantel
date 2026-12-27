@@ -192,6 +192,17 @@ impl<A: Clone> Ui<'_, '_, A> {
         let s = self.spot(id.into(), r, Role::Button, name);
         (s.action, s.disabled, s.radius) = (Some(action), disabled, radius);
     }
+    /// One of several tools. The chosen one lies on a slab that glides from tool to tool; `set` is the same for all of them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tool(&mut self, set: impl Into<Id>, id: impl Into<Id>, r: Rect, g: impl Into<Glyph>, name: &str, chosen: bool, action: A) {
+        let radius = self.t.corner(Corner::Inner);
+        if chosen {
+            self.mover(set.into(), r, self.t.fill(Fill::Accent), Shape::Slab { radius, under: true });
+        }
+        self.draw_glyph(g.into(), r, self.t.glyph(), self.ink(if chosen { Ink::OnAccent } else { Ink::Text }));
+        let s = self.spot(id.into(), r, Role::Button, name);
+        (s.action, s.on, s.radius) = (Some(action), Some(chosen), radius);
+    }
     /// One of the buttons in the title area.
     pub(crate) fn frame_button(&mut self, r: Rect, g: &str, name: &str, frame: Frame) {
         // The font has a heavier cross of its own that goes with the other two.
