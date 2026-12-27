@@ -440,6 +440,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantel-files"
+version = "0.1.0"
+dependencies = [
+ "mantel-check",
+ "mantel-kit",
+ "mantel-protocol",
+ "serde_json",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "mantel-google"
 version = "0.1.0"
 dependencies = [

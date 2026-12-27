@@ -1,0 +1,24 @@
+[package]
+name = "mantel-files"
+description = "A window for files and folders. It only looks: nothing in it is changed"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_files"
+
+[[bin]]
+name = "mantel-files"
+path = "src/main.rs"
+
+[dependencies]
+mantel-protocol.workspace = true
+mantel-kit.workspace = true
+serde_json.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+
+[dev-dependencies]
+mantel-check = { path = "../check" }
