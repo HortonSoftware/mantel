@@ -418,7 +418,7 @@ mod tests {
     }
     #[test]
     fn the_grips_are_pulled_with_pointer_and_keys() {
-        system::prepare_thread().unwrap();
+        let _drawing = system::prepare_thread().unwrap();
         let gfx = Gfx::new().unwrap();
         let t = Tokens::new(true, rgb(0x8b7cff));
         let mut page = Page::new(Path::new("none.mp4"), (1920, 1080), 60.0, Box::new(|_, _, _| {}), Box::new(|| {}));

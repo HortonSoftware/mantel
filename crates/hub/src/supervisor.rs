@@ -559,7 +559,7 @@ impl Supervisor {
             m.fails = 0;
         }
         m.fails += 1;
-        self.shared.log.line(&format!("{id}: failed, {} in a row", m.fails));
+        self.shared.log.line(&format!("{id}: failed, {} in a row: {why}", m.fails));
         match self.times.waits.get(m.fails as usize - 1) {
             Some(wait) => {
                 m.retry = Some(Instant::now() + *wait);

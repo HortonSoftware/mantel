@@ -51,6 +51,9 @@ impl Made {
         // Without a small one the large one is shown, only slower.
         Ok(Made { w: p.w, h: p.h, png: png::encode(p).map_err(io::Error::other)?, thumb: png::thumb(p).ok() })
     }
+    pub fn file(&self) -> &[u8] {
+        &self.png
+    }
 }
 
 pub struct Store {

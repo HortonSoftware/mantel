@@ -33,7 +33,7 @@ fn the_checker_of_mantel_is_content() {
 /// Everything has its place, in every state and with large text. With MANTEL_PICTURES the pictures are kept there.
 #[test]
 fn the_window_holds_what_is_in_it() {
-    system::prepare_thread().unwrap();
+    let _drawing = system::prepare_thread().unwrap();
     let gfx = Gfx::new().unwrap();
     let id = "123456789012-madeupmadeupmadeupmadeupmade.apps.googleusercontent.com";
     let why = "Google does not know this client ID and secret.";

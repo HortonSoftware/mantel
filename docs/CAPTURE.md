@@ -1,11 +1,11 @@
 # Capture
 
-A module that freezes the screens, lets one choose a part and draw on it, and copies, saves or pins it. It is a prototype to judge by hand.
+A module that freezes the screens, lets one choose a part and draw on it, and copies, saves or pins it.
 
     cargo build -p mantel-capture
     target/debug/mantel-capture --try [--to <folder>] [--light | --dark]
 
-This takes one picture without Core and changes no settings. Saved pictures go to `mantel-capture-try` in the folder for temporary files, and the path is printed. Copy changes the clipboard, as it should.
+This takes one picture without Core and changes no settings. Saved pictures go to `mantel-capture-try` in the folder for temporary files, and the path is printed. Copy changes the clipboard, as it should, and saves the picture too, so that it is in the library.
 
 | | |
 |---|---|

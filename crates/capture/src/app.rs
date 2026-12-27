@@ -6,7 +6,7 @@ use crate::shots::{Picture, Shots};
 use crate::store::{self, Made, Store};
 use crate::{clip, freeze, pin, png};
 use mantel_kit::compose::Gfx;
-use mantel_kit::system::{prepare_thread, Looks, System};
+use mantel_kit::system::{prepare_thread, Drawing, Looks, System};
 use mantel_protocol::look::Look;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -30,6 +30,8 @@ pub enum Ask {
     /// A saved picture to the clipboard.
     Copy(PathBuf, Answer),
     CopyRead(std::result::Result<(Picture, Vec<u8>), String>, Answer),
+    /// A capture that ended with Copy, ready for the clipboard and the store.
+    Take(std::result::Result<(Picture, Made), String>),
     /// How the bar looks. Without it the settings of Windows count.
     Look(Option<Look>),
     /// How a capture ended. Its windows may still be fading.
@@ -86,12 +88,14 @@ pub struct App {
     quitting: bool,
     /// End with the last capture, pin and file.
     once: bool,
+    /// The last one, because all the others may draw.
+    _drawing: Drawing,
 }
 
 impl App {
     /// On the thread that will have the windows.
     pub fn new(store: Arc<Mutex<Store>>, ear: Arc<dyn Ear + Send + Sync>, once: bool) -> Result<App> {
-        prepare_thread()?;
+        let drawing = prepare_thread()?;
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
             let class = WNDCLASSW { lpfnWndProc: Some(knocked), hInstance: instance, lpszClassName: w!("Mantel.Capture.Door"), ..Default::default() };
@@ -102,7 +106,7 @@ impl App {
             let door = Door { to, window: w.0 as isize };
             let bell = door.clone();
             pin::on_gone(Rc::new(move || bell.ask(Ask::Unpinned)));
-            Ok(App { door, asks, store, ear, gfx: None, system: System::new()?, look: None, capturing: false, writing: 0, next: None, quitting: false, once })
+            Ok(App { door, asks, store, ear, gfx: None, system: System::new()?, look: None, capturing: false, writing: 0, next: None, quitting: false, once, _drawing: drawing })
         }
     }
     pub fn door(&self) -> Door {
@@ -230,6 +234,10 @@ impl App {
                 });
             }
             Ask::CopyRead(read, answer) => answer(read.and_then(|(p, file)| clip::picture(self.window(), &p, &file).map_err(|e| e.message()))),
+            Ask::Take(made) => {
+                let copied = made.and_then(|(p, made)| clip::picture(self.window(), &p, made.file()).map(|()| made).map_err(|e| e.message()));
+                self.copied(copied);
+            }
             Ask::Look(l) => self.look = l,
             Ask::Quit => {
                 self.quitting = true;
@@ -263,29 +271,18 @@ impl App {
             End::Copy(p) => {
                 // Not here, or the screens would stay in the way for as long as it takes.
                 self.writing += 1;
-                let (door, ear) = (self.door(), self.ear.clone());
-                std::thread::spawn(move || {
-                    let made = aside(|| png::encode(&p).map_err(|e| e.message()).map(|file| (p, file)));
-                    let back = door.clone();
-                    door.ask(Ask::CopyRead(
-                        made,
-                        Box::new(move |r| {
-                            ear.copied(r.is_ok());
-                            back.ask(Ask::Done(r.map_err(|e| format!("The picture could not be copied: {e}"))));
-                        }),
-                    ));
-                });
+                let door = self.door();
+                std::thread::spawn(move || door.ask(Ask::Take(aside(|| Made::of(&p).map(|made| (p, made)).map_err(|e| e.to_string())))));
             }
             End::Save(p) => {
                 let store = self.store.clone();
-                self.write(move || {
+                self.write("The picture could not be saved", move || {
                     // Others look into the store meanwhile, so it is not held while the files are made.
                     let made = Made::of(&p)?;
-                    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
-                    s.add(&made).map(|e| s.path(&e))
+                    keep(&store, &made)
                 });
             }
-            End::SaveAs(p, path) => self.write(move || {
+            End::SaveAs(p, path) => self.write("The picture could not be saved", move || {
                 let file = png::encode(&p).map_err(std::io::Error::other)?;
                 store::write(&path, &file).map(|()| path)
             }),
@@ -298,16 +295,33 @@ impl App {
             }
         }
     }
-    fn write(&mut self, f: impl FnOnce() -> std::io::Result<PathBuf> + Send + 'static) {
+    /// What was copied is saved as well, so that it is in the library. Only after it was copied: whoever tries again after a failure
+    /// should not have it twice.
+    fn copied(&mut self, r: std::result::Result<Made, String>) {
+        self.writing -= 1;
+        self.ear.copied(r.is_ok());
+        match r {
+            Ok(made) => {
+                let store = self.store.clone();
+                self.write("The picture was copied, but could not be saved", move || keep(&store, &made));
+            }
+            Err(e) => self.settled(Err(format!("The picture could not be copied: {e}"))),
+        }
+    }
+    fn write(&mut self, trouble: &'static str, f: impl FnOnce() -> std::io::Result<PathBuf> + Send + 'static) {
         self.writing += 1;
         let (door, ear) = (self.door(), self.ear.clone());
         std::thread::spawn(move || {
             let r = aside(|| f().map_err(|e| e.to_string()));
-            let done = r.as_ref().map(drop).map_err(|e| format!("The picture could not be saved: {e}"));
+            let done = r.as_ref().map(drop).map_err(|e| format!("{trouble}: {e}"));
             ear.saved(r);
             door.ask(Ask::Done(done));
         });
     }
+}
+fn keep(store: &Mutex<Store>, made: &Made) -> std::io::Result<PathBuf> {
+    let mut s = store.lock().unwrap_or_else(|e| e.into_inner());
+    s.add(made).map(|e| s.path(&e))
 }
 /// Somebody waits for the outcome, so there is one in any case.
 fn aside<T>(f: impl FnOnce() -> std::result::Result<T, String>) -> std::result::Result<T, String> {
@@ -387,6 +401,32 @@ mod tests {
         assert!(app.store.lock().unwrap().last().is_some());
         std::fs::remove_dir_all(&folder).unwrap();
     }
+    /// The clipboard itself is left alone here: what it said is made up.
+    #[test]
+    fn what_is_copied_is_saved_once_and_only_then() {
+        let (mut app, folder) = app("copied");
+        let count = |app: &App| app.store.lock().unwrap().latest().files.len();
+        let take = |app: &mut App| {
+            bare::press(Out::Copy);
+            bare::faded();
+            let a = app.asks.recv_timeout(Duration::from_secs(20)).unwrap();
+            app.handle(a);
+            let Ask::Take(made) = app.asks.recv_timeout(Duration::from_secs(20)).unwrap() else { panic!("not to be copied") };
+            made.unwrap().1
+        };
+        drawn(&mut app);
+        take(&mut app);
+        app.copied(Err("busy".into()));
+        assert_eq!((count(&app), bare::state()), (0, Some((1, Some("The picture could not be copied: busy".into())))));
+        let made = take(&mut app);
+        app.copied(Ok(made));
+        assert_eq!(app.writing, 1);
+        let a = app.asks.recv_timeout(Duration::from_secs(20)).unwrap();
+        app.handle(a);
+        assert!(!overlay::open() && !app.capturing && app.writing == 0);
+        assert_eq!(count(&app), 1);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
     #[test]
     fn nothing_is_discarded_beside_the_open_dialog_for_a_file() {
         let (mut app, folder) = app("dialog");
@@ -402,7 +442,7 @@ mod tests {
         let (mut app, folder) = app("quit");
         let file = folder.join("late");
         let to = file.clone();
-        app.write(move || {
+        app.write("Not written", move || {
             std::thread::sleep(Duration::from_millis(300));
             std::fs::write(&to, b"all of it").map(|()| to)
         });
