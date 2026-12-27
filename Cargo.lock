@@ -427,6 +427,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "mantel-menu"
+version = "0.1.0"
+dependencies = [
+ "mantel-check",
+ "mantel-kit",
+ "mantel-protocol",
+ "serde",
+ "serde_json",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
 name = "mantel-phone"
 version = "0.1.0"
 dependencies = [

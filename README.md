@@ -1,6 +1,6 @@
 # Mantel
 
-One bar at the edge of the screen, and modules behind it: capture, library, recording, notifications, phone, Google, sending files, auto clicker. For Windows 11, in Rust.
+One bar at the edge of the screen, and modules behind it: capture, library, recording, notifications, phone, Google, sending files, auto clicker, right-click menu. For Windows 11, in Rust.
 
 - [Plan](docs/PLAN.md): what is built, in which order, and what waits.
 - [How the bar works](docs/BAR.md)
