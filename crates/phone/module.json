@@ -1,0 +1,29 @@
+{
+  "id": "phone",
+  "name": "Phone",
+  "version": "0.1.0",
+  "protocol": { "major": 1, "minor": 1 },
+  "program": "mantel-phone.exe",
+  "data_version": 1,
+  "commands": [
+    { "name": "pair", "about": "Opens the window for pairing a phone.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "forget", "about": "Ends the pairing on this PC and, if it is there, on the phone.", "input": { "type": "object", "additionalProperties": false }, "destructive": true },
+    { "name": "connect", "about": "Tries to reach the phone now.", "input": { "type": "object", "additionalProperties": false } },
+    {
+      "name": "hide",
+      "about": "Dismisses a notification here and on the phone. If the phone is not there, as soon as it is.",
+      "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 128 } } },
+      "sensitive": true
+    },
+    { "name": "test", "about": "For ten hours, has the phone post two silent notifications every 20 minutes, and dismisses one here and one there.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "stop_test", "about": "Ends the test.", "input": { "type": "object", "additionalProperties": false } },
+    {
+      "name": "record",
+      "about": "How long the link was up and how long dismissals took: since the last test began, or for the last hours.",
+      "input": { "type": "object", "additionalProperties": false, "properties": { "hours": { "type": "integer", "minimum": 1, "maximum": 720 } } }
+    }
+  ],
+  "events": [{ "name": "items", "about": "What it shows in the bar." }],
+  "settings": [{ "key": "no_gmail", "title": "Leave out Gmail", "about": "For when the Google module shows it.", "value": { "type": "boolean" }, "default": false }],
+  "needs": [{ "what": "network", "why": "To talk to the phone." }]
+}

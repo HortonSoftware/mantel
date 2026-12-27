@@ -1,0 +1,34 @@
+[package]
+name = "mantel-phone"
+description = "Module: the notifications of an Android phone in the bar, dismissed on both sides"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "mantel_phone"
+
+[[bin]]
+name = "mantel-phone"
+path = "src/main.rs"
+
+[dependencies]
+mantel-protocol.workspace = true
+# The window in which the phone is paired.
+mantel-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# TLS 1.3 with a certificate on both sides (Apache-2.0, ISC or MIT). SChannel would want our key in a key store of Windows, and
+# hundreds of lines of unsafe code around it. ring (Apache-2.0 and ISC) is what does its arithmetic, and our SHA-256.
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring"] }
+ring = "0.17"
+# Writes our own certificate (MIT or Apache-2.0).
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+# WinSock: how soon Windows finds out that the phone is gone.
+windows = { workspace = true, features = ["Win32_Networking_WinSock"] }
+
+[dev-dependencies]
+# Runs the program as Core would.
+mantel-check = { path = "../check" }
+

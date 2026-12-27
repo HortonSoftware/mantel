@@ -20,8 +20,8 @@ One program to look at, separate modules underneath. For one person first. Toru 
 3. At the same time:
    - Capture: the [prototype](CAPTURE.md) was tried by hand on 2026-12-26 and its look and feel stay. Drawing, the [library](LIBRARY.md), and [recording and replay](RECORDING.md) are built, not yet seen live.
    - [Google](GOOGLE.md): sign-in, Calendar, Tasks and Gmail are built against a made-up server, not yet tried with a real account.
-   - Notifications: cards and history for modules are built, not yet seen live. Then the phone.
-4. Sending files, auto clicker.
+   - Notifications: cards and history for modules, and the [phone](PHONE.md) as far as its test over night.
+4. [Sending files](SEND.md) and the [auto clicker](CLICKER.md) are built, not yet tried by hand.
 5. Bring over the data and settings of Toru, tried on a copy first, then take its shortcuts.
 
 ## Small tests before the big pieces
@@ -29,4 +29,3 @@ One program to look at, separate modules underneath. For one person first. Toru 
 - The phone app after the phone has been idle for a while.
 - Memory with everything running, and recording beside a game.
 - Sign-in and read state with a real Google account.
-- Which engine sends files: the Rust wormhole crate is EUPL-1.2.

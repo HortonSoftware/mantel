@@ -1,0 +1,32 @@
+{"about": "A test in the sleep of the phone: one dismissed by the PC, one by the phone, and nothing to be seen."}
+{"on": "phone", "do": {"state": "deep_idle"}}
+{"on": "phone", "do": {"listening": []}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true}}
+{"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "deep_idle"}]}}
+{"phone": {"kind": "all", "notices": []}}
+{"on": "both", "do": {"wait": 1000}}
+{"on": "pc", "do": {"test": true}}
+{"pc": {"kind": "try", "n": 1}}
+{"phone": {"kind": "tried", "n": 1, "ok": true}}
+{"on": "phone", "do": {"posted": {"key": "0|app.mantel.phone|1|try|10110", "pkg": "app.mantel.phone", "app": "Mantel", "title": "Test", "text": "", "posted": 1790000001000, "quiet": true, "trial": "here"}}}
+{"phone": {"kind": "posted", "n": 1, "notice": {"id": "81d7d21763299c4201fec8dd", "app": "Mantel", "package": "app.mantel.phone", "title": "Test", "time": 1790000001000, "stamp": 1790000001000, "dismissable": true, "quiet": true, "trial": "here"}}}
+{"on": "phone", "do": {"posted": {"key": "0|app.mantel.phone|2|try|10110", "pkg": "app.mantel.phone", "app": "Mantel", "title": "Test", "text": "", "posted": 1790000001000, "quiet": true, "trial": "there"}}}
+{"phone": {"kind": "posted", "n": 2, "notice": {"id": "cc496521aa962baf51f8f874", "app": "Mantel", "package": "app.mantel.phone", "title": "Test", "time": 1790000001000, "stamp": 1790000001000, "dismissable": true, "quiet": true, "trial": "there"}}}
+{"on": "both", "do": {"wait": 200}}
+{"pc": {"kind": "got", "n": 1}}
+{"pc": {"kind": "dismiss", "n": 2, "id": "81d7d21763299c4201fec8dd", "stamp": 1790000001000}}
+{"pc": {"kind": "got", "n": 2}}
+{"on": "pc", "do": {"shows": {}}}
+{"on": "phone", "do": {"cancelled": ["0|app.mantel.phone|1|try|10110"]}}
+{"on": "both", "do": {"wait": 400}}
+{"on": "phone", "do": {"removed": "0|app.mantel.phone|1|try|10110"}}
+{"phone": {"kind": "dismissed", "n": 2, "how": "done", "state": "deep_idle"}}
+{"on": "phone", "do": {"trial_ended": true}}
+{"on": "phone", "do": {"removed": "0|app.mantel.phone|2|try|10110"}}
+{"phone": {"kind": "removed", "n": 3, "id": "cc496521aa962baf51f8f874"}}
+{"pc": {"kind": "record", "seen": 1}}
+{"on": "both", "do": {"wait": 100}}
+{"pc": {"kind": "got", "n": 3}}
+{"phone": {"kind": "record", "lines": [{"n": 2, "at": 1790000001200, "what": "posted", "ms": 200, "state": "deep_idle", "trial": true}, {"n": 3, "at": 1790000001200, "what": "posted", "ms": 200, "state": "deep_idle", "trial": true}]}}
+{"on": "pc", "do": {"noted": [{"at": 1790000000000, "what": "up"}, {"at": 1790000001000, "what": "test"}, {"at": 1790000001600, "what": "dismissed", "ms": 600, "state": "deep_idle", "trial": true}]}}

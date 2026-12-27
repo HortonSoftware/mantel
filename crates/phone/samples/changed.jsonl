@@ -1,0 +1,27 @@
+{"about": "It has changed while the PC dismissed it, so the new version stays; and Android does not let go of one."}
+{"on": "phone", "do": {"listening": [{"key": "0|example.chat|5|tea|10104", "pkg": "example.chat", "app": "Chat", "title": "Robin", "text": "Tea?", "posted": 1790000001000}]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true}}
+{"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"phone": {"kind": "all", "notices": [{"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Tea?", "time": 1790000001000, "stamp": 1790000001000, "dismissable": true}]}}
+{"on": "both", "do": {"wait": 3000}}
+{"on": "phone", "do": {"posted": {"key": "0|example.chat|5|tea|10104", "pkg": "example.chat", "app": "Chat", "title": "Robin", "text": "Tea? Or coffee", "posted": 1790000003000}}}
+{"on": "pc", "do": {"hide": "39018be53faa1ede1f39b67c"}}
+{"pc": {"kind": "dismiss", "n": 1, "id": "39018be53faa1ede1f39b67c", "stamp": 1790000001000}}
+{"phone": {"kind": "posted", "n": 1, "notice": {"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Tea? Or coffee", "time": 1790000003000, "stamp": 1790000003000, "dismissable": true}}}
+{"phone": {"kind": "dismissed", "n": 1, "how": "newer", "state": "awake"}}
+{"pc": {"kind": "got", "n": 1}}
+{"on": "pc", "do": {"answered": "ok"}}
+{"on": "pc", "do": {"shows": {"39018be53faa1ede1f39b67c": "card"}}}
+{"on": "pc", "do": {"hide": "39018be53faa1ede1f39b67c"}}
+{"pc": {"kind": "dismiss", "n": 2, "id": "39018be53faa1ede1f39b67c", "stamp": 1790000003000}}
+{"on": "pc", "do": {"shows": {}}}
+{"on": "phone", "do": {"cancelled": ["0|example.chat|5|tea|10104"]}}
+{"on": "both", "do": {"wait": 5000}}
+{"on": "phone", "do": {"tick": true}}
+{"phone": {"kind": "dismissed", "n": 2, "how": "kept", "state": "awake"}}
+{"on": "pc", "do": {"answered": "failed"}}
+{"on": "pc", "do": {"shows": {"39018be53faa1ede1f39b67c": "card"}}}
+{"on": "pc", "do": {"hide": "39018be53faa1ede1f39b67c"}}
+{"on": "pc", "do": {"answered": "ok"}}
+{"on": "pc", "do": {"shows": {}}}

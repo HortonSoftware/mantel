@@ -1,0 +1,114 @@
+//! What the bar gets: one island, one panel, and a notice for each notification of the phone.
+
+use crate::desk::Held;
+use crate::engine::Inner;
+use crate::tls::Fail;
+use crate::when::clock;
+use mantel_protocol::item::*;
+use mantel_protocol::json;
+
+pub const ISLAND: &str = "island";
+pub const PANEL: &str = "panel";
+/// The phone sends up to a thousand. A hundred of these have to fit into the items, in any script.
+const LETTERS: usize = 300;
+
+fn glyph(name: &str) -> Option<Mark> {
+    Some(Mark::Glyph(name.into()))
+}
+fn button(label: &str, role: ButtonRole, command: &str) -> Part {
+    Part::Button { label: label.into(), icon: None, role, press: Press::Action(Action::new(command)) }
+}
+fn cut(text: &str, most: usize) -> String {
+    match text.char_indices().nth(most) {
+        Some((i, _)) => format!("{}\u{2026}", text[..i].trim_end()),
+        None => text.into(),
+    }
+}
+
+pub fn notice(h: &Held) -> Notice {
+    let n = &h.notice;
+    let or = |a: &str, b: &str| if a.trim().is_empty() { b.to_string() } else { cut(a, 120) };
+    let source = or(&n.app, "Phone");
+    Notice {
+        title: or(&n.title, &source),
+        source,
+        text: Some(cut(n.text.trim(), LETTERS)).filter(|t| !t.is_empty()),
+        icon: glyph("phone"),
+        // The clock of a phone that has just started may be anywhere.
+        time: n.time.max(100_000_000_000),
+        group: n.group.clone(),
+        show: if h.card { Show::Card } else { Show::History },
+        buttons: Vec::new(),
+        action: None,
+        dismiss: Action::with("hide", json!({ "id": n.id })),
+    }
+}
+
+pub fn items(s: &Inner, now: u64) -> Items {
+    let mut all = Items::new();
+    let mut notes: Vec<&str> = Vec::new();
+    let mut parts = Vec::new();
+    let label;
+    match &s.kept.phone {
+        None => {
+            label = "Phone, not paired";
+            parts.push(button("Pair", ButtonRole::Primary, "pair"));
+        }
+        Some(p) => {
+            let up = s.desk.up;
+            label = if up { "Phone, connected" } else { "Phone, not connected" };
+            let detail = match s.last {
+                _ if up => "Connected".into(),
+                Some(t) => format!("Last seen {}", clock(t)),
+                None => "Not connected".into(),
+            };
+            parts.push(Part::Row(Row {
+                id: "phone".into(),
+                title: if p.name.trim().is_empty() { "Phone".into() } else { p.name.clone() },
+                detail: Some(detail),
+                icon: glyph("phone"),
+                ..Row::default()
+            }));
+            match s.trouble {
+                _ if up => {}
+                Some(Fail::Refused) => notes.push("The phone does not know this PC any more, or has another version of the app."),
+                Some(Fail::Stranger) => notes.push("Another device answers at the address of the phone."),
+                _ => {}
+            }
+            if up && s.desk.access == Some(false) {
+                notes.push("On the phone, Mantel may not read notifications.");
+            }
+            if up && s.desk.unrestricted == Some(false) {
+                notes.push("On the phone, Mantel may not work in the background.");
+            }
+            if s.desk.no_test {
+                notes.push("On the phone, Mantel may not post notifications for a test.");
+            }
+            parts.extend(notes.iter().map(|n| Part::Note { text: (*n).into(), role: Tone::Warning }));
+            if !up {
+                parts.push(button("Try now", ButtonRole::Normal, "connect"));
+            }
+            match s.desk.test.filter(|t| t.until > now) {
+                Some(t) => {
+                    let stop = button("Stop", ButtonRole::Normal, "stop_test");
+                    parts.push(Part::Row(Row { id: "test".into(), title: format!("Test until {}", clock(t.until)), icon: glyph("timer"), parts: vec![stop], ..Row::default() }));
+                }
+                None if up => parts.push(button("Test overnight", ButtonRole::Normal, "test")),
+                None => {}
+            }
+            if s.trouble == Some(Fail::Refused) && !up {
+                parts.push(button("Pair again", ButtonRole::Primary, "pair"));
+            }
+            parts.push(button("Forget this phone", ButtonRole::Danger, "forget"));
+        }
+    }
+    let sign = if notes.is_empty() { "phone" } else { "warning" };
+    let mark = Part::Icon { mark: Mark::Glyph(sign.into()), label: Some(label.into()) };
+    all.insert(ISLAND.into(), Item::Island(Island { label: "Phone".into(), parts: vec![mark], open: Some(PANEL.into()), action: None }));
+    all.insert(PANEL.into(), Item::Panel(Panel { title: "Phone".into(), parts }));
+
+    let mut held: Vec<&Held> = s.desk.notices().filter(|h| !(s.no_gmail && h.notice.package == "com.google.android.gm")).collect();
+    held.sort_by_key(|h| std::cmp::Reverse(h.notice.time));
+    all.extend(held.into_iter().take(MAX_NOTICES).map(|h| (format!("n-{}", h.notice.id), Item::Notice(notice(h)))));
+    all
+}

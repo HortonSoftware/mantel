@@ -5,7 +5,7 @@
 # Installs and starts nothing. ASCII only, because Windows PowerShell 5.1 reads a script without a mark as something else.
 param(
     # Folders in crates\ that have a module.json. One that is not there yet is left out, and named.
-    [string[]] $Modules = @('capture', 'library', 'recording', 'google', 'send', 'clicker'),
+    [string[]] $Modules = @('capture', 'library', 'recording', 'google', 'send', 'clicker', 'phone'),
     [string] $Root = (Split-Path $PSScriptRoot -Parent),
     [string] $Out = '',
     # Where the programs are, once they are built.
