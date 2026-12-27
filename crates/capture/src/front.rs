@@ -49,12 +49,14 @@ pub struct Front {
     rest: Option<(Which, Id, Instant)>,
     warm: bool,
     copied: bool,
+    /// What went wrong, until something is done.
+    trouble: Option<String>,
 }
 
 impl Front {
     pub fn new(gfx: &Rc<Gfx>, session: Session, tokens: Tokens, glass: bool) -> Result<Front> {
         let scenes = (0..session.screens.len()).map(|i| Scene::new(gfx, &session.shots, i, &tokens)).collect::<Result<_>>()?;
-        let mut f = Front { gfx: gfx.clone(), session, tokens, glass, scenes, bars: HashMap::new(), over: None, held: None, keys: None, rest: None, warm: false, copied: false };
+        let mut f = Front { gfx: gfx.clone(), session, tokens, glass, scenes, bars: HashMap::new(), over: None, held: None, keys: None, rest: None, warm: false, copied: false, trouble: None };
         f.refresh()?;
         Ok(f)
     }
@@ -67,7 +69,8 @@ impl Front {
         }
         let tip = self.tip();
         for which in ALL {
-            let said = Said::of(which, &self.session, tip.as_ref().map(|t| t.0.as_str()));
+            let text = if which == Which::Trouble { self.trouble.as_deref() } else { tip.as_ref().map(|t| t.0.as_str()) };
+            let said = Said::of(which, &self.session, text);
             self.bar(which, said, tip.as_ref().map(|t| t.1))?;
         }
         Ok(())
@@ -210,7 +213,7 @@ impl Front {
         self.after(step)
     }
     pub fn down(&mut self, x: i32, y: i32, m: Mods) -> Option<Out> {
-        self.keys = None;
+        (self.keys, self.trouble) = (None, None);
         self.look(x, y);
         // A press answers what one wanted to know.
         (self.rest, self.warm) = (None, false);
@@ -243,6 +246,7 @@ impl Front {
         self.session.cancel();
     }
     pub fn key(&mut self, key: Key, m: Mods) -> Option<Out> {
+        self.trouble = None;
         // Tab goes through the bars; from then on Enter and the like are for the button with the ring.
         let shown = |f: &Front, w: Which| f.bars.get(&w).is_some_and(|b| b.said.is_some());
         if key == Key::Tab && !self.session.typing() && self.keys.is_none_or(|w| !shown(self, w)) {
@@ -284,6 +288,15 @@ impl Front {
         let time = if self.tokens.motion.reduced { Duration::ZERO } else { self.tokens.time(Move::Glide).min(Duration::from_millis(120)) };
         self.scenes.iter().try_for_each(|s| fade(&s.root, None, 0.0, time, Duration::ZERO))?;
         Ok(time)
+    }
+    /// It did not work, so all is there again as it was, and says why.
+    pub fn back(&mut self, why: String) -> Result<()> {
+        self.trouble = Some(why);
+        self.scenes.iter().try_for_each(|s| fade(&s.root, None, 1.0, Duration::ZERO, Duration::ZERO))?;
+        self.refresh()
+    }
+    pub fn trouble(&self) -> Option<&str> {
+        self.trouble.as_deref()
     }
     /// Where a button is on the desktop, for pictures and tests.
     pub fn button(&self, id: &str) -> Option<(i32, i32)> {

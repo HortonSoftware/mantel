@@ -34,11 +34,12 @@ pub enum End {
     SaveAs(Picture, PathBuf),
     Pin(Picture, Area, f32),
 }
-type Tell = Box<dyn FnOnce(End)>;
+type Tell = Rc<dyn Fn(End)>;
 
 const WM_PUMP: u32 = WM_APP + 1;
 const TIP: usize = 1;
 const GONE: usize = 2;
+const ESC: i32 = 1;
 
 enum Event {
     Move(i32, i32, Mods),
@@ -51,11 +52,32 @@ enum Event {
     Discard,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Now {
+    Open,
+    /// The dialog for a file is open. `end` if the screens became useless meanwhile.
+    Asking {
+        end: bool,
+    },
+    /// The picture is made, but nobody knows yet whether it is copied or saved. Until then all that was drawn is kept.
+    Waiting {
+        hidden: bool,
+    },
+    /// Only the last of the fading is left.
+    Over,
+}
+
 struct Overlay {
     front: Front,
     gfx: Rc<Gfx>,
     windows: Vec<(HWND, DesktopWindowTarget)>,
-    tell: Option<Tell>,
+    now: Now,
+    tell: Tell,
+}
+impl Overlay {
+    fn all(&self) -> Vec<HWND> {
+        self.windows.iter().map(|w| w.0).collect()
+    }
 }
 
 thread_local! {
@@ -64,10 +86,16 @@ thread_local! {
     static POSTED: Cell<bool> = const { Cell::new(false) };
     /// The first half of a letter that takes two messages.
     static HIGH: Cell<Option<u16>> = const { Cell::new(None) };
+    /// Esc comes here although another program has the keyboard.
+    static ESC_TAKEN: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn open() -> bool {
     ON.with_borrow(|o| o.is_some())
+}
+/// It has ended or is about to.
+pub fn leaving() -> bool {
+    ON.with_borrow(|o| o.as_ref().is_some_and(|o| matches!(o.now, Now::Waiting { .. } | Now::Over)))
 }
 
 /// The session for a set of frozen screens, with real letters to measure by.
@@ -76,7 +104,8 @@ pub fn session(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, pointer: (i32, i
     Session::new(shots, windows, Rc::new(move |s, size| shared.measure(s, size, crate::mark::TEXT_WEIGHT, None)), pointer)
 }
 
-/// Put the frozen screens in front of everything. `tell` hears how it ended, on this thread.
+/// Put the frozen screens in front of everything. `tell` hears how it ended, on this thread. After anything but a discarded one
+/// [`settled`] has to be called, and if that says that it failed, `tell` can hear of another end.
 pub fn show(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell: Tell) -> Result<()> {
     unsafe {
         let mut p = POINT::default();
@@ -86,7 +115,7 @@ pub fn show(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell
         let class = WNDCLASSEXW { cbSize: size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(procedure), hInstance: instance, lpszClassName: w!("Mantel.Capture"), ..Default::default() };
         // Fails for the second capture, which is fine: it is there already.
         RegisterClassExW(&class);
-        let mut o = Overlay { front, gfx: gfx.clone(), windows: vec![], tell: Some(tell) };
+        let mut o = Overlay { front, gfx: gfx.clone(), windows: vec![], now: Now::Open, tell };
         for s in &o.front.scenes {
             let a = s.screen.area;
             let w = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, class.lpszClassName, w!("Capture"), WS_POPUP, a.x, a.y, a.w, a.h, None, None, Some(instance), None);
@@ -108,34 +137,97 @@ pub fn show(gfx: &Rc<Gfx>, shots: Shots, windows: Vec<Area>, looks: &Looks, tell
                 }
             }
         }
-        let here = screen_at(&o.front.session.screens, p.x, p.y);
-        let all: Vec<HWND> = o.windows.iter().map(|w| w.0).collect();
         // What the windows of the last capture still had to say went with them.
         EVENTS.take();
         POSTED.set(false);
         HIGH.set(None);
         ON.replace(Some(o));
+        appear();
+        Ok(())
+    }
+}
+fn appear() {
+    let Some((all, screens)) = ON.with_borrow(|o| o.as_ref().map(|o| (o.all(), o.front.session.screens.clone()))) else { return };
+    unsafe {
         for w in &all {
             let _ = ShowWindow(*w, SW_SHOWNOACTIVATE);
         }
-        // Without the keyboard the pointer still does everything, and the first click brings the keyboard along.
-        let _ = SetForegroundWindow(all[here]);
-        let _ = SetFocus(Some(all[here]));
-        set_cursor();
-        Ok(())
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        // Windows may refuse. Then the pointer still does everything, `listen` sees to Esc, and the first click brings the keyboard
+        // along.
+        if let Some(w) = all.get(screen_at(&screens, p.x, p.y)) {
+            let _ = SetForegroundWindow(*w);
+        }
     }
+    listen();
+    set_cursor();
+}
+
+/// Whether Esc has to be asked for, because it would go to a program that nobody can see.
+fn deaf(now: Now, ours: &[HWND], front: HWND) -> bool {
+    now == Now::Open && !ours.is_empty() && !ours.contains(&front)
+}
+/// Esc always gets one out of here, also if the keyboard never came or went away with Alt+Tab.
+fn listen() {
+    let Some((now, ours)) = ON.with_borrow(|o| o.as_ref().map(|o| (o.now, o.all()))) else { return };
+    let want = deaf(now, &ours, unsafe { GetForegroundWindow() });
+    if want != ESC_TAKEN.get() {
+        ESC_TAKEN.set(want);
+        unsafe {
+            if !want {
+                let _ = UnregisterHotKey(Some(ours[0]), ESC);
+            } else if RegisterHotKey(Some(ours[0]), ESC, MOD_NOREPEAT, VK_ESCAPE.0 as u32).is_err() {
+                // Somebody else has it. It is tried again when something happens.
+                ESC_TAKEN.set(false);
+            }
+        }
+    }
+}
+/// What was asked for with the last picture is done, and all can go. Or it failed: then everything is there again, with the reason.
+pub fn settled(r: std::result::Result<(), String>) {
+    let now = ON.with_borrow(|o| o.as_ref().map(|o| o.now));
+    let Some(Now::Waiting { hidden }) = now else { return };
+    match r {
+        Err(why) => back(why),
+        Ok(()) if hidden => {
+            if let Some(mut o) = ON.take() {
+                destroy(&mut o);
+            }
+        }
+        Ok(()) => ON.with_borrow_mut(|o| o.iter_mut().for_each(|o| o.now = Now::Over)),
+    }
+}
+fn back(why: String) {
+    ON.with_borrow_mut(|on| {
+        let Some(o) = on else { return };
+        o.now = Now::Open;
+        for w in o.all() {
+            unsafe {
+                let _ = KillTimer(Some(w), GONE);
+            }
+        }
+        // What fails here is painted again with the next movement.
+        let _ = o.front.back(why);
+    });
+    appear();
 }
 /// As if Discard had been pressed.
 pub fn close() {
     let ended = ON.take();
     if let Some(mut o) = ended {
         destroy(&mut o);
-        if let Some(t) = o.tell.take() {
-            t(End::Discarded);
+        if matches!(o.now, Now::Open | Now::Asking { .. }) {
+            (o.tell)(End::Discarded);
         }
     }
 }
 fn destroy(o: &mut Overlay) {
+    if let Some(w) = o.windows.first().filter(|_| ESC_TAKEN.take()) {
+        unsafe {
+            let _ = UnregisterHotKey(Some(w.0), ESC);
+        }
+    }
     for (w, target) in o.windows.drain(..) {
         drop(target);
         unsafe {
@@ -156,6 +248,7 @@ fn put(w: HWND, e: Event) {
 fn pump(w: HWND) {
     POSTED.set(false);
     let mut last = None;
+    let mut hide = vec![];
     ON.with_borrow_mut(|on| {
         let Some(o) = on else { return drop(EVENTS.take()) };
         for e in EVENTS.take() {
@@ -166,10 +259,21 @@ fn pump(w: HWND) {
             let f = &mut o.front;
             let out = match e {
                 Event::Gone => {
-                    last = Some(None);
+                    match &mut o.now {
+                        Now::Over => last = Some(None),
+                        Now::Waiting { hidden } => {
+                            *hidden = true;
+                            hide = o.windows.iter().map(|w| w.0).collect();
+                        }
+                        _ => {}
+                    }
                     continue;
                 }
-                _ if o.tell.is_none() => continue,
+                Event::Discard if matches!(o.now, Now::Asking { .. }) => {
+                    o.now = Now::Asking { end: true };
+                    continue;
+                }
+                _ if o.now != Now::Open => continue,
                 Event::Move(x, y, m) => f.moved(x, y, m),
                 Event::Down(x, y, m) => f.down(x, y, m),
                 Event::Up(x, y, m) => f.up(x, y, m),
@@ -192,7 +296,7 @@ fn pump(w: HWND) {
                 Some(o) => last = Some(Some(o)),
             }
         }
-        if o.tell.is_some() && !matches!(last, Some(None)) {
+        if o.now == Now::Open {
             // What fails here is painted again with the next movement.
             let _ = o.front.refresh();
             if let Some(d) = o.front.due() {
@@ -202,6 +306,12 @@ fn pump(w: HWND) {
             }
         }
     });
+    for w in hide {
+        unsafe {
+            let _ = ShowWindow(w, SW_HIDE);
+        }
+    }
+    listen();
     set_cursor();
     match last {
         Some(None) => {
@@ -217,23 +327,24 @@ fn pump(w: HWND) {
 /// Nothing may be borrowed here: the dialog handles messages while it is open, and whoever hears of the end may do anything.
 fn end(w: HWND, out: Out) {
     let path = match out {
-        Out::SaveAs => match ask_path(w) {
+        Out::SaveAs => match ask(w) {
             Ok(Some(p)) => Some(p),
             // Changed one's mind, so everything stays as it was.
-            _ => return,
+            Ok(None) => return,
+            Err(e) => return back(format!("The folders could not be shown: {}", e.message())),
         },
         _ => None,
     };
     let done = ON.with_borrow_mut(|on| {
         let o = on.as_mut()?;
-        let tell = o.tell.take()?;
         let (s, a) = (&o.front.session, o.front.session.lit().unwrap_or_default());
         let wait = o.front.leave().unwrap_or(Duration::ZERO);
         unsafe {
             SetTimer(Some(w), GONE, wait.as_millis() as u32 + 10, None);
         }
         // The compositor lets it fade on its own meanwhile.
-        let picture = || s.shots.finish(&o.gfx, a, s.marks());
+        // A graphics device can be lost at any time, and a new one draws the same.
+        let picture = || s.shots.finish(&o.gfx, a, s.marks()).or_else(|_| s.shots.finish(&*Gfx::new()?, a, s.marks()));
         let scale = s.screens[screen_of(&s.screens, a)].scale;
         let end = match out {
             Out::Copy => picture().map(End::Copy),
@@ -242,11 +353,43 @@ fn end(w: HWND, out: Out) {
             Out::Pin => picture().map(|p| End::Pin(p, a, scale)),
             _ => Ok(End::Discarded),
         };
-        Some((tell, end.unwrap_or(End::Discarded)))
+        if let Ok(end) = &end {
+            o.now = if matches!(end, End::Discarded) { Now::Over } else { Now::Waiting { hidden: false } };
+        }
+        Some((o.tell.clone(), end))
     });
-    if let Some((tell, end)) = done {
-        tell(end);
+    listen();
+    match done {
+        Some((tell, Ok(end))) => tell(end),
+        Some((_, Err(e))) => back(format!("The picture could not be made: {}", e.message())),
+        None => {}
     }
+}
+
+/// The dialog keeps only its owner from being used, so the windows on the other screens are switched off here meanwhile.
+fn ask(owner: HWND) -> Result<Option<PathBuf>> {
+    let set = |now: Now| {
+        ON.with_borrow_mut(|on| {
+            let Some(o) = on else { return (now, vec![]) };
+            (std::mem::replace(&mut o.now, now), o.all().into_iter().filter(|w| *w != owner).collect::<Vec<_>>())
+        })
+    };
+    let others = |v: Vec<HWND>, on: bool| {
+        v.into_iter().for_each(|w| unsafe {
+            let _ = EnableWindow(w, on);
+        })
+    };
+    others(set(Now::Asking { end: false }).1, false);
+    listen();
+    let path = ask_path(owner);
+    let (was, v) = set(Now::Open);
+    others(v, true);
+    listen();
+    if was == (Now::Asking { end: true }) && !matches!(path, Ok(Some(_))) {
+        put(owner, Event::Discard);
+        return Ok(None);
+    }
+    path
 }
 
 fn ask_path(owner: HWND) -> Result<Option<PathBuf>> {
@@ -311,6 +454,15 @@ unsafe extern "system" fn procedure(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             WM_CAPTURECHANGED => put(w, Event::Lost),
             // The other button goes one step back.
             WM_RBUTTONUP => put(w, Event::Key(Key::Escape, Mods::default())),
+            // One step back like any other, and now Windows lets the keyboard come here.
+            WM_HOTKEY => {
+                let _ = SetForegroundWindow(w);
+                put(w, Event::Key(Key::Escape, Mods::default()));
+            }
+            WM_ACTIVATE => {
+                put(w, Event::Rest);
+                return DefWindowProcW(w, m, wp, lp);
+            }
             WM_SETCURSOR => {
                 set_cursor();
                 return LRESULT(1);
@@ -346,6 +498,53 @@ unsafe extern "system" fn procedure(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> 
             _ => return DefWindowProcW(w, m, wp, lp),
         }
         done
+    }
+}
+
+/// An overlay with no window at all, for tests.
+#[cfg(test)]
+pub mod bare {
+    use super::*;
+    pub fn open(gfx: &Rc<Gfx>, front: Front, tell: Tell) {
+        ON.replace(Some(Overlay { front, gfx: gfx.clone(), windows: vec![], now: Now::Open, tell }));
+    }
+    pub fn press(out: Out) {
+        end(HWND::default(), out);
+    }
+    /// The fading is over.
+    pub fn faded() {
+        put(HWND::default(), Event::Gone);
+        pump(HWND::default());
+    }
+    /// While the dialog for a file is open, whatever is pressed on another screen.
+    pub fn key_while_asking(k: Key) {
+        ON.with_borrow_mut(|o| o.as_mut().unwrap().now = Now::Asking { end: false });
+        put(HWND::default(), Event::Key(k, Mods::default()));
+        pump(HWND::default());
+        ON.with_borrow_mut(|o| {
+            let was = std::mem::replace(&mut o.as_mut().unwrap().now, Now::Open);
+            assert!(was == Now::Asking { end: false }, "it did something");
+        });
+    }
+    /// How many marks there are, and what went wrong.
+    pub fn state() -> Option<(usize, Option<String>)> {
+        ON.with_borrow(|o| o.as_ref().map(|o| (o.front.session.marks().len(), o.front.trouble().map(String::from))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn esc_is_asked_for_only_while_the_keyboard_is_elsewhere() {
+        let w = |n: isize| HWND(n as _);
+        let ours = [w(1), w(2)];
+        assert!(deaf(Now::Open, &ours, w(9)) && deaf(Now::Open, &ours, w(0)));
+        assert!(!deaf(Now::Open, &ours, w(2)), "on either screen");
+        for now in [Now::Asking { end: false }, Now::Waiting { hidden: false }, Now::Over] {
+            assert!(!deaf(now, &ours, w(9)), "then Esc is for others");
+        }
+        assert!(!deaf(Now::Open, &[], w(9)));
     }
 }
 

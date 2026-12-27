@@ -11,7 +11,7 @@ This takes one picture without Core and changes no settings. Saved pictures go t
 |---|---|
 | Choosing | Pull an area, or click for the window under the pointer. Alt: no sticking to edges. Arrow keys: one pixel, with Ctrl ten. C: copy the colour. Enter: take it. |
 | Chosen | V C P H L A B E T N X are the tools. Arrow keys move the area or the chosen mark, with Shift they resize the area. Ctrl+Z and Ctrl+Y. Enter or Ctrl+C: copy, Ctrl+S: save, Ctrl+Shift+S: save as, Ctrl+P: pin. |
-| Esc, or the right button | One step back, at the end discard. |
+| Esc, or the right button | One step back, at the end discard. Esc is taken from other programs while a capture is open and the keyboard is not with it. Anything else typed then still goes to the program underneath, until the first click. |
 | A pin | Pull it anywhere, wheel for its size, double click or Esc to close. |
 
 ## How it is made
@@ -20,6 +20,7 @@ This takes one picture without Core and changes no settings. Saved pictures go t
 - `scene.rs` is a screen on the compositor. The dark, the outline and the handles hang on four numbers, so nothing is painted while an area is pulled.
 - `front.rs` adds the bars, which are views of the kit on its glass. Everything up to here works without a window, and `examples/pics.rs` makes pictures of it with the real compositor: `cargo run -p mantel-capture --example pics -- <folder>`, or `-- --measure`.
 - `overlay.rs` has the windows, `freeze.rs` the pictures of the screens. On HDR screens ordinary colours stay as they are, and what is brighter becomes white.
+- All that was drawn is kept until the picture is copied, saved or pinned. If that fails, the capture is there again with the reason. Asked to end, the module writes first what it has begun, for as long as Core allows.
 - What is hidden is drawn from a coarse grid of averages, in both styles, and only that reaches the file. The cells grow with the area, so that one letter as high as the area leaves no shape. An area far larger than its letters, or one pulled over only a part of them, says nothing about their size. For something short, such as a code of a few digits, a filled part or a crop is safer: someone who knows the letters could try out what gives the same averages.
 - Pictures are PNG files in the data folder of the module. `index.json` beside them is made again from the files if it is lost.
 

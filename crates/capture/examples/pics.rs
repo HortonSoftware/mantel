@@ -214,6 +214,8 @@ fn all(gfx: &Rc<Gfx>, to: &Path, name: &str, dark: bool, scale: f32) -> Result<(
     f.moved(x, y, NONE);
     f.hurry();
     save(&mut f, to, &file("name-of-a-button"))?;
+    f.back("The picture could not be saved: There is not enough space on the disk. (os error 112)".into())?;
+    save(&mut f, to, &file("not-saved"))?;
     let s = &f.session;
     keep(to, &file("saved"), &s.shots.finish(gfx, s.lit().unwrap_or_default(), s.marks())?)
 }

@@ -31,8 +31,8 @@ pub enum Ask {
     Look(Option<Look>),
     /// How a capture ended. Its windows may still be fading.
     Ended(End),
-    /// A file is there, or could not be written.
-    Written,
+    /// What was asked for at the end of a capture is done, or could not be.
+    Done(std::result::Result<(), String>),
     /// A pin was closed.
     Unpinned,
     Quit,
@@ -77,6 +77,10 @@ pub struct App {
     capturing: bool,
     /// Files that are being written, and copies that are being made.
     writing: usize,
+    /// Asked for while the last capture was still being saved.
+    next: Option<Answer>,
+    /// End as soon as nothing is being written.
+    quitting: bool,
     /// End with the last capture, pin and file.
     once: bool,
 }
@@ -95,7 +99,7 @@ impl App {
             let door = Door { to, window: w.0 as isize };
             let bell = door.clone();
             pin::on_gone(Rc::new(move || bell.ask(Ask::Unpinned)));
-            Ok(App { door, asks, store, ear, gfx: None, system: System::new()?, look: None, capturing: false, writing: 0, once })
+            Ok(App { door, asks, store, ear, gfx: None, system: System::new()?, look: None, capturing: false, writing: 0, next: None, quitting: false, once })
         }
     }
     pub fn door(&self) -> Door {
@@ -130,6 +134,14 @@ impl App {
     }
     /// Let go of what is not needed while nothing is shown.
     fn rest(&mut self) {
+        if !self.capturing && !overlay::open() {
+            if let Some(a) = self.next.take() {
+                self.handle(Ask::Shoot(a));
+            }
+        }
+        if self.quitting && self.writing == 0 {
+            unsafe { PostQuitMessage(0) }
+        }
         if !self.capturing && !overlay::open() && !pin::any() {
             self.gfx = None;
             if self.once && self.writing == 0 {
@@ -147,6 +159,13 @@ impl App {
     fn handle(&mut self, a: Ask) {
         match a {
             Ask::Shoot(answer) => {
+                if self.quitting {
+                    return answer(Err("Capture is ending.".into()));
+                }
+                if overlay::leaving() && self.next.is_none() {
+                    self.next = Some(answer);
+                    return;
+                }
                 if self.capturing || overlay::open() {
                     return answer(Err("A capture is already open.".into()));
                 }
@@ -160,12 +179,13 @@ impl App {
                 // Meanwhile this thread gets ready. If it fails, it is tried again and reported then.
                 let _ = self.gfx();
             }
+            Ask::Frozen(_, _, answer) if self.quitting => answer(Err("Capture is ending.".into())),
             Ask::Frozen(shots, windows, answer) => {
                 let looks = self.looks();
                 let door = self.door();
                 let shown = shots.and_then(|s| {
                     let gfx = self.gfx()?;
-                    overlay::show(&gfx, s, windows, &looks, Box::new(move |end| door.ask(Ask::Ended(end))))
+                    overlay::show(&gfx, s, windows, &looks, Rc::new(move |end| door.ask(Ask::Ended(end))))
                 });
                 match shown {
                     Ok(()) => answer(Ok(())),
@@ -177,11 +197,11 @@ impl App {
                     }
                 }
             }
-            Ask::Ended(end) => {
-                self.end(end);
-                self.capturing = false;
+            Ask::Ended(end) => self.end(end),
+            Ask::Done(r) => {
+                self.writing -= 1;
+                self.settled(r);
             }
-            Ask::Written => self.writing -= 1,
             Ask::Unpinned => {}
             Ask::Copy(path, answer) => {
                 let door = self.door();
@@ -192,21 +212,40 @@ impl App {
             }
             Ask::CopyRead(read, answer) => answer(read.and_then(|(p, file)| clip::picture(self.window(), &p, &file).map_err(|e| e.message()))),
             Ask::Look(l) => self.look = l,
-            Ask::Quit => unsafe { PostQuitMessage(0) },
+            Ask::Quit => {
+                self.quitting = true;
+                pin::close_all();
+                // A picture that is being saved is out of it already.
+                overlay::close();
+            }
         }
     }
 
+    /// If it failed, the capture is open again.
+    fn settled(&mut self, r: std::result::Result<(), String>) {
+        self.capturing = r.is_err() && !self.quitting;
+        if let Some(a) = self.next.take_if(|_| r.is_err()) {
+            a(Err("A capture is already open.".into()));
+        }
+        overlay::settled(r);
+    }
     fn end(&mut self, end: End) {
         match end {
-            End::Discarded => {}
+            End::Discarded => self.capturing = false,
             End::Copy(p) => {
                 // Not here, or the screens would stay in the way for as long as it takes.
                 self.writing += 1;
                 let (door, ear) = (self.door(), self.ear.clone());
                 std::thread::spawn(move || {
-                    let made = png::encode(&p).map_err(|e| e.message()).map(|file| (p, file));
-                    door.ask(Ask::CopyRead(made, Box::new(move |r| ear.copied(r.is_ok()))));
-                    door.ask(Ask::Written);
+                    let made = aside(|| png::encode(&p).map_err(|e| e.message()).map(|file| (p, file)));
+                    let back = door.clone();
+                    door.ask(Ask::CopyRead(
+                        made,
+                        Box::new(move |r| {
+                            ear.copied(r.is_ok());
+                            back.ask(Ask::Done(r.map_err(|e| format!("The picture could not be copied: {e}"))));
+                        }),
+                    ));
                 });
             }
             End::Save(p) => {
@@ -221,9 +260,11 @@ impl App {
                 store::write(&path, &file).map(|()| path)
             }),
             End::Pin(p, at, scale) => {
-                if let Err(e) = self.gfx().and_then(|g| pin::show(&g, &p, at, scale)) {
-                    self.ear.failed(&format!("The picture could not be pinned: {}", e.message()));
+                let r = self.gfx().and_then(|g| pin::show(&g, &p, at, scale)).map_err(|e| format!("The picture could not be pinned: {}", e.message()));
+                if let Err(why) = &r {
+                    self.ear.failed(why);
                 }
+                self.settled(r);
             }
         }
     }
@@ -231,13 +272,113 @@ impl App {
         self.writing += 1;
         let (door, ear) = (self.door(), self.ear.clone());
         std::thread::spawn(move || {
-            ear.saved(f().map_err(|e| e.to_string()));
-            door.ask(Ask::Written);
+            let r = aside(|| f().map_err(|e| e.to_string()));
+            let done = r.as_ref().map(drop).map_err(|e| format!("The picture could not be saved: {e}"));
+            ear.saved(r);
+            door.ask(Ask::Done(done));
         });
     }
+}
+/// Somebody waits for the outcome, so there is one in any case.
+fn aside<T>(f: impl FnOnce() -> std::result::Result<T, String>) -> std::result::Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("Something is wrong in the program.".into()))
 }
 
 unsafe extern "system" fn knocked(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // It only wakes the loop.
     unsafe { DefWindowProcW(w, m, wp, lp) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::front::Front;
+    use crate::geom::{area, Screen};
+    use crate::overlay::bare;
+    use crate::session::{Out, Tool};
+    use crate::shots::Shot;
+    use mantel_kit::shapes::color::rgb;
+    use mantel_kit::{Key, Mods, Tokens};
+    use std::time::Duration;
+
+    struct Quiet;
+    impl Ear for Quiet {}
+
+    fn app(name: &str) -> (App, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("mantel-capture-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let store = Arc::new(Mutex::new(Store::open(&folder).unwrap()));
+        (App::new(store, Arc::new(Quiet), false).unwrap(), folder)
+    }
+    /// A capture with one line on it, and no window.
+    fn drawn(app: &mut App) {
+        let gfx = app.gfx().unwrap();
+        let shots = Shots::new(vec![Shot { screen: Screen { area: area(0, 0, 400, 300), scale: 1.0 }, bgra: vec![200; 400 * 300 * 4] }]);
+        let mut f = Front::new(&gfx, overlay::session(&gfx, shots, vec![], (5, 5)), Tokens::new(true, rgb(0x8b7cff)), true).unwrap();
+        let s = &mut f.session;
+        for (tool, from, to) in [(Tool::Cursor, (10, 10), (200, 200)), (Tool::Line, (30, 30), (90, 90))] {
+            s.tool = tool;
+            s.down(from.0, from.1, Mods::default());
+            s.up(to.0, to.1, Mods::default());
+        }
+        s.tool = Tool::Cursor;
+        let door = app.door();
+        bare::open(&gfx, f, Rc::new(move |end| door.ask(Ask::Ended(end))));
+        app.capturing = true;
+    }
+    /// The end of the capture, and what becomes of the picture.
+    fn two_asks(app: &mut App) {
+        for _ in 0..2 {
+            let a = app.asks.recv_timeout(Duration::from_secs(20)).unwrap();
+            app.handle(a);
+        }
+    }
+
+    #[test]
+    fn what_was_drawn_is_kept_until_the_picture_is_saved() {
+        let (mut app, folder) = app("kept");
+        drawn(&mut app);
+        // As if the disk were gone.
+        std::fs::remove_dir_all(&folder).unwrap();
+        bare::press(Out::Save);
+        bare::faded();
+        two_asks(&mut app);
+        let (marks, trouble) = bare::state().expect("it is open again");
+        assert_eq!(marks, 1);
+        assert!(trouble.is_some_and(|t| t.starts_with("The picture could not be saved: ")));
+        assert!(app.capturing && !overlay::leaving());
+        std::fs::create_dir_all(&folder).unwrap();
+        bare::press(Out::Save);
+        assert!(overlay::leaving());
+        bare::faded();
+        assert!(overlay::open(), "nobody knows yet whether it is saved");
+        two_asks(&mut app);
+        assert!(!overlay::open() && !app.capturing);
+        assert!(app.store.lock().unwrap().last().is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    #[test]
+    fn nothing_is_discarded_beside_the_open_dialog_for_a_file() {
+        let (mut app, folder) = app("dialog");
+        drawn(&mut app);
+        bare::key_while_asking(Key::Escape);
+        assert!(overlay::open() && !overlay::leaving());
+        assert_eq!(bare::state(), Some((1, None)));
+        overlay::close();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    #[test]
+    fn it_does_not_end_before_the_picture_is_written() {
+        let (mut app, folder) = app("quit");
+        let file = folder.join("late");
+        let to = file.clone();
+        app.write(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(&to, b"all of it").map(|()| to)
+        });
+        app.door().ask(Ask::Quit);
+        app.run().unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"all of it");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

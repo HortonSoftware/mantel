@@ -143,10 +143,12 @@ impl Handler for Side {
         self.shown.hub.unsubscribe(topic, conn);
     }
     fn visible(&self, _: &Connection, _: Vec<ItemRef>) {}
-    fn stop(&self, conn: &Connection, _: Stop) {
-        conn.close();
+    /// The connection stays until all is written: once it is closed, Core waits less long. If it takes longer than Core allows, Core
+    /// ends us.
+    fn stop(&self, _: &Connection, _: Stop) {
+        self.door.ask(Ask::Quit);
     }
-    /// Asked to end, or Core has died: the same for us.
+    /// Core has died, or we have closed it ourselves, when nobody hears this any more.
     fn ended(&self, _: &Connection, _: Ended) {
         self.door.ask(Ask::Quit);
     }
@@ -170,8 +172,10 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let side = Side { shown, door: app.door() };
     let stream = connect(&PipeName::named(&launch.pipe)?, SHORT)?;
     let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };
-    let _conn = Connection::open(stream.ends()?, &Hello::new("Capture", env!("CARGO_PKG_VERSION"), role), Arc::new(side), SHORT)?;
-    Ok(app.run()?)
+    let conn = Connection::open(stream.ends()?, &Hello::new("Capture", env!("CARGO_PKG_VERSION"), role), Arc::new(side), SHORT)?;
+    let done = app.run();
+    conn.close();
+    Ok(done?)
 }
 
 #[cfg(test)]

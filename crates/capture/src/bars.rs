@@ -16,9 +16,11 @@ pub enum Which {
     Tools,
     Options,
     Tip,
+    /// What went wrong, for as long as nothing else was done.
+    Trouble,
 }
 /// In the order they lie on each other.
-pub const ALL: [Which; 5] = [Which::Size, Which::Start, Which::Options, Which::Tools, Which::Tip];
+pub const ALL: [Which; 6] = [Which::Size, Which::Start, Which::Options, Which::Tools, Which::Tip, Which::Trouble];
 
 /// Words, so that there is one place to translate them.
 const MODE_NAMES: [&str; 3] = ["Area", "Window", "Screen"];
@@ -41,6 +43,7 @@ pub enum Said {
     Tools { tool: Tool, undo: bool, redo: bool },
     Options { of: Tool, color: usize, level: usize, style: Style },
     Tip(String),
+    Trouble(String),
 }
 
 /// A button side; larger text makes larger buttons.
@@ -53,8 +56,8 @@ fn width(sh: &Shared, t: &Tokens, s: &str, ty: Type) -> f32 {
 }
 
 impl Said {
-    /// What is to be shown now, if anything.
-    pub fn of(which: Which, s: &Session, tip: Option<&str>) -> Option<Said> {
+    /// What is to be shown now, if anything. `text` is for those that only say something.
+    pub fn of(which: Which, s: &Session, text: Option<&str>) -> Option<Said> {
         match which {
             Which::Start => (!s.chosen() && !s.busy()).then(|| Said::Start(MODES.iter().position(|m| *m == s.mode).unwrap_or(0))),
             Which::Size => {
@@ -69,7 +72,8 @@ impl Said {
                 let (c, level, style) = s.look();
                 Some(Said::Options { of: s.options()?, color: COLORS.iter().position(|x| *x == c).unwrap_or(0), level, style })
             }
-            Which::Tip => tip.map(|t| Said::Tip(t.into())),
+            Which::Tip => text.map(|t| Said::Tip(t.into())),
+            Which::Trouble => text.map(|t| Said::Trouble(t.into())),
         }
     }
 
@@ -82,6 +86,7 @@ impl Said {
             }
             Said::Size(s) => (width(sh, t, s, Type::Label) + 22.0, t.line(Type::Label) + 8.0),
             Said::Tip(s) => (width(sh, t, s, Type::Caption) + 20.0, t.line(Type::Caption) + 8.0),
+            Said::Trouble(s) => (width(sh, t, s, Type::Body) + 36.0, t.line(Type::Body) + 20.0),
             Said::Tools { .. } => {
                 let copy = width(sh, t, "Copy", Type::Strong) + t.glyph() + t.space(Space::Tight) + 2.0 * t.space(Space::Edge);
                 (2.0 * PAD + TOOLS.len() as f32 * b + 2.0 * b + 4.0 * b + copy + 4.0 + 3.0 * APART, b + 2.0 * PAD)
@@ -109,6 +114,7 @@ impl Said {
             }
             Said::Size(s) => ui.text_as(all, s, Type::Label, Ink::Text, Align::Center),
             Said::Tip(s) => ui.text_as(all, s, Type::Caption, Ink::Text, Align::Center),
+            Said::Trouble(s) => ui.text_as(all, s, Type::Body, Ink::Bad, Align::Center),
             Said::Tools { tool, undo, redo } => {
                 let mut a = all.inset(PAD, PAD);
                 for (t, name, glyph, _) in TOOLS {
@@ -197,7 +203,7 @@ fn sign(ui: &mut Ui<Do>, t: Tool, r: Rect, chosen: bool) {
 }
 
 /// Where a bar goes, given how large it wants to be.
-pub fn place(which: Which, s: &Session, size: impl Fn(&Said, f32) -> (f32, f32), said: &Said, tip: Option<Area>) -> Place {
+pub fn place(which: Which, s: &Session, size: impl Fn(&Said, f32) -> (f32, f32) + Copy, said: &Said, tip: Option<Area>) -> Place {
     let px = |v: (f32, f32), k: f32| ((v.0 * k).ceil() as i32, (v.1 * k).ceil() as i32);
     let screen = |i: usize| s.screens[i];
     match which {
@@ -234,6 +240,16 @@ pub fn place(which: Which, s: &Session, size: impl Fn(&Said, f32) -> (f32, f32),
             }
             let (w, h) = px(size(said, k), k);
             Place { area: area(block.x + (block.w - w) / 2, if over { y - between - h } else { y + tools.1 + between }, w, h), scale: k }
+        }
+        Which::Trouble => {
+            // At the top of the screen with the tools, or at the bottom if those are there.
+            let tools = place(Which::Tools, s, size, said, None);
+            let on = screen(screen_of(&s.screens, tools.area));
+            let (w, h) = px(size(said, on.scale), on.scale);
+            let gap = (28.0 * on.scale) as i32;
+            let top = area(on.area.x + (on.area.w - w) / 2, on.area.y + gap, w, h).within(on.area);
+            let free = top.common(tools.area).is_none();
+            Place { area: if free { top } else { Area { y: on.area.bottom() - gap - h, ..top } }, scale: on.scale }
         }
         Which::Tip => {
             let b = tip.unwrap_or_default();
