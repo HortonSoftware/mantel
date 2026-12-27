@@ -1,5 +1,5 @@
 //! How a window looks. Everything is painted from what [`Page`] knows, and nothing is decided here.
-use crate::page::{Do, Of, Page, Room, Verb, PATH, SEARCH};
+use crate::page::{doing_share, doing_words, small, Do, Menu, Of, Page, Room, Verb, NAME, PATH, QUICK, SEARCH};
 use crate::path::{crumbs, ending, same_path, START};
 use crate::seen::*;
 use crate::words::{fit, items, key, kind, number, plain, size, sort, two, when, Sort, Today};
@@ -108,6 +108,16 @@ fn chosen(ui: &mut Ui<Do>, r: Rect, corner: Corner) {
     let c = if t.contrast.is_some() { c } else { c.alpha(if t.palette.dark { 0.30 } else { 0.20 }) };
     ui.paint(|p| p.fill(r, t.corner(corner), c));
 }
+/// Files that are held over this would go there.
+fn target(ui: &mut Ui<Do>, r: Rect, corner: Corner) {
+    let (t, c) = (*ui.t, ui.t.fill(Fill::Accent));
+    ui.paint(|p| {
+        if t.contrast.is_none() {
+            p.fill(r, t.corner(corner), c.alpha(0.14));
+        }
+        p.stroke(r, t.corner(corner), 1.5, c);
+    });
+}
 /// A button with a sign that has no name yet.
 fn sign_button(ui: &mut Ui<Do>, id: &str, r: Rect, c: char, name: &str, disabled: bool, action: Do) {
     let (size, col) = (ui.t.glyph(), ui.ink(if disabled { Ink::Disabled } else { Ink::Text }));
@@ -199,6 +209,12 @@ impl Page {
             main.cut_top(tight);
         }
         if self.shown.place == Place::Start {
+            // Something from another folder may still be under way.
+            if !self.deeds.doing.is_empty() || self.deeds.notice.is_some() {
+                let foot = main.cut_bottom(self.foot(&t));
+                self.under_way(ui, foot);
+            }
+            self.failures(ui, &mut main);
             self.start(ui, main, &known);
         } else {
             self.folder(ui, main, edge);
@@ -206,7 +222,75 @@ impl Page {
         if let Some(d) = self.waiting {
             ui.wake(ui.now + d.as_millis() as u64 + 1);
         }
+        if self.deeds.rolls() {
+            ui.wake(ui.now + 1);
+        }
+        if self.deeds.expects() {
+            ui.wake(ui.now + 300);
+        }
         self.popups(ui, area);
+    }
+    fn foot(&self, t: &Tokens) -> f32 {
+        t.height(Height::Small) + 8.0
+    }
+    /// What went wrong stays until somebody has read it. Cut off the bottom of `a`.
+    fn failures(&self, ui: &mut Ui<Do>, a: &mut Rect) {
+        let t = *ui.t;
+        let wrong = self.deeds.naming.as_ref().and_then(|n| n.wrong.as_deref());
+        let (words, tone) = match (wrong, self.deeds.failed.first()) {
+            (Some(w), _) => (w, Tone::Warning),
+            (None, Some(w)) => (w.as_str(), Tone::Bad),
+            _ => return,
+        };
+        let button = if wrong.is_some() { 0.0 } else { t.height(Height::Small) };
+        // How high it is one only knows once it is there, so it is measured in a place where nothing is painted yet.
+        let (pad, lead) = (t.space(Space::Gap), t.glyph() + t.space(Space::Gap));
+        let aside = if button > 0.0 { button + t.space(Space::Gap) } else { 0.0 };
+        let h = ui.lines(words, Type::Body, a.w - 2.0 * pad - lead - aside).max(t.line(Type::Body)) + 2.0 * pad - 4.0;
+        let mut r = a.cut_bottom(h);
+        a.cut_bottom(t.space(Space::Tight));
+        let end = ui.note_with("failed", &mut r, tone, words, button);
+        if wrong.is_none() {
+            ui.icon_button("read", end.center(button, button), "close", "Dismiss", false, Do::Read);
+        }
+    }
+    /// At the right of the last line: how far it is, or what was just done. Says how much of the line that takes.
+    fn under_way(&self, ui: &mut Ui<Do>, r: Rect) -> f32 {
+        let t = *ui.t;
+        let h = t.height(Height::Small);
+        let mut a = rect(r.x, r.y + (r.h - h) / 2.0, r.w, h);
+        let all = &self.deeds.doing;
+        if let Some(oldest) = all.iter().map(|d| d.since.elapsed()).max() {
+            // Most of it is over before anybody would look.
+            if let Some(d) = QUICK.checked_sub(oldest).filter(|d| !d.is_zero()) {
+                ui.wake(ui.now + d.as_millis() as u64 + 1);
+                return 0.0;
+            }
+            let words = doing_words(all);
+            ui.icon_button("stop", a.cut_right(h), "close", "Stop", false, Do::Stop);
+            a.cut_right(4.0);
+            let level = doing_share(all).map_or(Level::Busy, Level::Share);
+            ui.progress("progress", a.cut_right((r.w * 0.22).clamp(48.0, 120.0)), &words, level);
+            a.cut_right(t.space(Space::Gap));
+            let words = fit(&words, a.w, &|s| ui.width(s, Type::Caption));
+            let w = ui.width(&words, Type::Caption) + 1.0;
+            ui.text(rect(a.right() - w, a.y, w, h), &words, Type::Caption, Ink::Dim);
+            return r.right() - a.right() + w;
+        }
+        let Some(n) = &self.deeds.notice else { return 0.0 };
+        if let Some(d) = n.left() {
+            ui.wake(ui.now + d.as_millis() as u64 + 1);
+        }
+        if self.undoable() {
+            let b = Button::new("Undo");
+            ui.button("undo", a.cut_right(ui.button_width(&b)), b, Do::Undo);
+            a.cut_right(t.space(Space::Gap));
+        }
+        let words = fit(&n.words, a.w, &|s| ui.width(s, Type::Caption));
+        let w = ui.width(&words, Type::Caption) + 1.0;
+        let at = rect(a.right() - w, a.y, w, h);
+        ui.news("notice", at, &words, Type::Caption, Ink::Text);
+        r.right() - at.x
     }
 
     fn path_bar(&mut self, ui: &mut Ui<Do>, r: Rect, known: &[Shortcut]) {
@@ -280,6 +364,9 @@ impl Page {
             let inner = b.inset(pad, 0.0);
             let words = fit(name, inner.w + 0.5, &|s| ui.width(s, ty));
             ui.paint(|p| p.text(&words, rect(inner.x, r.y, inner.w + 1.0, r.h), t.style(ty, i_)));
+            if self.deeds.marked(Do::Crumb(i + 1)) {
+                target(ui, b, Corner::Inner);
+            }
             ui.icon_button(Id::from("crumb").with(i as u64), b, Glyph::BLANK, name, false, Do::Crumb(i + 1));
         }
     }
@@ -306,6 +393,9 @@ impl Page {
             let on = matches!(&self.at, Place::Folder(p) if same_path(p, &s.path));
             if on {
                 chosen(ui, r, Corner::Inner);
+            }
+            if self.deeds.marked(Do::Place(key(s.path.as_os_str()))) {
+                target(ui, r, Corner::Inner);
             }
             let size = t.glyph();
             let (c, col) = (sign(s.sign), ink(&t, on, if on { Ink::Text } else { Ink::Dim }));
@@ -339,6 +429,9 @@ impl Page {
         ui.grid("start", view, "Folders and drives", &cells, &|i| key(order[i].path.as_os_str()), Do::Beside, head, |ui, i, id, r| {
             let s = order[i];
             ui.surface(r, Corner::Card, Fill::Card);
+            if self.deeds.marked(Do::Place(key(s.path.as_os_str()))) {
+                target(ui, r, Corner::Card);
+            }
             let d = 38.0 * t.text_scale.min(1.4);
             let tile = rect(r.x + 14.0, r.cy() - d / 2.0, d, d);
             ui.surface(tile, Corner::Inner, Fill::Track);
@@ -365,7 +458,8 @@ impl Page {
     fn folder(&mut self, ui: &mut Ui<Do>, main: Rect, edge: f32) {
         let t = *ui.t;
         let mut a = main;
-        let foot = a.cut_bottom(t.line(Type::Caption) + 14.0);
+        let foot = a.cut_bottom(self.foot(&t));
+        self.failures(ui, &mut a);
         let icon = 20.0 * t.text_scale.min(1.6);
         // Room for the scroll bar.
         let w = a.w - 8.0;
@@ -395,6 +489,9 @@ impl Page {
             let cells = Rc::new(Cells::new(view.w, view.w, 0.0, 1.0, 0.0, 0.0, &[]));
             ui.grid(self.list(), view, &self.list_name(), &cells, &|i| i as u64, Do::List, |_, _, _| {}, |_, _, _, _| {});
             ui.eager(self.list());
+            if self.deeds.marked(Do::List) {
+                target(ui, view.inset(-2.0, 0.0), Corner::Control);
+            }
             if failed || self.shown.how == How::Ready || self.shown.filtered() {
                 self.nothing(ui, view, edge);
             } else if self.waiting.is_none() {
@@ -409,6 +506,9 @@ impl Page {
             self.rows(ui, view, &columns, icon);
         }
         ui.eager(self.list());
+        if self.deeds.marked(Do::List) {
+            target(ui, view.inset(-2.0, 0.0), Corner::Control);
+        }
     }
     /// A screen reader says it when one comes into the list.
     fn list_name(&self) -> String {
@@ -462,7 +562,16 @@ impl Page {
             ui.icon_button(Id::from("sort").with(by as u64), rect(from - 8.0, r.y + 2.0, all + 16.0, r.h - 5.0), Glyph::BLANK, &said, false, Do::Sort(by));
         }
     }
-    fn footer(&self, ui: &mut Ui<Do>, r: Rect) {
+    fn footer(&self, ui: &mut Ui<Do>, mut r: Rect) {
+        // The row went, but what somebody has written has not.
+        if let Some(n) = self.deeds.naming.as_ref().filter(|n| self.shown.row(n.key).is_none()) {
+            name_field(ui, rect(r.x, r.y, r.w.min(320.0), r.h - 2.0), &n.line);
+            return;
+        }
+        let taken = self.under_way(ui, r);
+        if taken > 0.0 {
+            r.cut_right(taken + ui.t.space(Space::Gap));
+        }
         let n = self.shown.count();
         let mut words = if self.shown.filtered() { format!("{} of {}", number(n), items(self.shown.items.len())) } else { items(n) };
         match self.shown.how {
@@ -478,7 +587,10 @@ impl Page {
                 words += &format!(", {}", size(p.bytes));
             }
         }
-        ui.text(rect(r.x + 10.0, r.y, r.w - 20.0, r.h - 4.0), &words, Type::Caption, Ink::Dim);
+        // In a narrow window what happens is worth more than how many there are.
+        if taken == 0.0 || ui.width(&words, Type::Caption) <= r.w - 10.0 {
+            ui.text(rect(r.x + 10.0, r.y, r.w - 10.0, r.h), &words, Type::Caption, Ink::Dim);
+        }
     }
     fn nothing(&self, ui: &mut Ui<Do>, a: Rect, edge: f32) {
         let t = *ui.t;
@@ -520,7 +632,7 @@ impl Page {
     fn rows(&mut self, ui: &mut Ui<Do>, view: Rect, c: &Columns, icon: f32) {
         let t = *ui.t;
         let (list, name) = (self.list(), self.list_name());
-        let Page { shown, chosen: picked, faces, cells: Some((_, cells)), cut, clock, .. } = self else { return };
+        let Page { shown, chosen: picked, faces, cells: Some((_, cells)), cut, clock, deeds, .. } = self else { return };
         let Some(base) = shown.folder() else { return };
         let today = Today::at(clock());
         ui.wake(ui.now + today.left);
@@ -541,20 +653,27 @@ impl Page {
                 if on {
                     chosen(ui, r, Corner::Inner);
                 }
+                if deeds.marked(Do::Item(k)) {
+                    target(ui, r, Corner::Inner);
+                }
+                let (pale, naming) = (deeds.pale(k), deeds.naming.as_ref().filter(|n| n.key == k));
                 let w = want(base, item, px, false);
-                face(ui, faces, &w, item, rect(r.x + 10.0, r.cy() - icon / 2.0, icon, icon), on);
+                face(ui, faces, &w, item, rect(r.x + 10.0, r.cy() - icon / 2.0, icon, icon), on, pale);
                 near.push((r.cy(), w));
                 // A cloud behind the name of what is not on this PC.
                 let cloud = if item.away { t.glyph() + 8.0 } else { 0.0 };
                 let words = &cut.entry(k).or_insert_with(|| (fit(&plain(&item.name), c.name.1 - cloud, &|n| ui.width(n, Type::Body)), String::new())).0;
                 let main = TextStyle { color: ink(&t, on, if item.hidden { Ink::Dim } else { Ink::Text }), ..t.style(Type::Body, Ink::Text) };
                 let dim = TextStyle { color: ink(&t, on, Ink::Dim), ..t.style(Type::Body, Ink::Dim) };
+                let (main, dim) = (paler(main, pale), paler(dim, pale));
                 let (when, kind) = (when(item.changed, &today), kind(item));
                 let size = if item.folder { String::new() } else { size(item.size) };
                 let named = ui.width(words, Type::Body);
                 ui.paint(|p| {
-                    p.text(words, rect(r.x + c.name.0, r.y, c.name.1 + 1.0, r.h), main);
-                    if item.away {
+                    if naming.is_none() {
+                        p.text(words, rect(r.x + c.name.0, r.y, c.name.1 + 1.0, r.h), main);
+                    }
+                    if item.away && naming.is_none() {
                         p.icon(CLOUD, rect(r.x + c.name.0 + named + 8.0, r.y, t.glyph(), r.h), t.glyph() * 0.86, dim.color);
                     }
                     let put = |at: Option<(f32, f32)>, s: &str, align: Align| {
@@ -566,7 +685,15 @@ impl Page {
                     put(c.kind, &kind, Align::Left);
                     put(c.size, &size, Align::Right);
                 });
-                ui.cell(id, r, radius, &plain(&item.name), &more(item, &kind, &size, &when), on, Do::Item(k));
+                ui.cell(id, r, radius, &plain(&item.name), &more(item, &kind, &size, &when, deeds.cut.contains(&k)), on, Do::Item(k));
+                // Beside the name is empty space, from which a frame is drawn. What is chosen can be taken anywhere.
+                if !on {
+                    ui.taken_by(id, rect(r.x, r.y, c.name.0 + named.max(24.0) + 10.0, r.h));
+                }
+                if let Some(n) = naming {
+                    let pad = t.space(Space::Gap);
+                    ui.inside(id, |ui| name_field(ui, rect(r.x + c.name.0 - pad, r.y + 1.0, c.name.1 + pad, r.h - 2.0), &n.line));
+                }
             },
         );
         nearest(faces, near);
@@ -574,7 +701,7 @@ impl Page {
     fn tiles(&mut self, ui: &mut Ui<Do>, view: Rect) {
         let t = *ui.t;
         let (list, name) = (self.list(), self.list_name());
-        let Page { shown, chosen: picked, faces, cells: Some((_, cells)), cut, clock, .. } = self else { return };
+        let Page { shown, chosen: picked, faces, cells: Some((_, cells)), cut, clock, deeds, .. } = self else { return };
         let Some(base) = shown.folder() else { return };
         let today = Today::at(clock());
         ui.wake(ui.now + today.left);
@@ -595,27 +722,37 @@ impl Page {
                 if on {
                     chosen(ui, r, Corner::Inner);
                 }
+                if deeds.marked(Do::Item(k)) {
+                    target(ui, r, Corner::Inner);
+                }
+                let (pale, naming) = (deeds.pale(k), deeds.naming.as_ref().filter(|n| n.key == k));
                 let text = 2.0 * line;
                 let place = rect(r.x + 10.0, r.y + 10.0, r.w - 20.0, r.h - text - 24.0);
                 // Up to a whole number of eight, so that a window that is being resized does not read everything again at every step.
                 let px = ((place.w * scale / 8.0).ceil() as u32 * 8).max(16);
                 let w = want(base, item, px, true);
-                face(ui, faces, &w, item, place, on);
+                face(ui, faces, &w, item, place, on, pale);
                 near.push((r.cy(), w));
                 let inner = rect(r.x + 7.0, place.bottom() + 7.0, r.w - 14.0, line);
                 let (one, below) = cut.entry(k).or_insert_with(|| two(&plain(&item.name), inner.w, &|n| ui.width(n, Type::Caption)));
                 let style = TextStyle { align: Align::Center, color: ink(&t, on, if item.hidden { Ink::Dim } else { Ink::Text }), ..t.style(Type::Caption, Ink::Text) };
+                let style = paler(style, pale);
                 let cloud = ink(&t, on, Ink::Dim);
                 ui.paint(|p| {
-                    p.text(one, rect(inner.x - 1.0, inner.y, inner.w + 2.0, line), style);
-                    p.text(below, rect(inner.x - 1.0, inner.y + line, inner.w + 2.0, line), style);
+                    if naming.is_none() {
+                        p.text(one, rect(inner.x - 1.0, inner.y, inner.w + 2.0, line), style);
+                        p.text(below, rect(inner.x - 1.0, inner.y + line, inner.w + 2.0, line), style);
+                    }
                     if item.away {
                         p.icon(CLOUD, rect(r.right() - 24.0, r.y + 6.0, 18.0, 18.0), 13.0, cloud);
                     }
                 });
                 let (kind, when) = (kind(item), when(item.changed, &today));
                 let size = if item.folder { String::new() } else { size(item.size) };
-                ui.cell(id, r, radius, &plain(&item.name), &more(item, &kind, &size, &when), on, Do::Item(k));
+                ui.cell(id, r, radius, &plain(&item.name), &more(item, &kind, &size, &when, deeds.cut.contains(&k)), on, Do::Item(k));
+                if let Some(n) = naming {
+                    ui.inside(id, |ui| name_field(ui, rect(r.x + 3.0, place.bottom() + 3.0, r.w - 6.0, r.bottom() - place.bottom() - 6.0), &n.line));
+                }
             },
         );
         nearest(faces, near);
@@ -624,25 +761,29 @@ impl Page {
     fn popups(&self, ui: &mut Ui<Do>, area: Rect) {
         let t = *ui.t;
         if let Some(m) = &self.menu {
+            let undo = m.undo.as_ref().map_or_else(String::new, |u| format!("Undo {}", fit(&small(u), 200.0 * t.text_scale, &|s| ui.width(s, Type::Body))));
             let lines: Vec<MenuLine> = match &m.of {
                 Of::Crumbs(all) => all.iter().map(|(n, _)| MenuLine { label: n, glyph: Some("folder".into()), ..Default::default() }).collect(),
-                _ => m.verbs.iter().map(|v| self.line(*v, &m.of)).collect(),
+                _ => m.verbs.iter().map(|v| self.line(*v, m, &undo)).collect(),
             };
             let (w, h) = ui.menu_size(&lines);
             let w = w.min(area.w - 16.0);
             let r = rect(m.at.0.min(area.right() - w - 8.0).max(8.0), m.at.1.min(area.bottom() - h - 8.0).max(8.0), w, h);
             ui.popup("menu", r, Do::Dismiss, |ui| ui.menu("lines", r, "Actions", &lines, Do::Line));
         }
-        if let Some(all) = &self.asked {
-            let words = format!("Open {} items at once?", number(all.len()));
+        if let Some((words, does, danger)) = self.question() {
             let edge = t.space(Space::Edge) + 4.0;
-            let (yes, no) = (Button::primary("Open"), Button::new("Cancel"));
-            let line = t.line(Type::Heading).max(t.height(Height::Small));
-            let w = (ui.width(&words, Type::Heading) + 2.0 * edge + 8.0).max(320.0).min(area.w - 32.0);
+            let (yes, no) = (if danger { Button::danger(does) } else { Button::primary(does) }, Button::new("Cancel"));
+            let w = (ui.width(&words, Type::Heading) + 2.0 * edge + 8.0).max(320.0).min(area.w - 32.0).min(560.0 * t.text_scale.min(1.4));
+            // A long name takes a second line.
+            let line = ui.lines(&words, Type::Heading, w - 2.0 * edge).max(t.height(Height::Small));
             let r = area.center(w, line + t.space(Space::Wide) + t.height(Height::Control) + 2.0 * edge);
             ui.popup("ask", r, Do::Dismiss, |ui| {
                 let mut a = r.inset(edge, edge);
-                ui.text(a.cut_top(line), &words, Type::Heading, Ink::Text);
+                let at = a.cut_top(line + 1.0);
+                let style = TextStyle { wrap: true, ..t.style(Type::Heading, Ink::Text) };
+                ui.paint(|p| p.text(&words, at, style));
+                ui.picture("question", at, &words);
                 let mut low = a.cut_bottom(t.height(Height::Control));
                 let (y, n) = (ui.button_width(&yes), ui.button_width(&no));
                 let yes_at = low.cut_right(y);
@@ -652,12 +793,18 @@ impl Page {
             });
         }
     }
-    fn line(&self, v: Verb, of: &Of) -> MenuLine<'static> {
-        let inside = *of != Of::Chosen;
+    fn line<'a>(&self, v: Verb, m: &Menu, undo: &'a str) -> MenuLine<'a> {
+        let inside = m.of != Of::Chosen;
         let (label, glyph, keys) = match v {
             Verb::Open => ("Open", "open", if inside { "" } else { "Enter" }),
-            Verb::Window => ("Open in new window", "plus", if inside { "" } else { "Ctrl+Enter" }),
+            Verb::Window => ("Open in new window", "restore", if inside { "" } else { "Ctrl+Enter" }),
+            Verb::Cut => ("Cut", "cut", "Ctrl+X"),
             Verb::Copy => ("Copy", "copy", "Ctrl+C"),
+            Verb::Paste => ("Paste", "paste", if matches!(m.of, Of::Here(_)) { "Ctrl+V" } else { "" }),
+            Verb::Rename => ("Rename", "rename", "F2"),
+            Verb::Delete => ("Delete", "trash", "Del"),
+            Verb::New => ("New folder", "plus", "Ctrl+Shift+N"),
+            Verb::Undo => (undo, "undo", "Ctrl+Z"),
             Verb::CopyPath => ("Copy path", "link", if inside { "" } else { "Ctrl+Shift+C" }),
             Verb::Show => (if inside { "Open in Explorer" } else { "Show in Explorer" }, "folder", ""),
             Verb::Terminal => ("Open in terminal", "window", ""),
@@ -670,7 +817,15 @@ impl Page {
             keys,
             strong: v == Verb::Open && !inside,
             checked: v == Verb::Hidden && self.shows_hidden(),
-            apart: matches!(v, Verb::Show | Verb::Hidden),
+            // The first line of each kind.
+            apart: match v {
+                Verb::Cut | Verb::Rename | Verb::Show | Verb::Hidden => true,
+                Verb::Copy => !m.verbs.contains(&Verb::Cut),
+                Verb::Paste => matches!(m.of, Of::Folder(_)),
+                Verb::CopyPath => matches!(m.of, Of::Here(_)) || (matches!(m.of, Of::Folder(_)) && !m.verbs.contains(&Verb::Paste)),
+                Verb::Delete => !m.verbs.contains(&Verb::Rename),
+                _ => false,
+            },
             ..Default::default()
         }
     }
@@ -685,14 +840,14 @@ fn why_words(w: &Why) -> String {
     }
 }
 /// What a screen reader says behind the name.
-fn more(i: &Item, kind: &str, size: &str, when: &str) -> String {
+fn more(i: &Item, kind: &str, size: &str, when: &str, cut: bool) -> String {
     let mut s = kind.to_string();
     for part in [size, when] {
         if !part.is_empty() {
             s = format!("{s}, {part}");
         }
     }
-    for (is, word) in [(i.hidden, "hidden"), (i.away, "not on this PC")] {
+    for (is, word) in [(i.hidden, "hidden"), (i.away, "not on this PC"), (cut, "cut")] {
         if is {
             s = format!("{s}, {word}");
         }
@@ -712,8 +867,16 @@ fn nearest(faces: &mut Faces, mut near: Vec<(f32, Want)>) {
 fn want(base: &Path, i: &Item, size: u32, thumb: bool) -> Want {
     Want { path: base.join(&i.name), folder: i.folder, away: i.away, changed: i.changed, size, thumb }
 }
+/// Of what is cut, or on its way to somewhere else.
+fn paler(s: TextStyle, pale: bool) -> TextStyle {
+    TextStyle { color: if pale { s.color.alpha(s.color.a * 0.45) } else { s.color }, ..s }
+}
+fn name_field(ui: &mut Ui<Do>, r: Rect, l: &Line) {
+    let text = l.text();
+    ui.field(NAME, r, Field { label: "Name", text: &text, caret: l.caret(), select: Some(l.marked()), ..Default::default() }, Do::Name);
+}
 /// The picture of a thing inside `r`. Until it is there, and if there is none, a sign.
-fn face(ui: &mut Ui<Do>, faces: &mut Faces, w: &Want, item: &Item, r: Rect, on: bool) {
+fn face(ui: &mut Ui<Do>, faces: &mut Faces, w: &Want, item: &Item, r: Rect, on: bool, pale: bool) {
     let t = *ui.t;
     let made = faces.get(w);
     let e = ending(&item.name);
@@ -725,7 +888,13 @@ fn face(ui: &mut Ui<Do>, faces: &mut Faces, w: &Want, item: &Item, r: Rect, on: 
         _ => "file",
     });
     let col = ink(&t, on, if item.folder { Ink::Accent } else { Ink::Dim });
-    let faded = if item.hidden { 0.5 } else { 1.0 };
+    let faded = if pale {
+        0.35
+    } else if item.hidden {
+        0.5
+    } else {
+        1.0
+    };
     ui.paint(|p| match &made {
         Some((b, thumb)) => {
             // One pixel of it is never more than one of the screen, or it would be soft.
@@ -765,7 +934,7 @@ mod tests {
             let w = want(Path::new(r"C:\a"), &item, 40, true);
             let t = Tokens::new(true, mantel_kit::shapes::color::rgb(0x8b7cff));
             let mut st = State::default();
-            let px = offscreen::picture(&gfx, &t, &mut st, (40.0, 40.0), 1.0, 0, &|_| {}, &mut |ui: &mut Ui<Do>| face(ui, &mut faces, &w, &item, rect(0.0, 0.0, 40.0, 40.0), false)).unwrap().0;
+            let px = offscreen::picture(&gfx, &t, &mut st, (40.0, 40.0), 1.0, 0, &|_| {}, &mut |ui: &mut Ui<Do>| face(ui, &mut faces, &w, &item, rect(0.0, 0.0, 40.0, 40.0), false, false)).unwrap().0;
             px[3]
         };
         assert!(corner("boat.png", true) < 220 && corner("plan.pdf", true) < 220);

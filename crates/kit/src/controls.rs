@@ -489,6 +489,16 @@ impl<A: Clone> Ui<'_, '_, A> {
             for i in cells.near(from, to) {
                 ui.member(id, i, |ui| cell(ui, i, of(i), cells.place(i)));
             }
+            // What is being drawn with the mouse lies over the cells.
+            if let Some((_, r)) = ui.st.band().filter(|b| b.0 == id) {
+                let (t, col) = (ui.t, ui.t.fill(Fill::Accent));
+                ui.paint(|p| {
+                    if t.contrast.is_none() {
+                        p.fill(r, 3.0, col.alpha(0.16));
+                    }
+                    p.stroke(r, 3.0, 1.0, col.alpha(0.9));
+                });
+            }
             cells.total
         });
     }
@@ -571,18 +581,25 @@ impl<A: Clone> Ui<'_, '_, A> {
 
     /// Something to know, with a glyph for its tone. Cut off the top of `area`.
     pub fn note(&mut self, area: &mut Rect, tone: Tone, s: &str) {
+        let id = self.unnamed(s);
+        self.note_with(id, area, tone, s, 0.0);
+    }
+    /// The same with room for buttons at its end, which it gives back.
+    pub fn note_with(&mut self, id: impl Into<Id>, area: &mut Rect, tone: Tone, s: &str, end: f32) -> Rect {
         let t = self.t;
         let (glyph, ink) = tone.look();
         let (pad, size) = (t.space(Space::Gap), t.glyph());
         let lead = size + pad;
-        let h = self.lines(s, Type::Body, area.w - 2.0 * pad - lead).max(t.line(Type::Body));
+        let aside = if end > 0.0 { end + t.space(Space::Gap) } else { 0.0 };
+        let h = self.lines(s, Type::Body, area.w - 2.0 * pad - lead - aside).max(t.line(Type::Body));
         let r = area.cut_top(h + 2.0 * pad - 4.0);
         let tint = if t.contrast.is_some() || tone == Tone::Neutral { t.fill(Fill::Card) } else { t.ink(ink).alpha(0.14) };
         self.surface_as(r, Corner::Control, tint, t.edge(Fill::Card));
         let a = r.inset(pad, pad - 2.0);
         self.draw_glyph(glyph, self.beside(rect(a.x, a.y, size, t.line(Type::Body))), size, t.ink(ink));
-        self.draw_text(s, rect(a.x + lead, a.y, a.w - lead, h + 1.0), TextStyle { wrap: true, ..t.style(Type::Body, Ink::Text) });
-        self.spot(self.unnamed(s), r, Role::Note, s);
+        self.draw_text(s, rect(a.x + lead, a.y, a.w - lead - aside, h + 1.0), TextStyle { wrap: true, ..t.style(Type::Body, Ink::Text) });
+        self.spot(id.into(), r, Role::Note, s);
+        rect(r.right() - pad + 4.0 - end, r.y, end, r.h)
     }
 
     /// `id` lets the bar glide on when its level changes.

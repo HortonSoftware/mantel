@@ -131,3 +131,80 @@ fn a_program_that_reads_the_screen_chooses_in_an_eager_grid_only() {
     assert_eq!(act(d.st.choose(&d.rec, other, Choose::Add)), Some((Do::Cell(5), Some(Value::Choose(Choose::Add)))));
     assert_eq!(d.focus(), "File 3");
 }
+#[test]
+fn a_frame_is_drawn_from_beside_the_cells() {
+    let mut d = Desk::new(30);
+    d.eager = true;
+    d.pass();
+    let act = |s: Step<Do>| s.act.map(|a| (a.action, a.value));
+    // The last day has two, so beside them is nothing.
+    d.press(Key::Tab, NONE);
+    d.press(Key::End, NONE);
+    let (id, y) = ("grid".into(), d.st.scroll("grid".into()));
+    let spot = d.rec.spots.iter().find(|s| s.name == "File 29").unwrap();
+    let last = d.rec.place(spot, &d.st);
+    let (x0, y0) = (last.right() + 30.0, last.cy());
+    d.st.pointer_down(&d.rec, x0, y0, NONE);
+    assert_eq!(act(d.st.pointer_move(&d.rec, x0 - 3.0, y0)), None, "a hand that shakes");
+    let r = rect(last.cx() - 10.0, y0 - 40.0 - 10.0 + y, x0 - last.cx(), 40.0);
+    let Some((Do::Beside, Some(Value::Frame(f, true)))) = act(d.st.pointer_move(&d.rec, last.cx(), y0 - 40.0)) else { panic!() };
+    assert!((f.x - r.x).abs() < 0.01 && (f.y - r.y).abs() < 0.01 && (f.w - r.w).abs() < 0.01 && (f.h - r.h).abs() < 0.01, "{f:?} {r:?}");
+    // Scrolling makes it larger.
+    d.st.scroll_to(id, y - 100.0);
+    d.pass();
+    assert_eq!(d.st.band().map(|b| (b.0, b.1.h.round())), Some((id, 140.0)));
+    assert!(matches!(act(d.st.pointer_up(&d.rec, last.cx(), y0 - 40.0)), Some((Do::Beside, Some(Value::Frame(_, false))))));
+    assert_eq!(d.st.band(), None);
+    // Without a frame that is a click.
+    d.st.pointer_down(&d.rec, x0, y0, NONE);
+    d.st.pointer_lost();
+    assert_eq!(act(d.st.pointer_up(&d.rec, x0, y0)), None);
+}
+#[test]
+fn a_field_in_a_cell_keeps_the_focus_while_it_is_scrolled_away() {
+    let d = Desk::new(300);
+    let (keys, gfx) = (d.keys.clone(), d.gfx.clone());
+    let cells = Rc::new(Cells::new(330.0, 100.0, 0.5, 10.0, 10.0, 30.0, &[300]));
+    let t = Tokens::new(true, rgb(0x8b7cff));
+    let pass = |st: &mut State| {
+        offscreen::record(&gfx, &t, st, 0, &mut |ui| {
+            ui.grid(
+                "grid",
+                rect(10.0, 10.0, 330.0, 300.0),
+                "Files",
+                &cells,
+                &|i| keys[i],
+                Do::Beside,
+                |_: &mut Ui<Do>, _, _| {},
+                |ui, i, id, r| {
+                    ui.cell(id, r, 8.0, &format!("File {i}"), "", false, Do::Cell(keys[i]));
+                    if i == 1 {
+                        ui.inside(id, |ui| ui.field("name", r.inset(4.0, 10.0), Field { label: "Name", text: "boat", ..Default::default() }, Do::Beside));
+                    }
+                },
+            );
+        })
+        .unwrap()
+    };
+    let st = &mut State::default();
+    pass(st);
+    st.set_focus("name", true);
+    st.pin(Some("name".into()));
+    let rec = pass(st);
+    // A click in it goes to a letter, also after some scrolling.
+    st.scroll_to("grid", 8.0);
+    let at = rec.place(rec.spot("name".into()).unwrap(), st);
+    assert_eq!(st.pointer_down(&rec, at.right() - 2.0, at.cy(), NONE).act.and_then(|a| a.value), Some(Value::Letter(4, false)));
+    st.pointer_up(&rec, at.right() - 2.0, at.cy());
+    st.scroll_to("grid", 4000.0);
+    let rec = pass(st);
+    assert!(rec.spot("name".into()).is_none() && st.focus() == Some("name".into()));
+    assert!(!st.key(&rec, Key::Char('a'), NONE).used, "it goes to the program");
+    st.scroll_to("grid", 0.0);
+    pass(st);
+    assert_eq!(st.focus(), Some("name".into()));
+    st.pin(None);
+    st.scroll_to("grid", 4000.0);
+    pass(st);
+    assert_ne!(st.focus(), Some("name".into()));
+}

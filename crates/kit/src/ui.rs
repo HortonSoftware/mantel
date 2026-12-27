@@ -76,6 +76,24 @@ impl<A> Ui<'_, '_, A> {
             s.value = Some(words.into());
         }
     }
+    /// This cell is pulled out by this part of it only. Pulling at the rest of it draws a frame, as beside the cells.
+    pub fn taken_by(&mut self, id: Id, part: Rect) {
+        if let Some(s) = self.rec.spots.iter_mut().rev().find(|s| s.id == id) {
+            s.grip = Some(part);
+        }
+    }
+    /// What `draw` puts on the record belongs to this cell, such as a field in it. Call it after the cell.
+    pub fn inside(&mut self, cell: Id, draw: impl FnOnce(&mut Self)) {
+        let was = self.at;
+        (self.at.group, self.at.within) = (None, Some(cell));
+        draw(self);
+        self.at = was;
+    }
+    /// A line that is read out when it appears.
+    pub fn news(&mut self, id: impl Into<Id>, r: Rect, s: &str, t: Type, i: Ink) {
+        self.draw_text(s, r, TextStyle { color: self.ink(i), ..self.t.style(t, i) });
+        self.spot(id.into(), r, Role::Note, s);
+    }
     pub fn width(&self, s: &str, t: Type) -> f32 {
         let (size, weight) = self.t.font(t);
         self.p.measure(s, size, weight).ceil()
@@ -171,6 +189,7 @@ impl<A> Ui<'_, '_, A> {
             disabled: false,
             secret: false,
             drags: false,
+            grip: None,
             group: at.group.map(|g| g.0),
             index: at.group.map_or(0, |g| g.1),
             within: at.within,

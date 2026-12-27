@@ -3,6 +3,7 @@ use crate::keep::{Kept, LEAST};
 use crate::lock;
 use crate::page::{Hands, Page};
 use crate::seen::{Disk, Pictures, Place, Places, Told};
+use crate::work::Work;
 use mantel_kit::compose::Gfx;
 use mantel_kit::window::{prepare_process, run, Handle, Options, Window};
 use mantel_kit::{system, Key};
@@ -16,6 +17,8 @@ pub struct Parts {
     pub disk: Arc<dyn Disk>,
     pub places: Arc<dyn Places>,
     pub pictures: Box<dyn Fn(Told) -> Arc<dyn Pictures> + Send + Sync>,
+    /// What is done to files, one for all windows.
+    pub work: Arc<dyn Work>,
 }
 
 /// One window, as the threads that tell it something know it.
@@ -41,6 +44,13 @@ impl Slot {
 #[derive(Default)]
 struct All(Mutex<Vec<Arc<Slot>>>);
 
+/// What was cut here last. It holds for as long as nothing else has come onto the clipboard.
+pub struct Cut {
+    pub paths: Vec<PathBuf>,
+    /// The number of the clipboard with it.
+    pub turn: u32,
+}
+
 /// What all windows share.
 pub struct Shared {
     pub parts: Parts,
@@ -48,6 +58,9 @@ pub struct Shared {
     kept: Mutex<Kept>,
     /// Where that is written. Held while it is.
     file: Mutex<Option<PathBuf>>,
+    cut: Mutex<Option<Arc<Cut>>>,
+    /// Files are being pulled out of one of the windows.
+    pub pulling: AtomicBool,
     all: Arc<All>,
 }
 impl Shared {
@@ -57,7 +70,7 @@ impl Shared {
         let told = all.clone();
         let parts = make(Arc::new(move || lock(&told.0).iter().for_each(|s| s.repaint())));
         let kept = file.as_deref().map_or_else(Kept::default, Kept::read);
-        Arc::new(Shared { parts, look: Mutex::new(None), kept: Mutex::new(kept), file: Mutex::new(file), all })
+        Arc::new(Shared { parts, look: Mutex::new(None), kept: Mutex::new(kept), file: Mutex::new(file), cut: Mutex::default(), pulling: AtomicBool::new(false), all })
     }
     pub fn kept(&self) -> Kept {
         *lock(&self.kept)
@@ -78,6 +91,13 @@ impl Shared {
                 }
             });
         }
+    }
+    pub fn cut(&self) -> Option<Arc<Cut>> {
+        lock(&self.cut).clone()
+    }
+    pub fn set_cut(&self, cut: Option<Cut>) {
+        *lock(&self.cut) = cut.map(Arc::new);
+        lock(&self.all.0).iter().for_each(|s| s.repaint());
     }
     /// How the bar looks now. None: as Windows says.
     pub fn look(&self, look: Option<Look>) {
@@ -112,9 +132,12 @@ fn show(shared: &Arc<Shared>, slot: &Arc<Slot>, hands: Arc<dyn Hands>, place: Pl
     shared.parts.places.again();
     let look = *lock(&shared.look);
     let alts = vec![Key::Left, Key::Right, Key::Up, Key::Char('d')];
-    let options = Options { title: "Files".into(), size: shared.kept().size, least: LEAST, look, alts, ..Options::default() };
+    let options = Options { title: "Files".into(), size: shared.kept().size, least: LEAST, look, alts, clipboard: true, ..Options::default() };
     let window = Window::new(&gfx, options, Page::new(shared.clone(), slot.clone(), hands, place))?;
     *lock(&slot.window) = Some(window.handle());
+    if let Err(e) = window.take_files() {
+        eprintln!("Files cannot be let go over the window: {}", e.message());
+    }
     // The look may have changed since it was read.
     window.handle().look(*lock(&shared.look));
     window.show();

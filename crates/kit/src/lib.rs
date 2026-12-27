@@ -11,7 +11,7 @@
 //! Windows look as the bar says in the topic `core/look`, and like the settings of Windows without a bar. A module subscribes to
 //! it and hands on what comes: `window.look(Look::read(data))`, see [`window::Handle::look`].
 //!
-//! [`window::Window`] is an ordinary window around all this, and [`dropped::Files`] lets it take files, and with [`out`] they leave it. [`offscreen::picture`] gives the same as pixels, for tests.
+//! [`window::Window`] is an ordinary window around all this, [`window::Window::take_files`] or [`dropped::Files`] lets it take files, and with [`out`] they leave it. [`offscreen::picture`] gives the same as pixels, for tests.
 mod cells;
 mod controls;
 pub mod dropped;

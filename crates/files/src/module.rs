@@ -7,6 +7,7 @@ use crate::places;
 use crate::seen::{Place, Shortcut, Sign, Told};
 use crate::window::{Parts, Shared};
 use crate::words::{plain, steady};
+use crate::work::{Job, State, Task, Work};
 use crate::{lock, page::Hands};
 use mantel_protocol::item::*;
 use mantel_protocol::message::{code, ItemRef, Stop};
@@ -26,7 +27,27 @@ const FOUND: usize = 6;
 
 /// What the windows are made of. The one place that names the real parts.
 fn parts(told: Told) -> Parts {
-    Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(places::Real::new(told)), pictures: Box::new(|told| Arc::new(pictures::Real::new(told))) }
+    Parts { disk: Arc::new(disk::Real::new()), places: Arc::new(places::Real::new(told)), pictures: Box::new(|told| Arc::new(pictures::Real::new(told))), work: Arc::new(NoWork) }
+}
+/// Until the real one is here, which is made beside this: every job says that it is not.
+struct NoWork;
+impl Work for NoWork {
+    fn begin(&self, _: Job, _: isize, _: Told) -> Box<dyn Task> {
+        struct Not;
+        impl Task for Not {
+            fn state(&self) -> State {
+                State::Failed("This cannot be done yet.".into())
+            }
+            fn stop(&self) {}
+        }
+        Box::new(Not)
+    }
+    fn last(&self) -> Option<String> {
+        None
+    }
+    fn undo(&self, _: isize, _: Told) -> Option<Box<dyn Task>> {
+        None
+    }
 }
 
 fn glyph(s: Sign) -> &'static str {
@@ -267,7 +288,12 @@ mod tests {
     #[test]
     fn it_opens_whole_paths_only() {
         let told = Arc::new(out::Told::default());
-        let shared = Shared::new(None, |_| Parts { disk: Arc::new(made::Folders::default()), places: Arc::new(made::Fixed::some()), pictures: Box::new(|_| Arc::new(made::Blind)) });
+        let shared = Shared::new(None, |_| Parts {
+            disk: Arc::new(made::Folders::default()),
+            places: Arc::new(made::Fixed::some()),
+            pictures: Box::new(|_| Arc::new(made::Blind)),
+            work: Arc::new(made::Works::default()),
+        });
         let side = Side::new(shared, told.clone(), channel().0);
         for ok in [json!({}), json!({ "folder": r"C:\Harbour\" }), json!({ "folder": r"C:\100%\%TEMP%" })] {
             assert!(matches!(side.open(&ok), Outcome::Ok { .. }), "{ok}");

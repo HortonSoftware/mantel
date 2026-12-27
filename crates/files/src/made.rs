@@ -1,6 +1,7 @@
 //! Made-up folders, places and pictures, for tests and for pictures of the window. No disk is touched.
 use crate::lock;
 use crate::seen::*;
+use crate::work::{Job, State, Task, Work};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -126,5 +127,102 @@ impl Pictures for Blind {
     fn want(&self, _: Vec<Want>) {}
     fn get(&self, _: &Want) -> Option<Arc<Pixels>> {
         None
+    }
+}
+
+#[derive(Default)]
+struct Asked {
+    jobs: Vec<Job>,
+    /// With whether it was stopped, and what it can be taken back as.
+    all: Vec<(State, bool, Option<String>, Told)>,
+    last: Vec<(u64, String)>,
+    undone: Vec<String>,
+    count: u64,
+}
+/// Does nothing to any file. It writes down what it was asked for, and a test says what becomes of it.
+#[derive(Clone, Default)]
+pub struct Works(Arc<Mutex<Asked>>);
+struct One(Works, usize);
+impl Works {
+    /// Since the last time.
+    pub fn asked(&self) -> Vec<Job> {
+        std::mem::take(&mut lock(&self.0).jobs)
+    }
+    pub fn undone(&self) -> Vec<String> {
+        std::mem::take(&mut lock(&self.0).undone)
+    }
+    /// How many were begun, and how many of them were stopped by the person.
+    pub fn count(&self) -> (usize, usize) {
+        let a = lock(&self.0);
+        (a.all.len(), a.all.iter().filter(|o| o.1).count())
+    }
+    /// Of the one that was begun last.
+    pub fn say(&self, state: State) {
+        let i = lock(&self.0).all.len() - 1;
+        self.say_of(i, state)
+    }
+    pub fn say_of(&self, i: usize, state: State) {
+        let told = {
+            let mut a = lock(&self.0);
+            if matches!(state, State::Done(_) | State::Stopped(_)) {
+                if let Some(words) = a.all[i].2.take() {
+                    a.count += 1;
+                    let n = a.count;
+                    a.last.push((n, words));
+                }
+            }
+            a.all[i].0 = state;
+            a.all[i].3.clone()
+        };
+        told();
+    }
+    /// It is done, and this is new.
+    pub fn done(&self, new: &[&str]) {
+        self.say(State::Done(new.iter().map(PathBuf::from).collect()))
+    }
+    fn new(&self, words: Option<String>, told: Told) -> Box<dyn Task> {
+        let mut a = lock(&self.0);
+        a.all.push((State::Going(None), false, words, told));
+        Box::new(One(self.clone(), a.all.len() - 1))
+    }
+}
+impl Work for Works {
+    fn begin(&self, job: Job, _: isize, told: Told) -> Box<dyn Task> {
+        let of = |what: &[PathBuf]| match what {
+            [p] => format!("\u{201c}{}\u{201d}", p.file_name().unwrap_or_default().to_string_lossy()),
+            _ => format!("{} items", what.len()),
+        };
+        let words = match &job {
+            Job::Copy { what, .. } => Some(format!("Copy of {}", of(what))),
+            Job::Move { what, .. } => Some(format!("Move of {}", of(what))),
+            Job::Recycle(what) => Some(format!("Delete of {}", of(what))),
+            Job::Rename { what, .. } => Some(format!("Rename of {}", of(std::slice::from_ref(what)))),
+            Job::Folder { name, .. } => Some(format!("New folder \u{201c}{}\u{201d}", name.to_string_lossy())),
+            Job::Erase(_) => None,
+        };
+        lock(&self.0).jobs.push(job);
+        self.new(words, told)
+    }
+    fn last(&self) -> Option<String> {
+        lock(&self.0).last.last().map(|l| l.1.clone())
+    }
+    fn which(&self) -> Option<u64> {
+        lock(&self.0).last.last().map(|l| l.0)
+    }
+    fn undo(&self, _: isize, told: Told) -> Option<Box<dyn Task>> {
+        {
+            let mut a = lock(&self.0);
+            let (_, words) = a.last.pop()?;
+            a.undone.push(words);
+        }
+        Some(self.new(None, told))
+    }
+}
+impl Task for One {
+    fn state(&self) -> State {
+        lock(&self.0 .0).all[self.1].0.clone()
+    }
+    fn stop(&self) {
+        lock(&self.0 .0).all[self.1].1 = true;
     }
 }

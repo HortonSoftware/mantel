@@ -86,6 +86,8 @@ pub struct Spot<A> {
     pub secret: bool,
     /// Can be pulled out of the window, see [`crate::window::App::drag`].
     pub drags: bool,
+    /// The part by which it is taken for that; pulling at any other draws a frame. `None`: all of it.
+    pub grip: Option<Rect>,
     /// The list, choice or menu it is a part of, and its place there. The Tab key stops once per group.
     pub group: Option<Id>,
     pub index: usize,
