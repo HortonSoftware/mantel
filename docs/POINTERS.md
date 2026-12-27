@@ -1,0 +1,42 @@
+# Mouse pointers
+
+A module with a set of pointers of our own: white, black or the accent of the bar, in the size that is set in Windows or one of three others. It is off until the person switches it on, in its window or in the settings.
+
+All seventeen are described in code (`shapes.rs`) as outlines, and drawn for the size and scaling that is needed. None is a picture that is scaled. Each has its body in one colour and a line around it in the other, so that one of the two is seen on any ground.
+
+## They never outlast the module
+
+They are set with `SetSystemCursor`, which lasts until the end of the session, and nothing is written into the registry. Signing out always brings the old ones back.
+
+| When | What puts those of the person back (`SPI_SETCURSORS`) |
+| --- | --- |
+| Switched off, stopped, or Core ends | The module |
+| The module crashes or is ended by force | A helper, `mantel-pointers --mind`. It is outside Core's job, is there before the first pointer changes, and sleeps until its input ends |
+| The helper is ended | The module starts another one. If that ends at once as well, the module puts them back |
+| Both are ended by force | The next start of the module, which finds a mark in its folder |
+
+If the helper cannot start, nothing is changed, and if ours are there already, they are taken back.
+
+## When they are not used
+
+- A contrast theme is on.
+- A pointer style or colour is chosen in the accessibility settings of Windows (`CursorType` is not 0; that 0 is the plain white one is our understanding, Windows does not document it). The size alone does not count, it is followed.
+- The session is a remote one. Each step of a pointer that moves would go over the line.
+
+The window says which, and those of the person are there meanwhile. A pointer scheme from the old control panel is replaced.
+
+## Following changes
+
+Nothing is asked at intervals. A window that is never shown gets the messages of Windows about settings, colours, screens, sleep and the session, and two places in the registry wake the module when something is written there. A quarter of a second later the pointers are set again, if Windows may have put its own back, or drawn anew.
+
+Windows is told not to scale them (`SetThreadCursorCreationScaling`, Windows 11). Only if screens have different scaling does the module hear the mouse move, look at most five times a second where it is, and draw the set for that screen. While the mouse lies still, it sleeps.
+
+A game or program that shows a pointer of its own does so as before. One that replaces those of the system keeps them until the next change that is heard.
+
+## Trying it
+
+`cargo run -p mantel-pointers --example pointers-sheet` draws the set at 100 to 300 percent on several grounds, and enlarged with its hot spots. `--example pointers-window` draws the window. Neither changes a pointer.
+
+With `MANTEL_TEST=1` everything runs and no pointer is changed. Tests never call `SetSystemCursor` or `SystemParametersInfo`: both act on the whole session, also from a hidden desktop.
+
+Not tried yet, because only a real session shows it: how the pointers look in it, whether Windows takes the ones for pen, person, pin and help (its documentation does not name them; if not, those stay as they are), screens with different scaling, and sleep.

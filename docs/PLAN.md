@@ -20,6 +20,8 @@ One program to look at, separate modules underneath. For one person first. Toru 
 3. At the same time:
    - Capture: the [prototype](CAPTURE.md) was tried by hand on 2026-12-26 and its look and feel stay. Drawing, the [library](LIBRARY.md), and [recording and replay](RECORDING.md) are built, not yet seen live.
    - [Google](GOOGLE.md): sign-in, Calendar, Tasks and Gmail are built against a made-up server, not yet tried with a real account.
+   - Notifications: cards and history for modules, and the [phone](PHONE.md) as far as its test over night.
+4. [Sending files](SEND.md) and the [auto clicker](CLICKER.md) are built, not yet tried by hand. So are [mouse pointers of our own](POINTERS.md), which are off until switched on.
    - Notifications: cards and history for modules, and the [phone](PHONE.md) as far as its test over night. It also answers messages, rings the phone and shares copied text; not yet tried with a real one.
 4. [Sending files](SEND.md) and the [auto clicker](CLICKER.md) are built, not yet tried by hand.
    - [Discord](DISCORD.md): a call as a pill is built against a made-up Discord. Whether Discord opens its calls to an application without approval shows only when a person tries.

@@ -1,0 +1,165 @@
+//! The window: whether they are used, what they look like, their colour and size.
+use crate::app::Face;
+use crate::draw::draw;
+use crate::plan::*;
+use crate::shapes::{Shape, ALL};
+use mantel_kit::compose::Bitmap;
+use mantel_kit::shapes::{rect, Rect};
+use mantel_kit::window::{App, Handle};
+use mantel_kit::{Act, Button, Corner, Fill, Height, Ink, Space, State as Ui_, Tone, Type, Ui, Value};
+use mantel_protocol::{json, Value as Json};
+use std::cell::RefCell;
+use std::rc::Rc;
+use windows::core::w;
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+pub const SIZE: (f32, f32) = (420.0, 456.0);
+const ACROSS: usize = 6;
+/// The largest they are shown here, in units.
+const MOST: f32 = 64.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Do {
+    On,
+    Colour,
+    Size,
+    Windows,
+}
+/// Has a setting kept, by its name in the manifest.
+type Keep = Box<dyn Fn(&str, Json)>;
+
+pub struct Page {
+    face: Rc<RefCell<Face>>,
+    keep: Keep,
+    closed: Box<dyn Fn()>,
+    /// The pictures, for the look and size that they were drawn for.
+    drawn: Option<(Look, Vec<Rc<Bitmap>>)>,
+}
+impl Page {
+    pub fn new(face: Rc<RefCell<Face>>, keep: Keep, closed: Box<dyn Fn()>) -> Page {
+        Page { face, keep, closed, drawn: None }
+    }
+    /// So many pixels to a side.
+    fn pictures(&mut self, look: Look) -> &[Rc<Bitmap>] {
+        if self.drawn.as_ref().is_none_or(|d| d.0 != look) {
+            let one = |s: Shape| {
+                let i = draw(s, look.size, look.colours, true).remove(0);
+                Bitmap::new(i.size, i.size, i.multiplied())
+            };
+            self.drawn = Some((look, ALL.map(one).into()));
+        }
+        self.drawn.as_ref().map_or(&[], |d| &d.1)
+    }
+    pub fn draw(&mut self, ui: &mut Ui<Do>, area: Rect) {
+        let face = self.face.borrow().clone();
+        let t = *ui.t;
+        let (edge, gap) = (t.space(Space::Edge), t.space(Space::Gap));
+        let mut a = rect(area.x + edge, area.y, area.w - 2.0 * edge, area.h - edge);
+
+        let line = a.cut_top(t.height(Height::Control));
+        let name = "Use these pointers";
+        ui.text(rect(line.x + 4.0, line.y, line.w - 4.0 - ui.switch_size().0, line.h), name, Type::Body, Ink::Text);
+        ui.switch("on", line, name, face.settings.on, false, Do::On);
+        a.cut_top(gap);
+
+        // From the bottom, so that the pictures get the room that is left.
+        for (id, name, options, chosen, act) in
+            [("size", "Size", SIZES.map(|s| s.2).to_vec(), face.settings.size as usize, Do::Size), ("colour", "Colour", COLOURS.map(|c| c.2).to_vec(), face.settings.colour as usize, Do::Colour)]
+        {
+            let mut line = a.cut_bottom(t.height(Height::Choice));
+            let word = line.cut_left(ui.width("Colour", Type::Body) + gap + 4.0);
+            ui.text(rect(word.x + 4.0, word.y, word.w - 4.0, word.h), name, Type::Body, Ink::Text);
+            ui.choice(id, line, name, &options, chosen, act);
+            a.cut_bottom(gap);
+        }
+        match (&face.trouble, face.state) {
+            (Some(why), _) => {
+                ui.note(&mut a, Tone::Bad, why);
+                a.cut_top(gap);
+            }
+            (None, State::Away(why)) => {
+                let b = Button::new("Settings");
+                let mut line = a;
+                let end = line.cut_right(if why == Why::Own { ui.button_width(&b) } else { 0.0 });
+                if why == Why::Own {
+                    line.cut_right(t.space(Space::Tight));
+                }
+                let from = line.y;
+                ui.note(&mut line, Tone::Neutral, why.text());
+                let r = a.cut_top(line.y - from);
+                if why == Why::Own {
+                    let h = t.height(Height::Control);
+                    ui.button("windows", rect(end.x, r.cy() - h / 2.0, end.w, h), b, Do::Windows);
+                }
+                a.cut_top(gap);
+            }
+            _ => {}
+        }
+        ui.surface(a, Corner::Card, Fill::Card);
+        ui.picture("set", a, "The pointers");
+        let k = ui.scale();
+        let rows = ALL.len().div_ceil(ACROSS);
+        let (w, h) = ((a.w - 2.0 * gap) / ACROSS as f32, (a.h - 2.0 * gap) / rows as f32);
+        // As large as they are on this screen, as long as there is room.
+        let size = match face.settings.size {
+            Size::Windows => face.look.size as f32 / k,
+            Size::Normal => 32.0,
+            Size::Large => 48.0,
+            Size::Larger => 64.0,
+        };
+        let px = (size.min(MOST).min(w).min(h).max(16.0) * k).round();
+        let all: Vec<_> = self.pictures(Look { size: px as u32, still: true, ..face.look }).to_vec();
+        ui.paint(|p| {
+            for (i, b) in all.iter().enumerate() {
+                let (x, y) = (a.x + gap + w * ((i % ACROSS) as f32 + 0.5), a.y + gap + h * ((i / ACROSS) as f32 + 0.5));
+                // On whole pixels, as on the screen.
+                let whole = |v: f32| (v * k - px / 2.0).round() / k;
+                p.image(b, rect(whole(x), whole(y), px / k, px / k), 0.0, 1.0);
+            }
+        });
+    }
+    fn done(&mut self, d: Do, v: Option<Value>) {
+        match (d, v) {
+            (Do::On, Some(Value::On(on))) => (self.keep)("on", json!(on)),
+            (Do::Colour, Some(Value::Pick(i))) => (self.keep)("colour", json!(COLOURS[i.min(2)].1)),
+            (Do::Size, Some(Value::Pick(i))) => (self.keep)("size", json!(SIZES[i.min(3)].1)),
+            // SAFETY: opens a page of the settings of Windows; the texts are ours.
+            (Do::Windows, _) => unsafe {
+                ShellExecuteW(None, w!("open"), w!("ms-settings:easeofaccess-mousepointer"), None, None, SW_SHOWNORMAL);
+            },
+            _ => {}
+        }
+    }
+}
+impl App for Page {
+    type Action = Do;
+    fn view(&mut self, ui: &mut Ui<Do>, area: Rect) {
+        self.draw(ui, area);
+    }
+    fn act(&mut self, act: Act<Do>, _: &mut Ui_, _: Handle) {
+        self.done(act.action, act.value);
+    }
+    fn closed(&mut self) {
+        (self.closed)();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_chosen_is_what_the_manifest_calls_it() {
+        let s = Settings::default();
+        let face = Face { settings: s, state: State::Off, look: look(&s, &Facts::default()), trouble: None };
+        let kept: Rc<RefCell<Vec<(String, Json)>>> = Rc::default();
+        let to = kept.clone();
+        let mut p = Page::new(Rc::new(RefCell::new(face)), Box::new(move |k, v| to.borrow_mut().push((k.into(), v))), Box::new(|| {}));
+        p.done(Do::On, Some(Value::On(true)));
+        p.done(Do::Colour, Some(Value::Pick(2)));
+        p.done(Do::Size, Some(Value::Pick(3)));
+        let all: Json = kept.borrow().iter().cloned().collect::<mantel_protocol::Map<_, _>>().into();
+        assert_eq!(Settings::read(&all), Settings { on: true, colour: Colour::Accent, size: Size::Larger });
+    }
+}
