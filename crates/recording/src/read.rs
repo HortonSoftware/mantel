@@ -1,0 +1,249 @@
+//! Reads videos back: for the small pictures, for encoding a part again, and for the tests, which look at what really is in a file.
+use crate::video::{contents, SECOND};
+use std::path::Path;
+use windows::core::*;
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Form {
+    /// Blue, green, red.
+    Colours,
+    /// As encoders take it.
+    Nv12,
+}
+pub struct Frame {
+    pub time: i64,
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<u8>,
+}
+
+pub struct Reader {
+    r: IMFSourceReader,
+    form: Form,
+    w: u32,
+    h: u32,
+    /// Lines in memory, which can be more than are seen.
+    lines: u32,
+    /// From one line to the next.
+    pitch: i32,
+}
+const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+
+fn open(path: &Path, processing: bool) -> Result<IMFSourceReader> {
+    crate::gpu::media()?;
+    unsafe {
+        let mut a = None;
+        MFCreateAttributes(&mut a, 1)?;
+        let a = a.ok_or_else(Error::empty)?;
+        a.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, processing as u32)?;
+        let r = MFCreateSourceReaderFromURL(&HSTRING::from(path), &a)?;
+        r.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        Ok(r)
+    }
+}
+fn halves(v: u64) -> (u32, u32) {
+    ((v >> 32) as u32, v as u32)
+}
+
+impl Reader {
+    pub fn video(path: &Path, form: Form) -> Result<Reader> {
+        unsafe {
+            let r = open(path, form == Form::Colours)?;
+            r.SetStreamSelection(VIDEO, true)?;
+            let (w, h) = halves(r.GetNativeMediaType(VIDEO, 0)?.GetUINT64(&MF_MT_FRAME_SIZE)?);
+            let t = MFCreateMediaType()?;
+            t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            t.SetGUID(&MF_MT_SUBTYPE, if form == Form::Colours { &MFVideoFormat_RGB32 } else { &MFVideoFormat_NV12 })?;
+            r.SetCurrentMediaType(VIDEO, None, &t)?;
+            let mut out = Reader { r, form, w, h, lines: h, pitch: 0 };
+            out.shape()?;
+            Ok(out)
+        }
+    }
+    fn shape(&mut self) -> Result<()> {
+        unsafe {
+            let t = self.r.GetCurrentMediaType(VIDEO)?;
+            let (w, h) = halves(t.GetUINT64(&MF_MT_FRAME_SIZE)?);
+            self.lines = h;
+            let plain = w as i32 * if self.form == Form::Colours { 4 } else { 1 };
+            self.pitch = t.GetUINT32(&MF_MT_DEFAULT_STRIDE).map_or(plain, |v| v as i32);
+        }
+        Ok(())
+    }
+    /// Goes on from the key before this moment.
+    pub fn seek(&mut self, time: i64) -> Result<()> {
+        unsafe { self.r.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(time.max(0))) }
+    }
+    pub fn next(&mut self) -> Result<Option<Frame>> {
+        unsafe {
+            loop {
+                let (mut flags, mut time, mut sample) = (0, 0, None);
+                self.r.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    return Ok(None);
+                }
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    self.shape()?;
+                }
+                if let Some(s) = sample {
+                    return Ok(Some(Frame { time, w: self.w, h: self.h, px: self.pixels(&s)? }));
+                }
+            }
+        }
+    }
+    fn pixels(&self, s: &IMFSample) -> Result<Vec<u8>> {
+        unsafe {
+            let b = s.ConvertToContiguousBuffer()?;
+            let two: Result<IMF2DBuffer> = b.cast();
+            let (mut at, mut pitch) = (std::ptr::null_mut(), self.pitch);
+            match &two {
+                Ok(two) => two.Lock2D(&mut at, &mut pitch)?,
+                Err(_) => {
+                    b.Lock(&mut at, None, None)?;
+                    if pitch < 0 {
+                        // The last line comes first.
+                        at = at.offset(-(pitch as isize) * (self.lines as isize - 1));
+                    }
+                }
+            }
+            let row = self.w as usize * if self.form == Form::Colours { 4 } else { 1 };
+            let mut out = Vec::with_capacity(row * self.h as usize * 3 / 2);
+            let mut lines = |from: usize, n: u32| (0..n as usize).for_each(|y| out.extend_from_slice(std::slice::from_raw_parts(at.offset((from + y) as isize * pitch as isize), row)));
+            lines(0, self.h);
+            if self.form == Form::Nv12 {
+                lines(self.lines as usize, self.h / 2);
+            }
+            match &two {
+                Ok(two) => two.Unlock2D()?,
+                Err(_) => b.Unlock()?,
+            }
+            Ok(out)
+        }
+    }
+    /// The picture that is seen at a moment.
+    pub fn at(&mut self, time: i64) -> Result<Option<Frame>> {
+        self.seek(time)?;
+        let mut last = None;
+        while let Some(f) = self.next()? {
+            if f.time > time + SECOND / 1000 {
+                return Ok(last.or(Some(f)));
+            }
+            last = Some(f);
+        }
+        Ok(last)
+    }
+}
+
+/// One track with sound, decoded: left and right in turn, from the start of the file on.
+pub fn sound(path: &Path, track: u32) -> Result<Vec<f32>> {
+    unsafe {
+        let r = open(path, false)?;
+        // Windows counts the tracks in an order of its own, but those with sound among themselves as in the file.
+        let is = |i: u32| r.GetNativeMediaType(i, 0).and_then(|t| t.GetGUID(&MF_MT_MAJOR_TYPE)).is_ok_and(|g| g == MFMediaType_Audio);
+        let i = (0..16).filter(|i| is(*i)).nth(track as usize).ok_or_else(Error::empty)?;
+        r.SetStreamSelection(i, true)?;
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
+        r.SetCurrentMediaType(i, None, &t)?;
+        let mut out: Vec<f32> = vec![];
+        loop {
+            let (mut flags, mut time, mut sample) = (0, 0i64, None);
+            r.ReadSample(i, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+            if let Some(s) = sample {
+                // Where the file says it belongs, not merely behind the one before.
+                let at = ((time as f64 * 48_000.0 / SECOND as f64).round() as usize) * 2;
+                if at > out.len() {
+                    out.resize(at, 0.0);
+                }
+                out.extend(contents(&s)?.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())));
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                return Ok(out);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::aac::*;
+    use crate::gpu::Gpu;
+    use crate::mp4::*;
+    use crate::video::tests::{bar, whole};
+    use crate::video::*;
+    use windows::Win32::Graphics::Direct3D::*;
+
+    pub struct Folder(pub std::path::PathBuf);
+    impl Folder {
+        pub fn new(name: &str) -> Folder {
+            let p = std::env::temp_dir().join(format!("mantel-recording-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Folder(p)
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    /// Which of the pictures of `bar` this is, for the first ones.
+    pub fn number(f: &Frame) -> u32 {
+        let row = f.h as usize / 2 * f.w as usize;
+        let lit: Vec<usize> = (0..f.w as usize).filter(|x| f.px[(row + x) * 4 + 2] > 160).collect();
+        assert!((14..=18).contains(&lit.len()), "{lit:?}");
+        assert!(f.px[(f.w * 4 - 4) as usize] + 40 < f.px[f.px.len() - 4], "it stands on its head");
+        (lit[0] as u32 + 4) / 8
+    }
+    /// Where the first loud sound is.
+    pub fn onset(s: &[f32], from: usize) -> usize {
+        s.iter().skip(from * 2).position(|v| v.abs() > 0.25).unwrap() / 2 + from
+    }
+
+    #[test]
+    fn what_was_encoded_comes_back_at_its_time() {
+        let dir = Folder::new("back");
+        let gpu = Gpu::new(D3D_DRIVER_TYPE_WARP).unwrap();
+        let mut line = Line::new(|t| Encoder::processor(&gpu, Shape { w: 320, h: 180, fps: 30 }, t)).unwrap();
+        for i in 0..30 {
+            line.put(&gpu, Input::Draws(&whole(&bar(&gpu, 320, 180, i))), i as i64 * SECOND / 30, i == 0).unwrap();
+        }
+        let (packets, config) = line.end().unwrap();
+        let mut aac = Aac::new().unwrap();
+        // Silence, and half a second in a tone.
+        let pcm: Vec<f32> = (0..48_000 * 2).map(|i| if i / 2 >= 24_000 { ((i / 2) as f32 * 0.2).sin() * 0.8 } else { 0.0 }).collect();
+        let mut sound = aac.put(&pcm).unwrap();
+        sound.extend(aac.end().unwrap());
+        let path = dir.0.join("a.mp4");
+        let file = std::fs::File::options().read(true).write(true).create_new(true).open(&path).unwrap();
+        let tracks = vec![
+            Track { kind: Kind::Video { w: 320, h: 180 }, name: "Screen".into(), config, main: true },
+            Track { kind: Kind::Sound, name: "All sound".into(), config: CONFIG.to_vec(), main: true },
+        ];
+        let mut w = Writer::new(file, tracks).unwrap();
+        let (mut v, mut s) = (Part::new(0), Part::new(1));
+        packets.iter().for_each(|p| v.add(&p.data, 3000, p.key));
+        sound.iter().for_each(|p| s.add(p, 1024, true));
+        w.add(&[v, s]).unwrap();
+        {
+            let mut r = Reader::video(&path, Form::Colours).unwrap();
+            for i in 0..30 {
+                let f = r.next().unwrap().unwrap();
+                assert_eq!((f.w, f.h, number(&f)), (320, 180, i), "while it grows");
+                assert!((f.time - i as i64 * SECOND / 30).abs() < 200);
+            }
+            assert!(r.next().unwrap().is_none());
+        }
+        w.finish().unwrap();
+        let mut r = Reader::video(&path, Form::Colours).unwrap();
+        assert_eq!((0..).map_while(|_| r.next().unwrap()).map(|f| number(&f)).collect::<Vec<_>>(), (0..30).collect::<Vec<_>>());
+        assert_eq!(number(&r.at(SECOND / 2 + 1000).unwrap().unwrap()), 15);
+        let pcm = super::sound(&path, 0).unwrap();
+        assert_eq!(sound.len(), 46, "whole packets only");
+        assert!(onset(&pcm, 0).abs_diff(24_000) < 8);
+    }
+}
