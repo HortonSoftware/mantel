@@ -12,6 +12,8 @@ use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 
 const LIST: &str = "index.json";
+/// What every name begins with.
+const NAME: &str = "Capture ";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
@@ -50,6 +52,13 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 impl Store {
     pub fn open(folder: &Path) -> io::Result<Store> {
         fs::create_dir_all(folder)?;
+        // Half of a file, from a program that was ended while it wrote. Only names that are given here are touched.
+        for f in fs::read_dir(folder)?.flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if name == format!("{LIST}.new") || (name.starts_with(NAME) && name.ends_with(".png.new")) {
+                let _ = fs::remove_file(f.path());
+            }
+        }
         let path = folder.join(LIST);
         let read = fs::read(&path).ok().map(|b| serde_json::from_slice::<List>(&b));
         if let Some(Err(_)) = read {
@@ -114,7 +123,8 @@ impl Store {
         write(&self.path(&e), file)?;
         self.list.next += 1;
         self.list.pictures.push(e.clone());
-        self.keep()?;
+        // The picture is there. Without the list it is found again, and saying that it failed would have it saved twice.
+        let _ = self.keep();
         Ok(e)
     }
     /// False if there is no such picture.
@@ -156,7 +166,7 @@ pub fn name(time: u64) -> String {
 }
 fn named(t: SYSTEMTIME) -> String {
     let (h, half) = twelve(t.wHour);
-    format!("Capture {}-{:02}-{:02} at {h}.{:02}.{:02} {half}", t.wYear, t.wMonth, t.wDay, t.wMinute, t.wSecond)
+    format!("{NAME}{}-{:02}-{:02} at {h}.{:02}.{:02} {half}", t.wYear, t.wMonth, t.wDay, t.wMinute, t.wSecond)
 }
 /// "4:00 PM", with the day in front if it was not today.
 pub fn when(time: u64) -> String {
@@ -216,6 +226,27 @@ mod tests {
         assert!(folder.join("index.broken.json").exists());
         let left: Vec<_> = fs::read_dir(&folder).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().ends_with(".new")).collect();
         assert!(left.is_empty(), "nothing half written stays");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+    #[test]
+    fn halves_of_files_go_when_the_store_opens() {
+        let folder = scratch("halves");
+        fs::create_dir_all(&folder).unwrap();
+        for f in ["Capture 2026-03-09 at 4.00.05 PM.png.new", "index.json.new", "harbour.png.new"] {
+            fs::write(folder.join(f), b"half").unwrap();
+        }
+        assert!(Store::open(&folder).unwrap().last().is_none());
+        let left: Vec<_> = fs::read_dir(&folder).unwrap().flatten().map(|f| f.file_name()).collect();
+        assert_eq!(left, ["harbour.png.new"], "that one is somebody else's");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+    #[test]
+    fn a_picture_that_is_there_counts_as_saved_without_the_list() {
+        let folder = scratch("no-list");
+        let mut s = Store::open(&folder).unwrap();
+        fs::create_dir(folder.join(LIST)).unwrap();
+        let e = s.add_file(2, 1, &small(), 1_790_000_000_000).unwrap();
+        assert!(s.path(&e).is_file());
         fs::remove_dir_all(&folder).unwrap();
     }
     #[test]
