@@ -50,6 +50,8 @@ pub(crate) enum Ask {
     Scan(Reply),
     Quit(Option<Reply>),
     Shortcut(ShortcutInput, Reply),
+    /// Somebody else has heard the keys. Answered before the command has done anything.
+    Press(ShortcutInput, Reply),
     /// Try those again that others had.
     Shortcuts(Reply),
     /// The keys with this number.
@@ -207,6 +209,13 @@ impl Supervisor {
                 Err(ChooseError::Unfit(why)) => Outcome::failed("bad_input", format!("These keys cannot be used: {why}.")),
                 Err(ChooseError::Io(e)) => Outcome::failed("disk", format!("It could not be written: {e}")),
             }),
+            Ask::Press(i, reply) => {
+                let press = self.shortcuts.press(&i.module, &i.shortcut);
+                reply.finish(match press.map(|p| self.shared.press(p)) {
+                    Some(_) => Outcome::ok(serde_json::Value::Null),
+                    None => Outcome::failed("no_shortcut", "There is no such shortcut, or it has no keys now."),
+                });
+            }
             Ask::Shortcuts(reply) => {
                 self.shortcuts.retry();
                 self.say_shortcuts();

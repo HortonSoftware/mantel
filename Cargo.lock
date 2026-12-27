@@ -815,6 +815,7 @@ version = "0.6.0"
 name = "smooth-platform"
 version = "0.6.0"
 dependencies = [
+ "mantel-hub",
  "smooth-core",
  "windows",
  "windows-collections",

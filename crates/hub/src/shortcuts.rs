@@ -226,6 +226,11 @@ impl Shortcuts {
         Some(Press { module: id.clone(), title: s.title.clone(), command: s.command.clone(), input: s.input.clone() })
     }
 
+    /// The same without the keys. Only for one that has them, so that nothing else can be reached this way.
+    pub fn press(&self, module: &str, id: &str) -> Option<Press> {
+        self.pressed(self.modules.get(module)?.all.iter().find(|s| s.id == id)?.number?)
+    }
+
     /// How things are, for everybody.
     pub fn all(&self) -> names::Shortcuts {
         let status = |id: &str, m: &Module, s: &One| {
@@ -354,8 +359,11 @@ mod tests {
         assert_eq!((p.module.as_str(), p.command.as_str()), ("camera", "shoot"));
         assert_eq!(d.made.0.lock().unwrap().1, [77], "it may come to the front");
 
+        assert_eq!(d.s.press("camera", "shoot").unwrap().command, "shoot");
+        assert!(d.s.press("camera", "wipe").is_none() && d.s.press("clock", "shoot").is_none());
+
         d.s.rest("camera");
-        assert!(d.made.ours().is_empty() && d.s.pressed(n).is_none());
+        assert!(d.made.ours().is_empty() && d.s.pressed(n).is_none() && d.s.press("camera", "shoot").is_none());
         d.s.unwant("camera");
         assert_eq!(d.at("camera"), is("Ctrl+Shift+S", ShortcutState::Off));
         d.s.on("camera", 78);
@@ -410,6 +418,21 @@ mod tests {
         d.s.choose("camera", "shoot", None).unwrap();
         assert_eq!(d.at("camera"), is("Ctrl+Shift+S", ShortcutState::On));
         assert_eq!(std::fs::read_to_string(d.folder.join("shortcuts.json")).unwrap(), "{}");
+    }
+
+    #[test]
+    fn shortcut_with_another_default_leaves_the_choice_of_the_person() {
+        let mut d = Desk::new("default");
+        for (chosen, then) in [(None, "Win+Shift+S"), (Some("Ctrl+Alt+P"), "Ctrl+Alt+P")] {
+            d.begin(&[("camera", "Ctrl+Shift+S")]);
+            d.s.choose("camera", "shoot", chosen).unwrap();
+            d.again();
+            d.begin(&[("camera", "Win+Shift+S")]);
+            d.s.on("camera", 1);
+            assert_eq!(d.at("camera"), is(then, ShortcutState::On));
+            assert_eq!(d.made.ours(), HashSet::from([then.to_string()]), "Ctrl+Shift+S goes to others");
+            d.again();
+        }
     }
 
     #[test]

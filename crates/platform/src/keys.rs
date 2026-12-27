@@ -737,4 +737,153 @@ mod tests {
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }
+
+    /// Our hook and that of Core on one keyboard, and Windows behind them.
+    struct Both {
+        /// The one installed last is called first.
+        ours_first: bool,
+        ours: Machine,
+        core: mantel_hub::hook::Machine,
+        on: On,
+        now: u32,
+        held: std::collections::HashSet<u16>,
+        /// Windows has seen Win go down, and no other key since. Shift does not count here, to be on the safe side.
+        alone: bool,
+        start: bool,
+        snipping_tool: bool,
+        letters: usize,
+        fired: usize,
+        keys: Vec<Key>,
+    }
+    impl Both {
+        fn new(ours_first: bool, on: On) -> Both {
+            let (ours, core) = (Machine::default(), Default::default());
+            Both { ours_first, ours, core, on, now: 0, held: Default::default(), alone: false, start: false, snipping_tool: false, letters: 0, fired: 0, keys: vec![] }
+        }
+        fn holds(&self, k: VIRTUAL_KEY) -> bool {
+            let sides = match k {
+                VK_SHIFT => [VK_LSHIFT, VK_RSHIFT],
+                VK_CONTROL => [VK_LCONTROL, VK_RCONTROL],
+                VK_MENU => [VK_LMENU, VK_RMENU],
+                k => [k; 2],
+            };
+            sides.iter().any(|k| self.held.contains(&k.0))
+        }
+        fn finger(&mut self, vk: u16, down: bool) {
+            self.now += 40;
+            self.key(vk, down, false, true, true);
+        }
+        /// What a program sends goes past its own hook.
+        fn key(&mut self, vk: u16, down: bool, injected: bool, to_ours: bool, to_core: bool) {
+            for ours in [self.ours_first, !self.ours_first] {
+                let kept = if ours { to_ours && self.at_ours(vk, down, injected) } else { to_core && self.at_core(vk, down) };
+                if kept {
+                    return;
+                }
+            }
+            self.windows(vk, down);
+        }
+        fn at_ours(&mut self, vk: u16, down: bool, injected: bool) -> bool {
+            let win = self.holds(VK_LWIN) || self.holds(VK_RWIN);
+            let held = Held { win, alt: self.holds(VK_MENU), shift: self.holds(VK_SHIFT), ctrl: self.holds(VK_CONTROL) };
+            self.ours.agree(vk, held, self.now);
+            let v = self.ours.step(vk, down, &self.on, self.now, injected);
+            self.keys.extend(v.key);
+            if v.mask && !self.on.deaf {
+                for down in [true, false] {
+                    self.key(0xE8, down, true, false, true);
+                }
+            }
+            v.swallow
+        }
+        fn at_core(&mut self, vk: u16, down: bool) -> bool {
+            use mantel_hub::hook::{Verdict, PRIVATE};
+            let mut core = self.core;
+            let v = core.step(vk, down, self.now, |k| self.holds(k));
+            self.core = core;
+            if v == Verdict::Fire {
+                self.fired += 1;
+                if !self.on.deaf {
+                    for down in [true, false] {
+                        self.key(PRIVATE.0, down, true, true, false);
+                    }
+                }
+            }
+            v != Verdict::Pass
+        }
+        fn windows(&mut self, vk: u16, down: bool) {
+            let win = |s: &Self| s.holds(VK_LWIN) || s.holds(VK_RWIN);
+            match VIRTUAL_KEY(vk) {
+                VK_LWIN | VK_RWIN if down => self.alone |= !win(self),
+                VK_LWIN | VK_RWIN => self.start |= std::mem::take(&mut self.alone),
+                VK_LSHIFT | VK_RSHIFT => {}
+                k => {
+                    self.alone = false;
+                    self.snipping_tool |= down && k == VK_S && win(self) && self.holds(VK_SHIFT);
+                    self.letters += usize::from(down && k == VK_S && !win(self));
+                }
+            }
+            if down {
+                self.held.insert(vk);
+            } else {
+                self.held.remove(&vk);
+            }
+        }
+    }
+    fn in_a_game(deaf: bool) -> On {
+        On { win_only: true, win: false, alt_tab: true, volume: false, clips: false, notes: false, switching: false, deaf }
+    }
+
+    #[test]
+    fn a_picture_with_the_hook_of_core_before_or_behind_ours() {
+        const S: u16 = VK_S.0;
+        for (win, shift) in [(LWIN, VK_LSHIFT.0), (VK_RWIN.0, VK_RSHIFT.0)] {
+            for down in [[win, shift], [shift, win]] {
+                for up in [[win, shift, S], [win, S, shift], [shift, win, S], [shift, S, win], [S, win, shift], [S, shift, win]] {
+                    for ours_first in [true, false] {
+                        for on in [ALL, in_a_game(false), On { win: false, ..ALL }] {
+                            let mut b = Both::new(ours_first, on);
+                            down.iter().for_each(|k| b.finger(*k, true));
+                            (0..3).for_each(|_| b.finger(S, true));
+                            up.iter().for_each(|k| b.finger(*k, false));
+                            let what = format!("{down:?} {up:?}, ours first: {ours_first}");
+                            assert_eq!((b.fired, b.letters, b.keys.len()), (1, 0, 0), "{what}");
+                            assert!(!b.start && !b.snipping_tool && b.held.is_empty(), "{what}");
+                            // And afterwards everything is as always.
+                            b.finger(S, true);
+                            b.finger(S, false);
+                            b.finger(win, true);
+                            b.finger(win, false);
+                            assert_eq!((b.fired, b.letters), (1, 1), "{what}");
+                            assert!(if b.on.win || b.on.win_only { b.keys == [Key::Win] && !b.start } else { b.start }, "{what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn a_picture_while_windows_takes_no_keys_from_us() {
+        // Whichever hook is first gets the S. Ours leaves it to the shell, which passes it on to Core.
+        for (ours_first, fired, keys) in [(false, 1, vec![]), (true, 0, vec![Key::Native(VK_S.0, true)])] {
+            for on in [On { deaf: true, ..ALL }, in_a_game(true)] {
+                let mut b = Both::new(ours_first, on);
+                for (k, down) in [(LWIN, true), (VK_LSHIFT.0, true), (VK_S.0, true), (VK_S.0, false), (VK_LSHIFT.0, false), (LWIN, false)] {
+                    b.finger(k, down);
+                }
+                assert_eq!((b.fired, &b.keys), (fired, &keys));
+                assert!(!b.start && !b.snipping_tool && b.held.is_empty() && b.letters == 0);
+            }
+        }
+    }
+    #[test]
+    fn search_stays_with_us_when_core_wants_pictures() {
+        for ours_first in [true, false] {
+            let mut b = Both::new(ours_first, ALL);
+            for (k, down) in [(LWIN, true), (VK_S.0, true), (VK_S.0, false), (LWIN, false)] {
+                b.finger(k, down);
+            }
+            assert_eq!((b.fired, b.keys.as_slice(), b.start), (0, &[Key::Search][..], false));
+        }
+    }
 }

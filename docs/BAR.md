@@ -121,7 +121,7 @@ goes where its press went: if Windows saw Ctrl go down and not come up, it would
 
 Windows opens its own Start when Win is released and no other key came in between, so a key without a meaning is slipped in. While some games
 run, even minimised, Windows takes no keys from other programs. That is tried out at every press of Win. If it fails, Windows never hears
-that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`). In a game only Win on its own and Alt+Tab
+that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`), except Win+Shift+S if a module of ours has it: then Core hears of it. In a game only Win on its own and Alt+Tab
 are taken, everything else stays with Windows.
 
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
@@ -279,7 +279,7 @@ that bar did not start it, so it does not start it again if it crashes too. A ba
 
 **The modules page** in the settings shows what Core says: on and off, the settings of the manifest and the shortcuts. The bar keeps none of it and checks nothing;
 Core refuses what does not fit, and the pill says why. A setting that is a list has no control yet.
-Keys that another program has registered never reach the page, so they cannot be chosen by pressing them.
+Keys that another program has registered never reach the page, so they cannot be chosen by pressing them. That includes Win+Shift+S, which capture gets back with *Original keys*.
 
 **Where things go.** The islands of all modules share one piece of glass at the end of the row, up to 30 % of the screen and 280 units for each; what does not fit is left out. The pill
 gets 420 units, or 40 % of a narrow screen. In a line that is too long, text gets narrower first, then what is only to be read goes, and buttons last. What does not fit

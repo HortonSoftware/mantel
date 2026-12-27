@@ -123,7 +123,7 @@ Each is a folder with a `module.json`, which is read without running anything.
   ],
   "events": [{ "name": "items", "about": "What it shows in the bar." }],
   "settings": [{ "key": "format", "title": "Format", "value": { "enum": ["png", "jpg"] }, "default": "png" }],
-  "shortcuts": [{ "id": "shoot", "title": "Take a picture", "command": "shoot", "keys": "Ctrl+Shift+S" }],
+  "shortcuts": [{ "id": "shoot", "title": "Take a picture", "command": "shoot", "keys": "Win+Shift+S" }],
   "needs": [{ "what": "screen", "why": "To take pictures of it." }]
 }
 ```
@@ -159,7 +159,7 @@ Whatever a module starts is in the job and ends with it. A program opened for th
 | --- | --- |
 | `core/modules` | `{"capture":{"state":"on","name":"Capture","version":"1.0.0"}}`, with `why` if it failed |
 | `core/settings.<module>` | Every setting with its value, defaults included |
-| `core/shortcuts` | By module and id: `{"title":"Take a picture","keys":"Ctrl+Shift+S","state":"on"}`. The state is `on`, `off`, `taken` or `none`; `own` if the person chose the keys, `by` for the module of ours that has them |
+| `core/shortcuts` | By module and id: `{"title":"Take a picture","keys":"Win+Shift+S","state":"on"}`. The state is `on`, `off`, `taken` or `none`; `own` if the person chose the keys, `by` for the module of ours that has them |
 | `core/look` | How the bar looks, below. `{}` while there is no bar to say it |
 
 | Command | Input |
@@ -168,6 +168,7 @@ Whatever a module starts is in the job and ends with it. A program opened for th
 | `module.manifest` | `{"module":"capture"}`; answers with the manifest |
 | `settings.set` | `{"module":"capture","key":"format","value":"jpg"}`; `null` goes back to the default |
 | `shortcut.set` | `{"module":"capture","shortcut":"shoot","keys":"Ctrl+Alt+P"}`. Empty for no keys, `null` for the default. Tries the taken ones again |
+| `shortcut.press` | `{"module":"capture","shortcut":"shoot"}`. As if its keys had been pressed. For the bar, when its keyboard hook hears them before Core does. `no_shortcut` if it has no keys now |
 | `shortcuts.retry` | Tries the taken ones again |
 | `modules.scan` | Looks for modules that came or went, and answers with `core/modules` |
 | `look.set` | The data of `core/look`. Only from the bar, when it connects and whenever something is different |

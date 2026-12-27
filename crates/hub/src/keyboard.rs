@@ -1,5 +1,6 @@
 //! The keys of Windows. Core decides in `shortcuts`; this only asks Windows for them and says when they are pressed.
 
+use crate::hook::Hook;
 use mantel_protocol::manifest::Keys;
 use std::io;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -41,8 +42,9 @@ enum Job {
 }
 
 /// `RegisterHotKey`, on a thread of its own: Windows tells only the thread that asked for the keys. It sleeps until one is pressed.
+/// Win+Shift+S goes another way, see [`crate::hook`], and is there only while somebody has it.
 #[derive(Default)]
-pub struct HotKeys(Option<(u32, Sender<Job>)>);
+pub struct HotKeys(Option<(u32, Sender<Job>)>, Option<(u32, Hook)>);
 
 impl HotKeys {
     fn ask(&self, job: Job) {
@@ -64,6 +66,15 @@ impl Keyboard for HotKeys {
     }
 
     fn take(&mut self, number: u32, keys: &Keys) -> bool {
+        if keys.is_snip() {
+            let (Some((thread, _)), None) = (&self.0, &self.1) else { return false };
+            let thread = *thread;
+            // From here on like any other keys.
+            // SAFETY: no pointers.
+            let hook = Hook::start(move || drop(unsafe { PostThreadMessageW(thread, WM_HOTKEY, WPARAM(number as usize), LPARAM(0)) }));
+            self.1 = hook.map(|h| (number, h));
+            return self.1.is_some();
+        }
         let Some(code) = code(&keys.key) else { return false };
         let held = [(keys.ctrl, MOD_CONTROL), (keys.alt, MOD_ALT), (keys.shift, MOD_SHIFT), (keys.win, MOD_WIN)];
         // Holding them down counts once.
@@ -74,7 +85,9 @@ impl Keyboard for HotKeys {
     }
 
     fn give_back(&mut self, number: u32) {
-        self.ask(Job::GiveBack(number));
+        if self.1.take_if(|h| h.0 == number).is_none() {
+            self.ask(Job::GiveBack(number));
+        }
     }
 
     fn let_forward(&self, process: u32) {
@@ -85,6 +98,7 @@ impl Keyboard for HotKeys {
 
 impl Drop for HotKeys {
     fn drop(&mut self) {
+        self.1 = None;
         if let Some((thread, _)) = self.0.take() {
             // SAFETY: no pointers. Windows takes the keys back when the thread ends.
             let _ = unsafe { PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0)) };
