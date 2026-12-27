@@ -12,7 +12,13 @@ Run `bash scripts/smooth-check.sh`. It fetches and counts; it merges and builds 
 - **Nothing private in the repo:** no accounts, tokens, client secrets, addresses, towns, names of people, or settings of a real computer.
 - **Quiet tests:** no sound, no window that takes the focus, no made-up mouse or keyboard input, no notification on the real desktop. Listeners use named pipes, or `127.0.0.1` if they must.
 - **Named tests only** while working. The lead runs the full suite and release build once, at the end. No CI.
-- **Heavy builds** go through `hearth run -- <command>` on a PC that has it.
+- **Write a batch, then compile once.** Compiling is the slow part, and everybody on the PC waits for the same line.
+  - Finish everything that belongs together first: the code, its tests and its callers. Read it through once. Then compile.
+  - Fix all errors of a run before the next one, not one at a time.
+  - Put what is needed into one command, with only the packages that changed: `cargo test -p <package> <names>` compiles and tests in one go.
+  - No compiling for changes that cannot break it, such as docs and comments. No release build to look for errors.
+- **Heavy builds** go through `hearth run -- <command>` on a PC that has it: the first one in a new worktree, release builds, and the whole workspace. A small one of a single package does not have to wait in the line.
+- **Work side by side.** Parts that do not touch the same files start at the same time, each in a worktree of its own. Say so in the prompt of each agent, together with the rule about batches.
 - **Licences:** code from Smooth's GPL crates stays in the bar. See [docs/LICENCES.md](docs/LICENCES.md) before moving code between folders.
 - Few dependencies. A new one needs a reason in the commit message.
 - The interface is spare: no permanent explanations. Times are written as 4:00 PM.
