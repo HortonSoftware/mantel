@@ -344,7 +344,8 @@ mod tests {
         let titles = |q: &str| m.offers(q).into_iter().map(|o| o.title).collect::<Vec<_>>();
         assert!(!titles("pictures").contains(&"Set up the mini player".to_string()), "only one word of several");
         for q in ["mouse", "cursor", "pointers"] {
-            assert_eq!(titles(q).iter().filter(|t| *t == "Mouse pointers").count(), 1, "{q}");
+            let o = m.offers(q);
+            assert!(o[0].leads == Leads::Setting(Some("on".into())) && titles(q)[1..].iter().all(|t| *t != titles(q)[0]), "{q}: {:?}", titles(q));
         }
     }
     #[test]
