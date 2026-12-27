@@ -1,6 +1,6 @@
 # Core
 
-A small program in the background that starts the modules, passes calls and topics between them and the bar, and keeps the settings. How they talk is in [PROTOCOL.md](PROTOCOL.md). The bar is not started by Core and works without it.
+A small program in the background that starts the modules, passes calls and topics between them and the bar, and keeps the settings. How they talk is in [PROTOCOL.md](PROTOCOL.md). The bar starts it if it stands beside the bar, and works without it.
 
 ## Command line
 
@@ -25,6 +25,7 @@ The answer of a call goes to standard output, progress and errors beside it. Exi
 | `modules\<id>\module.json` | A module, with its program. The folder is called like the id, so no id is there twice |
 | `data\<id>\` | What the module keeps |
 | `settings\<id>.json` | Only what differs from the defaults |
+| `shortcuts.json` | The keys that the person has chosen |
 | `core.json` | Which modules are off, and the version of their data |
 | `log\core.log`, `core.old.log` | 256 KB each: names, states and codes, never contents |
 
@@ -41,24 +42,23 @@ Files are written beside the old one and then put in its place. One that cannot 
 
 ## Shortcuts
 
-A plan; nothing registers them yet.
-
 - **Core registers them,** with `RegisterHotKey` on a thread of its own that sleeps until one is pressed. The bar may be missing or start anew, and a module
   would each need a loop for it. Windows gives whoever hears the keys the right to come to the front, and Core passes it on to the module
   (`AllowSetForegroundWindow`) before it calls the command.
 - A shortcut is there while its module is on, and is given back when the module stops, so the keys work elsewhere again. Holding the keys down counts once.
-- The person's own keys, or none, are kept by Core in a file of their own, only where they differ from the manifest. They go before all defaults.
-- **Not taken from a manifest:** keys with Win, which belong to Windows and the bar; a letter or digit without Ctrl or Alt; what Windows keeps for itself, such as Ctrl+Alt+Delete.
-  A destructive command cannot have a shortcut, because nobody was asked.
-- **Two modules want the same:** whoever has it keeps it. When Core starts, the person's own choice goes first, then the ids in order.
+- The person's own keys, or none, are kept by Core in `shortcuts.json`, only where they differ from the manifest. They go before all defaults.
+- **Not taken, neither from a manifest nor from the person:** keys with Win, which belong to Windows and the bar; a letter or digit without Ctrl or Alt; what Windows keeps for itself, such as Ctrl+Alt+Delete.
+  The rule is `Keys::free` in `crates/protocol`. A destructive command cannot have a shortcut, because nobody was asked.
+- **Two modules want the same:** whoever has it keeps it, also while it starts again after a crash, until it is off or held. When Core starts, the person's own choice goes first, then the ids in order.
 - **Another program has it:** `RegisterHotKey` fails. Core takes nothing away and does not pick other keys. The shortcut is `taken`; the module works without it. Windows does
   not say who has it, so neither do we.
-- State is a topic, `core/shortcuts`: for each its keys and `on`, `taken` or `none`. The settings show it beside the shortcut, with a place to choose others. No message comes up.
+- State is a topic, `core/shortcuts`: for each its keys and `on`, `taken`, `none` or, while its module does not run, `off`. The settings show it beside the shortcut, with a place to choose others. No message comes up.
 - A taken one is tried again when its module starts, when the person changes a shortcut, or asks for it in the settings. Nothing tries at intervals. So keys that
   Toru still has are taken until Toru lets go of them and one of these happens.
-- Keys go to the command with no input. If the call fails, the bar says so as for any other command.
+- The command gets the `input` that the manifest gives the shortcut. If it fails, Core tells the bar (`shortcut.ended`), which says so as for any other command.
+- `Core::start` has a keyboard that hears nothing, so no test takes keys from the person. The program has the real one, unless `MANTEL_TEST` is set.
 
-What has to be tried before it is built: whether the keys arrive in games that run in full screen, and beside the keyboard hook of the bar.
+Not tried yet: whether the keys arrive in games that run in full screen, and beside the keyboard hook of the bar.
 
 ## Checking a module
 

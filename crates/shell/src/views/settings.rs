@@ -1,9 +1,14 @@
 //! Settings. Each page is a list of rows; every change applies at once.
 use super::bar::{limit, utc};
 use super::welcome::mark;
+use crate::acts;
 use crate::state::*;
 use crate::ui::*;
+use mantel_protocol::manifest::Setting;
+use mantel_protocol::names::{self, ModuleState, ShortcutState, ShortcutStatus};
+use mantel_protocol::{json, Value};
 use smooth_core::config::*;
+use smooth_core::ext::{self, Control};
 use smooth_core::i18n::{plural, tr};
 use smooth_core::release::Version;
 use smooth_core::usage::seats;
@@ -27,6 +32,7 @@ fn page(p: Page) -> (char, &'static str) {
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
         Page::Ai => (g::BOLT, tr("AI limits")),
         Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
+        Page::Modules => (g::PUZZLE, tr("Modules")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
     }
@@ -207,7 +213,9 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
             l.section("Windows");
-            l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
+            if !st.tried {
+                l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
+            }
             l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
             l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
         }
@@ -383,8 +391,14 @@ fn rows(l: &mut List, p: Page) {
                 _ => (Claude::Off, tr("Reads your limits from Claude Code, never your account")),
             };
             let mut ways = vec![(tr("Off"), Claude::Off), (tr("App"), Claude::App), ("Claude Code", Claude::Code)];
-            ways.retain(|w| w.1 != Claude::App || st.found.claude);
-            l.choose("Claude", sub, &ways.into_iter().map(|(n, c)| (n.to_string(), now == c, Act::Claude(c))).collect::<Vec<_>>());
+            ways.retain(|w| match w.1 {
+                Claude::Off => true,
+                Claude::App => st.found.claude,
+                Claude::Code => !st.tried,
+            });
+            if ways.len() > 1 {
+                l.choose("Claude", sub, &ways.into_iter().map(|(n, c)| (n.to_string(), now == c, Act::Claude(c))).collect::<Vec<_>>());
+            }
             l.toggle("Codex", tr("Reads what it writes down on this PC"), cfg.ai.codex, |c| c.ai.codex ^= true);
             for (i, s) in cfg.ai.sources.iter().enumerate() {
                 let name = if s.starts_with("https://") { short_url(s) } else { smooth_platform::util::file_stem(s) };
@@ -454,6 +468,7 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
+        Page::Modules => modules(l),
         Page::Privacy => {
             l.section(tr("What stays here"));
             l.note(tr("There is no account and no tracking. Notes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
@@ -470,6 +485,89 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
     }
+}
+
+/// What is installed, and what can be set in it. All of it belongs to Core, which also says what does not fit.
+fn modules(l: &mut List) {
+    let st = l.ui.st;
+    if !st.ext.core() {
+        if st.core_beside {
+            l.button(tr("Modules are not running"), "", tr("Start now"), Act::StartCore);
+        } else {
+            l.note(tr("Modules are not running"));
+        }
+        return;
+    }
+    let all = st.ext.installed();
+    if all.is_empty() {
+        return l.note(tr("There are no modules here"));
+    }
+    for (id, m) in all {
+        let command = if m.wanted() { names::MODULE_OFF } else { names::MODULE_ON };
+        let state = match m.why.as_ref().filter(|_| m.state == ModuleState::Held) {
+            Some(why) => format!("{}: {why}", m.state()),
+            None => m.state().into(),
+        };
+        l.switch(&m.name, &state, m.wanted(), Act::Ask(acts::core(&m.name, command, json!({ "module": id }))));
+    }
+    for (id, m) in all.iter().filter(|(_, m)| m.wanted()) {
+        if m.settings().next().is_none() && m.shortcuts.is_empty() {
+            continue;
+        }
+        l.section(&m.name);
+        for (s, now, control) in m.settings() {
+            setting(l, id, s, now, control);
+        }
+        for (key, s) in &m.shortcuts {
+            shortcut(l, id, key, s);
+        }
+    }
+}
+
+fn setting(l: &mut List, module: &str, s: &Setting, now: &Value, control: Control) {
+    let about = s.about.as_deref().unwrap_or("");
+    let to = |v: Value| Act::Ask(acts::setting(module, &s.title, &s.key, v));
+    let here = || (module.to_string(), s.key.clone());
+    match control {
+        Control::Switch => {
+            let on = now.as_bool().unwrap_or(false);
+            l.switch(&s.title, about, on, to(json!(!on)));
+        }
+        Control::Choice => {
+            let options: Vec<(String, &Value)> = s.value.options.iter().flatten().map(|v| (ext::value(v), v)).collect();
+            if options.len() <= 4 && options.iter().map(|o| o.0.chars().count()).sum::<usize>() <= 36 {
+                l.choose(&s.title, about, &options.into_iter().map(|(n, v)| (n, v == now, to(v.clone()))).collect::<Vec<_>>());
+            } else {
+                let widest = options.iter().map(|o| l.ui.p.measure(&o.0, 13.0, 600)).fold(0.0, f32::max);
+                let (module, key) = here();
+                l.select(&s.title, about, &ext::value(now), widest, Menu::Setting(module, key));
+            }
+        }
+        Control::Number | Control::Text => {
+            if l.ui.st.editing == Some(here()) {
+                return l.field(&s.title, about, Field::Module, "");
+            }
+            let (module, key) = here();
+            let mut label = ext::value(now);
+            if label.chars().count() > 28 {
+                label = label.chars().take(27).chain(['…']).collect();
+            }
+            l.button(&s.title, about, if label.is_empty() { tr("Choose") } else { &label }, Act::EditSetting(module, key));
+        }
+    }
+}
+
+fn shortcut(l: &mut List, module: &str, id: &str, s: &ShortcutStatus) {
+    let hearing = l.ui.st.hearing.as_ref().filter(|h| h.module == module && h.id == id);
+    let taken = match &s.by {
+        Some(name) => tr("{} has these keys").replace("{}", name),
+        None => tr("Another program has these keys").into(),
+    };
+    let (sub, label) = match hearing {
+        Some(h) => (if h.unfit { tr("These keys cannot be used").to_string() } else { String::new() }, tr("Press the keys…")),
+        None => (if s.state == ShortcutState::Taken { taken } else { String::new() }, s.keys.as_deref().unwrap_or(tr("No keys"))),
+    };
+    l.button(&s.title, &sub, label, Act::Open(What::Menu(Menu::Shortcut(module.into(), id.into()))));
 }
 
 /// Limits from anywhere, in the format of `usage::own`.

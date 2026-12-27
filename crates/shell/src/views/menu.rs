@@ -1,9 +1,11 @@
 //! Right-click menus.
+use crate::acts;
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
+use mantel_protocol::names::{self, ShortcutState};
 use smooth_compose::painter::Shared;
-use smooth_core::ext::Ask;
+use smooth_core::ext::{self, Ask};
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
@@ -92,6 +94,26 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::Sure(a) => {
             let first = Item { glyph: QUESTION, label: format!("{}?", a.label), act: Act::None, bad: false, pic: None };
             vec![Some(first), None, bad(g::DELETE, &a.label, Act::Sure(a.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
+        }
+        Menu::Setting(module, key) => {
+            let Some((s, now, _)) = st.ext.installed().get(module).and_then(|m| m.setting(key)) else { return vec![] };
+            let line = |v: &serde_json::Value| i(if v == now { g::CHECK } else { NONE }, &ext::value(v), Act::Ask(acts::setting(module, &s.title, key, v.clone())));
+            s.value.options.iter().flatten().take(20).map(line).collect()
+        }
+        Menu::Shortcut(module, id) => {
+            let Some(s) = st.ext.installed().get(module).and_then(|m| m.shortcuts.get(id)) else { return vec![] };
+            let set = |keys| Act::Ask(acts::shortcut(module, &s.title, id, keys));
+            let mut v = vec![i(g::KEYBOARD, tr("Choose keys"), Act::Hear(module.clone(), id.clone()))];
+            if s.state == ShortcutState::Taken {
+                v.push(i(g::REFRESH, tr("Try again"), Act::Ask(acts::core(&s.title, names::SHORTCUTS_RETRY, serde_json::Value::Null))));
+            }
+            if s.own {
+                v.push(i(g::RESTART, tr("Original keys"), set(None)));
+            }
+            if s.keys.is_some() {
+                v.push(i(g::CLOSE, tr("No keys"), set(Some(""))));
+            }
+            v
         }
         Menu::Bar => {
             let mut lines: Vec<_> = st

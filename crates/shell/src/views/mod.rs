@@ -47,6 +47,7 @@ pub mod topic {
     pub const EXT_PANELS: u32 = 1 << 26;
     pub const EXT_TABS: u32 = 1 << 27;
     pub const EXT_MENU: u32 = 1 << 28;
+    pub const EXT_SETTINGS: u32 = 1 << 29;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -103,8 +104,10 @@ pub fn topics(w: &What) -> u32 {
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
+        What::Menu(Menu::Setting(..) | Menu::Shortcut(..)) => VIEW | EXT_SETTINGS,
         What::Menu(_) => VIEW | EXT_MENU | ICONS,
         What::Tip(_) => 0,
+        What::Settings(Page::Modules) => VIEW | EDIT | EXT_SETTINGS,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS,
     }
 }
@@ -245,6 +248,45 @@ pub fn body(ui: &mut Ui, w: &What) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::{Act, Claude};
+    use windows::Win32::System::WinRT::*;
+
+    #[test]
+    fn a_trial_offers_nothing_that_outlives_it() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = smooth_compose::Gfx::new().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        // How often starting with Windows, Claude Code and the Claude app are offered.
+        let offers = |st: &State| {
+            let mut n = [0; 3];
+            for w in [What::Welcome(0), What::Welcome(1), What::Welcome(2)].into_iter().chain(Page::ALL.map(What::Settings)) {
+                gfx.offscreen(1000, 2000, 1.0, |p| {
+                    let mut ui = Ui::new(p, st, Ctx { apps: 0, monitor: 0, w: 1000.0, h: 2000.0 });
+                    draw(&mut ui, &w);
+                    body(&mut ui, &w);
+                    for s in &ui.out.spots {
+                        match s.act {
+                            Act::Autostart(_) => n[0] += 1,
+                            Act::Claude(Claude::Code) => n[1] += 1,
+                            Act::Claude(Claude::App) => n[2] += 1,
+                            _ => {}
+                        }
+                    }
+                })
+                .unwrap();
+            }
+            n
+        };
+        st.found.claude = true;
+        assert_eq!(offers(&st), [2, 1, 1]);
+        st.tried = true;
+        assert_eq!(offers(&st), [0, 0, 1]);
+    }
+
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };

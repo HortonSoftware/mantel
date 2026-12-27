@@ -248,10 +248,19 @@ impl Manifest {
                     if let Err(why) = c.check_input(&s.input) {
                         out.push(Finding::error(&at, format!("the input does not fit: {why}")));
                     }
+                    if c.destructive {
+                        out.push(Finding::warning(&at, "a destructive command gets no shortcut, because nobody was asked"));
+                    }
                 }
             }
-            if let Some(Err(why)) = s.keys.as_deref().map(Keys::parse) {
-                out.push(Finding::error(&format!("{at}.keys"), why));
+            match s.keys.as_deref().map(Keys::parse) {
+                Some(Err(why)) => out.push(Finding::error(&format!("{at}.keys"), why)),
+                Some(Ok(k)) => {
+                    if let Err(why) = k.free() {
+                        out.push(Finding::warning(&format!("{at}.keys"), format!("not taken: {why}")));
+                    }
+                }
+                None => {}
             }
         }
         out
@@ -362,6 +371,27 @@ impl Keys {
         }
         Ok(k)
     }
+
+    /// Whether a module may have them at all. Whether somebody has them already only Windows knows.
+    pub fn free(&self) -> Result<(), String> {
+        if self.win {
+            return Err("keys with Win belong to Windows and the bar".into());
+        }
+        let windows = match self.key.as_str() {
+            "Delete" => self.ctrl && self.alt,
+            "Tab" | "Space" => self.alt,
+            "Escape" => self.alt || self.ctrl,
+            "F4" => self.alt && !self.ctrl,
+            // For debuggers, at all times.
+            "F12" => true,
+            _ => false,
+        };
+        if windows {
+            Err("Windows keeps these for itself".into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl std::fmt::Display for Keys {
@@ -466,5 +496,19 @@ mod tests {
         for bad in ["", "S", "Shift+S", "Ctrl+", "Ctrl+Ctrl+S", "Ctrl+S+D", "F25", "Ctrl+ä", "Hyper+S"] {
             assert!(Keys::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn keys_that_no_module_may_have() {
+        for no in ["Win+S", "Ctrl+Alt+Delete", "Alt+Tab", "Ctrl+Shift+Escape", "Alt+F4", "Alt+Space", "Ctrl+F12"] {
+            assert!(Keys::parse(no).unwrap().free().is_err(), "{no}");
+        }
+        for yes in ["Ctrl+Shift+S", "PrintScreen", "Ctrl+Delete", "Ctrl+F4", "Ctrl+Space"] {
+            assert_eq!(Keys::parse(yes).unwrap().free(), Ok(()), "{yes}");
+        }
+        let mut m = good();
+        m["shortcuts"][0]["keys"] = json!("Win+S");
+        let (_, found) = Manifest::read(&m.to_string()).unwrap();
+        assert!(found.iter().any(|f| !f.error && f.at == "shortcuts[0].keys"), "{found:?}");
     }
 }

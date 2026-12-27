@@ -37,7 +37,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Nothing if there is no file. One that cannot be read is put aside, for a person to look at, and counts as none; then `broken` is told.
-fn read<T: for<'a> Deserialize<'a>>(path: &Path, broken: impl FnOnce()) -> io::Result<Option<T>> {
+pub(crate) fn read<T: for<'a> Deserialize<'a>>(path: &Path, broken: impl FnOnce()) -> io::Result<Option<T>> {
     let bytes = match fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),

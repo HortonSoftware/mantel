@@ -3,9 +3,10 @@
 use crate::date::countdown;
 use crate::i18n::{percent, tr};
 use mantel_protocol::item::*;
-use mantel_protocol::manifest::Command;
+use mantel_protocol::manifest::{Command, Setting};
 use mantel_protocol::message::{ItemRef, Outcome};
-use mantel_protocol::names::{ModuleState, ModuleStatus};
+use mantel_protocol::names::{self, ModuleState, ModuleStatus, ShortcutStatus};
+use mantel_protocol::schema::{Schema, Type};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -41,6 +42,11 @@ pub fn on(data: &Value) -> BTreeMap<String, ModuleStatus> {
     let all = data.as_object().into_iter().flatten();
     let read = all.filter_map(|(id, v)| Some((id.clone(), ModuleStatus::deserialize(v).ok()?)));
     read.filter(|(id, m)| m.state == ModuleState::On && !id.is_empty()).take(MAX_MODULES).collect()
+}
+
+/// All that are installed, from the same data. One that cannot be read is left out alone.
+pub fn installed(data: &Value) -> BTreeMap<String, ModuleStatus> {
+    data.as_object().into_iter().flatten().filter_map(|(id, v)| Some((id.clone(), ModuleStatus::deserialize(v).ok()?))).collect()
 }
 
 /// The items of a module. One that cannot be read is left out alone.
@@ -203,6 +209,8 @@ pub struct Changed {
     pub tabs: bool,
     pub menu: bool,
     pub notices: bool,
+    /// What the settings say about modules.
+    pub settings: bool,
 }
 impl Changed {
     pub fn any(self) -> bool {
@@ -242,8 +250,90 @@ pub enum News {
     On(BTreeMap<String, String>),
     Items(String, Items),
     Commands(String, Vec<Command>),
+    /// All that are installed, on or not.
+    Installed(BTreeMap<String, ModuleStatus>),
+    /// What can be set in this module, and what it is set to.
+    Settings(String, Vec<Setting>),
+    Values(String, Value),
+    Shortcuts(names::Shortcuts),
     /// Core has gone, and everything with it.
     Gone,
+}
+
+/// A module as the settings show it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Installed {
+    pub name: String,
+    pub state: ModuleState,
+    pub why: Option<String>,
+    settings: Vec<Setting>,
+    values: Value,
+    pub shortcuts: BTreeMap<String, ShortcutStatus>,
+}
+impl Installed {
+    /// What the switch says: whether the person wants it. A held one waits to be switched on again.
+    pub fn wanted(&self) -> bool {
+        !matches!(self.state, ModuleState::Off | ModuleState::Held | ModuleState::Stopping)
+    }
+    pub fn state(&self) -> &'static str {
+        match self.state {
+            ModuleState::Off => tr("Off"),
+            ModuleState::Starting => tr("Starting…"),
+            ModuleState::On => tr("On"),
+            ModuleState::Updating => tr("Updating…"),
+            ModuleState::Stopping => tr("Stopping…"),
+            ModuleState::Failed => tr("It failed and starts again…"),
+            ModuleState::Held => tr("It could not go on"),
+        }
+    }
+    /// With the value each has now. Kinds that there is no control for are left out.
+    pub fn settings(&self) -> impl Iterator<Item = (&Setting, &Value, Control)> {
+        self.settings.iter().filter_map(|s| Some((s, self.values.get(&s.key).unwrap_or(&s.default), control(&s.value)?)))
+    }
+    pub fn setting(&self, key: &str) -> Option<(&Setting, &Value, Control)> {
+        self.settings().find(|s| s.0.key == key)
+    }
+}
+
+/// What a setting is changed with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Switch,
+    /// One of the options of the schema.
+    Choice,
+    Number,
+    Text,
+}
+fn control(s: &Schema) -> Option<Control> {
+    if s.options.as_ref().is_some_and(|o| !o.is_empty()) {
+        return Some(Control::Choice);
+    }
+    match s.kind? {
+        Type::Boolean => Some(Control::Switch),
+        Type::Integer | Type::Number => Some(Control::Number),
+        Type::String => Some(Control::Text),
+        Type::Array | Type::Object => None,
+    }
+}
+/// What somebody has typed for a setting. A number that is none stays a text, and Core says what is wrong with it.
+pub fn typed(c: Control, text: &str) -> Value {
+    let number = || text.parse::<i64>().map(Value::from).or_else(|_| text.replace(',', ".").parse::<f64>().map(Value::from));
+    match c {
+        Control::Number => number().unwrap_or_else(|_| text.into()),
+        _ => text.into(),
+    }
+}
+/// A value of a setting as it is shown.
+pub fn value(v: &Value) -> String {
+    match v {
+        Value::String(s) => {
+            let mut s = s.clone();
+            line(&mut s);
+            s
+        }
+        Value::Null => String::new(),
+        v => v.to_string(),
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -255,7 +345,23 @@ struct Module {
 
 /// Everything there is to show, by module.
 #[derive(Clone, Debug, Default)]
-pub struct Modules(BTreeMap<String, Module>);
+pub struct Modules(BTreeMap<String, Module>, Known);
+
+/// For the settings, which also show what is off.
+#[derive(Clone, Debug, Default)]
+struct Known {
+    core: bool,
+    installed: BTreeMap<String, Installed>,
+    /// Kept apart, because it can come before the module it belongs to.
+    shortcuts: names::Shortcuts,
+}
+
+impl Known {
+    fn set<T: PartialEq>(&mut self, id: &str, part: impl Fn(&mut Installed) -> &mut T, new: T) -> Changed {
+        let old = self.installed.get_mut(id).map(part).filter(|old| **old != new);
+        Changed { settings: old.map(|old| *old = new).is_some(), ..Changed::default() }
+    }
+}
 
 impl Modules {
     pub fn hear(&mut self, n: News) -> Changed {
@@ -287,8 +393,44 @@ impl Modules {
                 }
                 Changed::default()
             }
+            News::Installed(all) => {
+                let known = &mut self.1;
+                let mut old = std::mem::take(&mut known.installed);
+                for (id, m) in all.into_iter().filter(|(id, _)| !id.is_empty()).take(MAX_MODULES) {
+                    let mut name = m.name;
+                    if !line(&mut name) {
+                        name = id.clone();
+                    }
+                    let why = m.why.and_then(|mut w| line(&mut w).then_some(w));
+                    let (settings, values) = old.remove(&id).map_or((vec![], Value::Null), |o| (o.settings, o.values));
+                    let shortcuts = known.shortcuts.get(&id).cloned().unwrap_or_default();
+                    known.installed.insert(id, Installed { name, state: m.state, why, settings, values, shortcuts });
+                }
+                known.core = true;
+                Changed { settings: true, ..Changed::default() }
+            }
+            News::Settings(id, mut settings) => {
+                settings.truncate(MAX_ITEMS);
+                settings.retain_mut(|s| {
+                    s.about.take_if(|a| !line(a));
+                    line(&mut s.title)
+                });
+                self.1.set(&id, |m| &mut m.settings, settings)
+            }
+            News::Values(id, values) => self.1.set(&id, |m| &mut m.values, values),
+            News::Shortcuts(mut all) => {
+                for s in all.values_mut().flat_map(|m| m.values_mut()) {
+                    line(&mut s.title);
+                }
+                let known = &mut self.1;
+                for (id, m) in &mut known.installed {
+                    m.shortcuts = all.get(id).cloned().unwrap_or_default();
+                }
+                known.shortcuts = all;
+                Changed { settings: true, ..Changed::default() }
+            }
             News::Gone => {
-                let mut c = Changed::default();
+                let mut c = Changed { settings: std::mem::take(&mut self.1).core, ..Changed::default() };
                 for m in std::mem::take(&mut self.0).values() {
                     let one = Changed::between(&m.items, &none);
                     c = Changed {
@@ -298,6 +440,7 @@ impl Modules {
                         tabs: c.tabs | one.tabs,
                         menu: c.menu | one.menu,
                         notices: c.notices | one.notices,
+                        settings: c.settings,
                     };
                 }
                 c
@@ -307,6 +450,13 @@ impl Modules {
 
     pub fn name<'a>(&'a self, module: &'a str) -> &'a str {
         self.0.get(module).map_or(module, |m| if m.name.trim().is_empty() { module } else { &m.name })
+    }
+    /// Whether Core is there.
+    pub fn core(&self) -> bool {
+        self.1.core
+    }
+    pub fn installed(&self) -> &BTreeMap<String, Installed> {
+        &self.1.installed
     }
     fn all(&self) -> impl Iterator<Item = (ItemRef, &Item)> {
         self.0.iter().flat_map(|(module, m)| m.items.iter().map(move |(id, i)| (at(module, id), i)))
@@ -776,5 +926,43 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(words(&parts, 5_000), "Recording, 0:05, Saving: 40%");
+    }
+
+    #[test]
+    fn modules_in_the_settings_are_there_also_when_they_are_off() {
+        use mantel_protocol::json;
+        let mut m = Modules::default();
+        assert!(!m.core());
+        let shortcuts = json!({ "capture": { "shoot": { "title": "Take a picture", "keys": "Ctrl+Shift+S", "state": "taken" } } });
+        assert!(m.hear(News::Shortcuts(serde_json::from_value(shortcuts).unwrap())).settings);
+        let all = json!({
+            "capture": { "state": "off", "name": "Capture", "version": "1.0.0" }, "odd": { "state": "a word from later" },
+            "sync": { "state": "held", "name": " ", "version": "1.0.0", "why": "it ended by itself with 1" }
+        });
+        let c = m.hear(News::Installed(installed(&all)));
+        assert_eq!(c, Changed { settings: true, ..Changed::default() });
+        assert!(m.core() && m.islands().next().is_none());
+        let [a, b] = [&m.installed()["capture"], &m.installed()["sync"]];
+        assert_eq!((a.state(), a.wanted(), a.shortcuts.len()), ("Off", false, 1));
+        assert_eq!((b.name.as_str(), b.wanted(), b.why.as_deref()), ("sync", false, Some("it ended by itself with 1")));
+
+        let settings: Vec<Setting> = serde_json::from_value(json!([
+            { "key": "format", "title": "Format", "value": { "type": "string", "enum": ["png", "jpg"] }, "default": "png" },
+            { "key": "wait", "title": "Wait", "value": { "type": "integer", "minimum": 0 }, "default": 3 },
+            { "key": "sizes", "title": "Sizes", "value": { "type": "array" }, "default": [] }
+        ]))
+        .unwrap();
+        assert!(m.hear(News::Settings("capture".into(), settings.clone())).settings);
+        assert!(!m.hear(News::Settings("capture".into(), settings)).any(), "the same again");
+        assert!(!m.hear(News::Values("nobody".into(), json!({}))).any());
+        m.hear(News::Values("capture".into(), json!({ "format": "jpg" })));
+        // What is known stays when the state is another.
+        m.hear(News::Installed(installed(&all)));
+        let shown: Vec<_> = m.installed()["capture"].settings().map(|(s, v, c)| (s.key.as_str(), value(v), c)).collect();
+        assert_eq!(shown, [("format", "jpg".to_string(), Control::Choice), ("wait", "3".to_string(), Control::Number)]);
+        assert_eq!([typed(Control::Number, "12"), typed(Control::Number, "1,5"), typed(Control::Number, "many"), typed(Control::Text, "12")], [json!(12), json!(1.5), json!("many"), json!("12")]);
+
+        assert!(m.hear(News::Gone).settings && m.installed().is_empty() && !m.core());
+        assert!(!m.hear(News::Gone).any());
     }
 }

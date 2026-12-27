@@ -41,6 +41,10 @@ impl Home {
     pub fn memory(&self) -> PathBuf {
         self.0.join("core.json")
     }
+    /// The keys that the person has chosen.
+    pub fn shortcuts(&self) -> PathBuf {
+        self.0.join("shortcuts.json")
+    }
     pub fn log(&self) -> PathBuf {
         self.0.join("log")
     }

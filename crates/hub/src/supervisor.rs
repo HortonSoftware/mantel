@@ -1,12 +1,14 @@
 //! Which modules run. One thread decides everything, one thing after the other, and sleeps in between; only
 //! while a deadline is near does it wake up by itself. Each process has a thread that waits for its end.
 
+use crate::keyboard::Keyboard;
 use crate::process::{self, Job};
 use crate::relay::Shared;
+use crate::shortcuts::{ChooseError, Shortcuts};
 use crate::store::Memory;
 use mantel_protocol::manifest::FILE;
 use mantel_protocol::message::{Stop, StopReason};
-use mantel_protocol::names::ModuleState;
+use mantel_protocol::names::{ModuleState, ShortcutInput};
 use mantel_protocol::{Launch, Manifest, Outcome, Reply, Token};
 use std::collections::BTreeMap;
 use std::io;
@@ -47,6 +49,11 @@ pub(crate) enum Ask {
     Off(String, Reply),
     Scan(Reply),
     Quit(Option<Reply>),
+    Shortcut(ShortcutInput, Reply),
+    /// Try those again that others had.
+    Shortcuts(Reply),
+    /// The keys with this number.
+    Pressed(u32),
     Hello {
         module: String,
         run: u64,
@@ -96,6 +103,7 @@ impl Switched {
 
 struct Run {
     number: u64,
+    process: u32,
     job: Job,
     started: Instant,
     /// When the job is ended if nothing has happened until then.
@@ -114,15 +122,17 @@ struct Supervisor {
     pipe: String,
     times: Times,
     memory: Memory,
+    shortcuts: Shortcuts,
     modules: BTreeMap<String, Module>,
     runs: u64,
     /// Core is to end, and these want to know when all is done.
     quitting: Option<Vec<Reply>>,
 }
 
-pub(crate) fn start(shared: Arc<Shared>, told: Receiver<Ask>, pipe: String, times: Times) -> io::Result<std::thread::JoinHandle<()>> {
+pub(crate) fn start(shared: Arc<Shared>, told: Receiver<Ask>, keyboard: Box<dyn Keyboard>, pipe: String, times: Times) -> io::Result<std::thread::JoinHandle<()>> {
     let memory = Memory::open(shared.home.memory(), || shared.log.line("core.json could not be read and is put aside; every module is on"))?;
-    let mut s = Supervisor { tell: shared.teller(), shared, pipe, times, memory, modules: BTreeMap::new(), runs: 0, quitting: None };
+    let shortcuts = Shortcuts::open(shared.home.shortcuts(), keyboard, || shared.log.line("shortcuts.json could not be read and is put aside; every shortcut has its default keys"))?;
+    let mut s = Supervisor { tell: shared.teller(), shared, pipe, times, memory, shortcuts, modules: BTreeMap::new(), runs: 0, quitting: None };
     s.scan();
     std::thread::Builder::new().name("mantel modules".into()).spawn(move || s.run(told))
 }
@@ -160,6 +170,7 @@ impl Supervisor {
                     Ok(ask) => Some(ask),
                     Err(RecvTimeoutError::Timeout) => {
                         self.time_is_up();
+                        self.say_shortcuts();
                         continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => None,
@@ -167,6 +178,7 @@ impl Supervisor {
             };
             let Some(ask) = ask else { return };
             self.take(ask);
+            self.say_shortcuts();
             // A crowd of questions must not hold up a deadline.
             if next.is_some_and(|at| at <= Instant::now()) {
                 self.time_is_up();
@@ -178,8 +190,33 @@ impl Supervisor {
         self.shared.log.line(&format!("{id}: {text}"));
     }
 
+    /// The same again reaches nobody.
+    fn say_shortcuts(&self) {
+        self.shared.shortcuts(&self.shortcuts.all());
+    }
+
     fn take(&mut self, ask: Ask) {
         match ask {
+            Ask::Shortcut(i, reply) => reply.finish(match self.shortcuts.choose(&i.module, &i.shortcut, i.keys.as_deref()) {
+                Ok(()) => {
+                    // Before the answer, so that whoever asked finds it done.
+                    self.say_shortcuts();
+                    Outcome::ok(serde_json::Value::Null)
+                }
+                Err(ChooseError::Unknown) => Outcome::failed("no_shortcut", "There is no such shortcut."),
+                Err(ChooseError::Unfit(why)) => Outcome::failed("bad_input", format!("These keys cannot be used: {why}.")),
+                Err(ChooseError::Io(e)) => Outcome::failed("disk", format!("It could not be written: {e}")),
+            }),
+            Ask::Shortcuts(reply) => {
+                self.shortcuts.retry();
+                self.say_shortcuts();
+                reply.finish(Outcome::ok(serde_json::Value::Null));
+            }
+            Ask::Pressed(number) => {
+                if let Some(press) = self.shortcuts.pressed(number) {
+                    self.shared.press(press);
+                }
+            }
             Ask::Begin => self.start_wanted(),
             Ask::On(id, reply) => self.switch_on(id, reply),
             Ask::Off(id, reply) => self.switch_off(id, reply),
@@ -205,7 +242,11 @@ impl Supervisor {
                     self.tell_stop(&module, reason, left);
                 } else {
                     r.deadline = None;
+                    let process = r.process;
                     self.shared.set_state(&module, ModuleState::On, None);
+                    self.shortcuts.on(&module, process);
+                    // Whoever waits for the module can count on its keys.
+                    self.say_shortcuts();
                     self.say(&module, "on");
                     self.answer_on(&module);
                 }
@@ -218,6 +259,7 @@ impl Supervisor {
                 // Without a reason the code it ends with says more.
                 r.why = why.map(|w| format!("the connection broke: {w}"));
                 let why = r.why.clone();
+                self.shortcuts.rest(&module);
                 self.shared.set_state(&module, ModuleState::Stopping, why);
             }
             Ask::Exited { module, run, code } => self.exited(&module, run, code),
@@ -247,6 +289,7 @@ impl Supervisor {
         for id in gone {
             self.modules.remove(&id);
             self.shared.uninstall(&id);
+            self.shortcuts.know(&id, None);
             self.say(&id, "removed");
         }
         there.sort();
@@ -272,6 +315,7 @@ impl Supervisor {
                 }
                 let first = m.manifest.replace(manifest.clone()).is_none();
                 let why = if first { None } else { self.shared.status(id).and_then(|s| s.why) };
+                self.shortcuts.know(id, Some(&manifest));
                 self.shared.install(id, Some(manifest), why);
                 if first && known {
                     // It was held for its manifest.
@@ -285,6 +329,7 @@ impl Supervisor {
                     // The text can have words from the file in it, so it is for the bar and not for the log.
                     self.shared.log.line("a module folder has a manifest that cannot be used");
                 }
+                self.shortcuts.know(id, None);
                 self.shared.install(id, None, Some(why));
             }
         }
@@ -294,12 +339,10 @@ impl Supervisor {
 
     /// Those that nobody has tried yet, or that were off for a reason that is gone.
     fn start_wanted(&mut self) {
-        for id in self.modules.keys().cloned().collect::<Vec<_>>() {
-            let m = &self.modules[&id];
-            if m.wanted && m.manifest.is_some() && m.run.is_none() && self.shared.status(&id).is_some_and(|s| s.state == ModuleState::Off) {
-                self.start(&id);
-            }
-        }
+        let off = |id: &str| self.shared.status(id).is_some_and(|s| s.state == ModuleState::Off);
+        let all: Vec<String> = self.modules.iter().filter(|(id, m)| m.wanted && m.manifest.is_some() && m.run.is_none() && off(id)).map(|(id, _)| id.clone()).collect();
+        self.shortcuts.want(&all);
+        all.iter().for_each(|id| self.start(id));
     }
 
     fn switch_on(&mut self, id: String, reply: Reply) {
@@ -364,6 +407,7 @@ impl Supervisor {
     }
 
     fn hold(&mut self, id: &str, why: String) {
+        self.shortcuts.unwant(id);
         self.shared.set_state(id, ModuleState::Held, Some(why));
         self.say(id, "held");
         self.answer_on(id);
@@ -388,6 +432,7 @@ impl Supervisor {
             Err(e) => return self.hold(id, format!("its data folder cannot be used: {e}")),
         };
 
+        self.shortcuts.want(&[id.to_owned()]);
         self.runs += 1;
         let number = self.runs;
         self.shared.expect(token.clone(), id, number);
@@ -395,19 +440,19 @@ impl Supervisor {
         let folder = self.folder(id);
         let launch = Launch { module: id.into(), token, pipe: self.pipe.clone(), data: data.to_string_lossy().into_owned() };
         let started = process::start(&folder.join(&manifest.program), &folder, Some(&launch)).and_then(|(mut child, job)| {
-            let (tell, module) = (self.tell.clone(), id.to_owned());
+            let (tell, module, process) = (self.tell.clone(), id.to_owned(), child.id());
             let wait = move || {
                 let code = child.wait().ok().and_then(|s| s.code());
                 let _ = tell.send(Ask::Exited { module, run: number, code });
             };
             // If that fails, the job goes, and the process with it.
-            std::thread::Builder::new().name("mantel module".into()).spawn(wait).map(|_| job)
+            std::thread::Builder::new().name("mantel module".into()).spawn(wait).map(|_| (job, process))
         });
         match started {
-            Ok(job) => {
+            Ok((job, process)) => {
                 let now = Instant::now();
                 if let Some(m) = self.modules.get_mut(id) {
-                    m.run = Some(Run { number, job, started: now, deadline: Some(now + self.times.hello), asked: false, left: false, why: None });
+                    m.run = Some(Run { number, process, job, started: now, deadline: Some(now + self.times.hello), asked: false, left: false, why: None });
                 }
             }
             Err(e) => {
@@ -432,6 +477,7 @@ impl Supervisor {
             Some(r) => {
                 r.asked = true;
                 r.deadline = Some(Instant::now() + self.times.stop);
+                self.shortcuts.rest(id);
                 self.shared.set_state(id, ModuleState::Stopping, None);
                 // One that has not said hello yet is told when it does.
                 self.tell_stop(id, reason, self.times.stop);
@@ -442,6 +488,7 @@ impl Supervisor {
 
     /// Nothing of it runs, and nobody wants it to.
     fn at_rest(&mut self, id: &str) {
+        self.shortcuts.unwant(id);
         if self.shared.status(id).is_some_and(|s| s.state != ModuleState::Off) && self.modules.get(id).is_some_and(|m| m.manifest.is_some()) {
             self.shared.set_state(id, ModuleState::Off, None);
             self.say(id, "off");
@@ -481,6 +528,7 @@ impl Supervisor {
         self.shared.forget_token(id, run);
         // Before anybody hears that it is off.
         self.shared.let_go(id);
+        self.shortcuts.rest(id);
         let Some(m) = self.modules.get_mut(id) else { return };
         let Some(r) = m.run.take() else { return };
         // What it has started and left behind.

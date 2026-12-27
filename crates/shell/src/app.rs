@@ -1,5 +1,6 @@
 //! The program: one thread that waits, hears what happened, changes the state and repaints
 //! what the change touched. Between events it sleeps.
+use crate::companion::Companion;
 use crate::ext::{self, Told};
 use crate::guard;
 use crate::icons::FACE;
@@ -10,6 +11,7 @@ use crate::surface::{Place, Poke, LEAP};
 use crate::views::{module, topic};
 use crate::win::{self, Call, Ev};
 use mantel_protocol::look::{self, Accent, Look};
+use mantel_protocol::names::CORE;
 use mantel_protocol::pipe::PipeName;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
@@ -166,6 +168,7 @@ pub struct App {
     host: isize,
     pub to: Services,
     pub modules: ext::Client,
+    pub core: Companion,
     /// What Core was told about that.
     seen: smooth_core::ext::Seen,
     /// What of it can be seen now.
@@ -248,7 +251,15 @@ pub struct App {
 
 /// The topics of what changed in the modules.
 fn bits(c: smooth_core::ext::Changed) -> u32 {
-    let all = [(c.islands, topic::EXT_ISLANDS), (c.pill, topic::EXT_PILL), (c.panels, topic::EXT_PANELS), (c.tabs, topic::EXT_TABS), (c.menu, topic::EXT_MENU), (c.notices, topic::NOTES)];
+    let all = [
+        (c.islands, topic::EXT_ISLANDS),
+        (c.pill, topic::EXT_PILL),
+        (c.panels, topic::EXT_PANELS),
+        (c.tabs, topic::EXT_TABS),
+        (c.menu, topic::EXT_MENU),
+        (c.notices, topic::NOTES),
+        (c.settings, topic::EXT_SETTINGS),
+    ];
     all.into_iter().filter(|x| x.0).fold(0, |a, x| a | x.1)
 }
 
@@ -280,6 +291,7 @@ impl App {
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
+        st.tried = crate::guard::tried();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -294,6 +306,7 @@ impl App {
         let tell = Mutex::new(link.clone());
         let modules = ext::Client::start(PipeName::current().ok(), move |t| tell.lock().unwrap().send(Msg::Module(t)));
         let mut a = App {
+            core: Companion::new(),
             gfx,
             st,
             motion: Motion::default(),
@@ -354,6 +367,7 @@ impl App {
             quit: false,
             smooth: win::smooth(),
         };
+        a.st.core_beside = a.core.there();
         a.tidy();
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
@@ -365,6 +379,10 @@ impl App {
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
+        // A copy that only looks takes nothing, and Core would take keys.
+        if !run.trial {
+            a.core.start();
+        }
         // Everything else arrives while the bar is already there.
         wins::watch(a.link.post(Msg::Windows));
         os::privacy::watch(a.link.post(Msg::InUse));
@@ -1165,8 +1183,10 @@ impl App {
             }
             Msg::Module(Told::Ended(a, o)) => {
                 if let Some(why) = smooth_core::ext::said(&o) {
-                    let name = st.ext.name(&a.module).to_string();
-                    self.say(&format!("{name}: {}", a.label), &why);
+                    let name = st.ext.name(&a.module);
+                    // Core itself is no name that anybody knows.
+                    let what = if a.module == CORE { a.label.clone() } else { format!("{name}: {}", a.label) };
+                    self.say(&what, &why);
                 }
             }
             Msg::Module(Told::Dismissed(at, time, o)) => {
@@ -1834,6 +1854,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
+                self.st.hearing = None;
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
@@ -1861,6 +1882,7 @@ impl App {
         self.commit_field();
         self.set_field(None);
         self.forget_password();
+        self.st.hearing = None;
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
         }
@@ -2268,6 +2290,8 @@ impl App {
         self.screens.clear();
         if !self.run.trial {
             guard::give_back(Duration::from_secs(2));
+            // Only here: this is the person quitting, not a crash and not the end of the session.
+            self.core.quit(&self.modules);
         }
     }
 
@@ -2305,7 +2329,9 @@ pub fn start(run: Run) -> Result<()> {
         unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
     // For dragging things onto the bar.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
-    App::new(run)?.main_loop();
+    let mut app = App::new(run)?;
+    guard::up();
+    app.main_loop();
     Ok(())
 }
 

@@ -1,5 +1,6 @@
 //! The command line. Without a word the program is Core; with one it asks the Core that runs.
 
+use crate::keyboard::{HotKeys, Keyboard, NoKeyboard};
 use crate::{Core, Home, StartError, Times};
 use mantel_protocol::names::{self, ModuleState, Modules};
 use mantel_protocol::pipe::{connect, PipeName};
@@ -58,7 +59,9 @@ pub fn main() -> ExitCode {
 fn run(words: &[&str]) -> Result<bool, Trouble> {
     match words {
         [] => {
-            let core = Core::start(Home::current().map_err(other)?, &PipeName::current().map_err(other)?, Times::default()).map_err(|e| match e {
+            // The same word as for the bar: an automatic check leaves the keys of the person alone.
+            let keyboard: Box<dyn Keyboard> = if std::env::var_os("MANTEL_TEST").is_some() { Box::new(NoKeyboard) } else { Box::new(HotKeys::default()) };
+            let core = Core::with(Home::current().map_err(other)?, &PipeName::current().map_err(other)?, Times::default(), keyboard).map_err(|e| match e {
                 StartError::Running => other("Core runs already."),
                 StartError::Io(e) => other(format!("Core cannot start: {e}")),
             })?;

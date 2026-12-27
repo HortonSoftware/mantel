@@ -8,6 +8,7 @@ use crate::ui::Role;
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
+use mantel_protocol::manifest::Keys;
 use smooth_core::config::{Bar, Island};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::i18n::tr;
@@ -797,7 +798,7 @@ impl App {
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
-        if self.composing() {
+        if self.composing() || self.hear(k) {
             return;
         }
         let (ctrl, shift) = (win::held(VK_CONTROL), win::held(VK_SHIFT));
@@ -818,6 +819,12 @@ impl App {
                     Some(Field::WifiPassword) => {
                         self.set_field(None);
                         self.forget_password();
+                        self.dirty |= topic::VIEW;
+                    }
+                    Some(Field::Module) => {
+                        // As it was.
+                        self.st.editing = None;
+                        self.set_field(None);
                         self.dirty |= topic::VIEW;
                     }
                     _ => self.close(true),
@@ -873,6 +880,26 @@ impl App {
             VK_DOWN => self.go(0.0, 1.0),
             _ => {}
         }
+    }
+    /// Takes the keys that a shortcut waits for. Those that another program has registered never come here.
+    fn hear(&mut self, k: VIRTUAL_KEY) -> bool {
+        let Some(h) = self.st.hearing.clone().filter(|_| self.panel() == Some(&What::Settings(Page::Modules)) && self.shown.menu.is_none()) else { return false };
+        // No sign of it may end up anywhere.
+        self.key_used = true;
+        let held = [VK_CONTROL, VK_MENU, VK_SHIFT].map(win::held);
+        let win = win::held(VK_LWIN) || win::held(VK_RWIN);
+        match heard(k, held, win) {
+            Heard::Nothing => return true,
+            Heard::Stop => self.st.hearing = None,
+            Heard::Unfit => self.st.hearing = Some(Hearing { unfit: true, ..h }),
+            Heard::Keys(keys) => {
+                self.st.hearing = None;
+                let title = self.st.ext.installed().get(&h.module).and_then(|m| m.shortcuts.get(&h.id)).map(|s| s.title.clone()).unwrap_or_default();
+                self.modules.ask(crate::acts::shortcut(&h.module, &title, &h.id, Some(&keys.to_string())), false);
+            }
+        }
+        self.dirty |= topic::VIEW;
+        true
     }
     /// An action started from the keyboard happens on the open panel.
     pub fn keyboard(&self) -> At {
@@ -1320,6 +1347,55 @@ fn answer(open: Option<(&What, isize)>, key: &What, here: isize, any: bool) -> A
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Heard {
+    /// Only what is held down with others.
+    Nothing,
+    Stop,
+    Unfit,
+    Keys(Keys),
+}
+/// What was pressed, for somebody who chooses keys. `held`: Ctrl, Alt and Shift.
+fn heard(k: VIRTUAL_KEY, held: [bool; 3], win: bool) -> Heard {
+    let [ctrl, alt, shift] = held;
+    if matches!(k, VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_LWIN | VK_RWIN | VK_CAPITAL) {
+        return Heard::Nothing;
+    }
+    if k == VK_ESCAPE && !(ctrl || alt || shift || win) {
+        return Heard::Stop;
+    }
+    let named = [
+        (VK_SPACE, "Space"),
+        (VK_RETURN, "Enter"),
+        (VK_TAB, "Tab"),
+        (VK_ESCAPE, "Escape"),
+        (VK_BACK, "Backspace"),
+        (VK_INSERT, "Insert"),
+        (VK_DELETE, "Delete"),
+        (VK_HOME, "Home"),
+        (VK_END, "End"),
+        (VK_PRIOR, "PageUp"),
+        (VK_NEXT, "PageDown"),
+        (VK_UP, "Up"),
+        (VK_DOWN, "Down"),
+        (VK_LEFT, "Left"),
+        (VK_RIGHT, "Right"),
+        (VK_SNAPSHOT, "PrintScreen"),
+    ];
+    let key = match (named.iter().find(|n| n.0 == k), k.0) {
+        (Some(n), _) => n.1.to_string(),
+        // Letters and digits have the number of their sign.
+        (_, n @ (0x30..=0x39 | 0x41..=0x5A)) => char::from(n as u8).to_string(),
+        (_, n) if (VK_F1.0..=VK_F24.0).contains(&n) => format!("F{}", n - VK_F1.0 + 1),
+        _ => return Heard::Unfit,
+    };
+    // Read as Core will read it, so that both agree on what fits.
+    match Keys::parse(&Keys { ctrl, alt, shift, win, key }.to_string()) {
+        Ok(k) if k.free().is_ok() => Heard::Keys(k),
+        _ => Heard::Unfit,
+    }
+}
+
 fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
     match *origin {
         Some(start) if (at.0 - start.0).abs().max((at.1 - start.1).abs()) <= 4 => false,
@@ -1335,6 +1411,26 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn keys_for_a_shortcut_are_heard_as_core_reads_them() {
+        let keys = |k, held| match heard(k, held, false) {
+            Heard::Keys(k) => k.to_string(),
+            other => format!("{other:?}"),
+        };
+        assert_eq!(keys(VK_CONTROL, [true, false, false]), "Nothing");
+        assert_eq!(keys(VK_P, [true, true, false]), "Ctrl+Alt+P");
+        assert_eq!(keys(VK_SNAPSHOT, [false; 3]), "PrintScreen");
+        assert_eq!(keys(VK_F9, [false, false, true]), "Shift+F9");
+        assert_eq!(keys(VK_ESCAPE, [false; 3]), "Stop");
+        for (k, held) in [(VK_P, [false; 3]), (VK_DELETE, [true, true, false]), (VK_TAB, [false, true, false]), (VK_VOLUME_UP, [true, false, false])] {
+            assert_eq!(keys(k, held), "Unfit", "{k:?}");
+        }
+        assert_eq!(heard(VK_S, [false; 3], true), Heard::Unfit);
+        // Every name is one that Core knows.
+        for k in [VK_SPACE, VK_RETURN, VK_BACK, VK_INSERT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT] {
+            assert!(matches!(heard(k, [true, false, true], false), Heard::Keys(_)), "{k:?}");
+        }
+    }
     #[test]
     fn win_b_skips_controls_and_hidden_icons() {
         let controls = [(Place::Chrome(0), &Act::Wifi(true))];
