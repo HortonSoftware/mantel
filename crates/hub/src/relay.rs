@@ -1,13 +1,15 @@
 //! What passes through Core: calls, topics and what is visible. Everything here runs on the threads that read
 //! the conversations, so nothing waits, and whoever is slow is slow only for himself.
 
+use crate::keyboard::Pressed;
 use crate::log::{self, Log};
+use crate::shortcuts::Press;
 use crate::store::{SetError, Settings};
 use crate::supervisor::Ask;
 use crate::{lock, Home};
 use mantel_protocol::item::{Item, MAX_ITEMS_BYTES};
 use mantel_protocol::message::{code, ErrorReport, ItemRef};
-use mantel_protocol::names::{self, ModuleInput, ModuleState, ModuleStatus, Modules, SettingInput};
+use mantel_protocol::names::{self, ModuleInput, ModuleState, ModuleStatus, Modules, SettingInput, ShortcutEnded, ShortcutInput};
 use mantel_protocol::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
@@ -36,6 +38,8 @@ struct State {
     tokens: HashMap<Token, (String, u64)>,
     /// Everybody who is connected.
     connections: HashMap<u64, Connection>,
+    /// Which of them are bars.
+    bars: HashSet<u64>,
     /// What each bar shows.
     visible: HashMap<u64, Vec<ItemRef>>,
     /// The connection that said how the bar looks.
@@ -74,6 +78,7 @@ impl Shared {
         let shared = Shared { log: Log::open(home.log())?, settings: Settings::new(home.settings()), home, hub: Hub::new(), tell, state: Mutex::default() };
         shared.publish(&lock(&shared.state));
         let _ = shared.hub.set(names::LOOK, json!({}));
+        let _ = shared.hub.set(names::SHORTCUTS, json!({}));
         Ok(shared)
     }
 
@@ -91,7 +96,48 @@ impl Shared {
         self.ask(Ask::Quit(reply));
     }
 
+    /// What the keyboard does with a press. It happens on its thread, so it is only written down.
+    pub fn pressed(&self) -> Pressed {
+        let tell = self.teller();
+        Box::new(move |number| drop(tell.send(Ask::Pressed(number))))
+    }
+
     // --- for the supervisor ---
+
+    pub fn shortcuts(&self, all: &names::Shortcuts) {
+        if let Ok(v) = serde_json::to_value(all) {
+            let _ = self.hub.set(names::SHORTCUTS, v);
+        }
+    }
+
+    /// Somebody has pressed the keys of a command. Its manifest was checked, so the input fits.
+    pub fn press(self: &Arc<Self>, press: Press) {
+        let Some(conn) = self.connection(&press.module) else { return };
+        let mut call = Call::new(&press.module, &press.command, press.input);
+        call.from = names::CORE.into();
+        let told = Told { destructive: false, what: format!("{}/{} from a shortcut", press.module, press.command) };
+        let (shared, log) = (self.clone(), LogTo(self.tell.clone()));
+        let (module, title) = (press.module, press.title);
+        conn.call_then(call, move |update| {
+            let Update::Done(outcome) = update else { return };
+            log.outcome(&told, &outcome);
+            if !matches!(outcome, Outcome::Ok { .. } | Outcome::Cancelled) {
+                shared.tell_bars(&json!(ShortcutEnded { module: module.clone(), title: title.clone(), outcome }));
+            }
+        });
+    }
+
+    fn tell_bars(&self, ended: &Value) {
+        let bars: Vec<Connection> = {
+            let state = lock(&self.state);
+            state.bars.iter().filter_map(|id| state.connections.get(id).cloned()).collect()
+        };
+        for bar in bars {
+            let mut call = Call::new(names::BAR, names::SHORTCUT_ENDED, ended.clone());
+            call.from = names::CORE.into();
+            bar.call_then(call, |_| ());
+        }
+    }
 
     fn publish(&self, state: &State) {
         let all: Modules = state.modules.iter().map(|(id, m)| (id.clone(), m.status.clone())).collect();
@@ -331,6 +377,11 @@ impl Shared {
                 Ok(id) => return self.ask(Ask::Off(id, reply)),
                 Err(o) => o,
             },
+            names::SHORTCUT_SET => match read::<ShortcutInput>(call.input) {
+                Ok(input) => return self.ask(Ask::Shortcut(input, reply)),
+                Err(o) => o,
+            },
+            names::SHORTCUTS_RETRY => return self.ask(Ask::Shortcuts(reply)),
             names::MODULES_SCAN => return self.ask(Ask::Scan(reply)),
             names::QUIT => return self.quit(Some(reply)),
             names::MODULE_MANIFEST => match module(call.input).and_then(|id| manifest(&id)) {
@@ -475,6 +526,9 @@ impl Handler for Side {
             return conn.close();
         }
         state.connections.insert(conn.id(), conn.clone());
+        if let Who::Bar = self.who {
+            state.bars.insert(conn.id());
+        }
         if let Who::Module { id, run } = &self.who {
             if let Some(m) = state.modules.get_mut(id) {
                 m.live = Some(Live { conn: conn.clone(), follows: HashSet::new(), visible: BTreeSet::new() });
@@ -558,6 +612,7 @@ impl Handler for Side {
         let mut state = lock(&self.shared.state);
         self.shared.hub.leave(conn);
         state.connections.remove(&conn.id());
+        state.bars.remove(&conn.id());
         if state.visible.remove(&conn.id()).is_some() {
             self.shared.show(&mut state);
         }

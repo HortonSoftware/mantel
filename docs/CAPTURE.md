@@ -24,4 +24,4 @@ This takes one picture without Core and changes no settings. Saved pictures go t
 - What is hidden is drawn from a coarse grid of averages, in both styles, and only that reaches the file. The cells grow with the area, so that one letter as high as the area leaves no shape. An area far larger than its letters, or one pulled over only a part of them, says nothing about their size. For something short, such as a code of a few digits, a filled part or a crop is safer: someone who knows the letters could try out what gives the same averages.
 - Pictures are PNG files in the data folder of the module. `index.json` beside them is made again from the files if it is lost.
 
-The shortcut is only declared in the manifest. Nothing registers it yet.
+The shortcut is declared in the manifest, and Core registers it while capture is on.

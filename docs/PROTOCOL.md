@@ -39,7 +39,7 @@ The side that connects speaks first. The other answers with its own hello, or re
 
 - The caller chooses the `id`; each side counts its own. `to` is a module, or `core`.
 - `confirmed`: the person has agreed to this very call. Core denies a destructive command without it.
-- `from`: written by Core when it hands a call on (`bar`, `tool` or a module). What a caller writes there is not believed.
+- `from`: written by Core when it hands a call on (`bar`, `tool` or a module, `core` for a shortcut). What a caller writes there is not believed.
 - `progress` is optional, any number of times. Without `share` nobody knows how far it is. Of several that wait, only the last is sent.
 - `cancel` is a request. There is always one `result`, and it is `ok` if the work was done already.
 - A caller that leaves cancels nothing.
@@ -159,6 +159,7 @@ Whatever a module starts is in the job and ends with it. A program opened for th
 | --- | --- |
 | `core/modules` | `{"capture":{"state":"on","name":"Capture","version":"1.0.0"}}`, with `why` if it failed |
 | `core/settings.<module>` | Every setting with its value, defaults included |
+| `core/shortcuts` | By module and id: `{"title":"Take a picture","keys":"Ctrl+Shift+S","state":"on"}`. The state is `on`, `off`, `taken` or `none`; `own` if the person chose the keys, `by` for the module of ours that has them |
 | `core/look` | How the bar looks, below. `{}` while there is no bar to say it |
 
 | Command | Input |
@@ -166,9 +167,14 @@ Whatever a module starts is in the job and ends with it. A program opened for th
 | `module.on`, `module.off` | `{"module":"capture"}` |
 | `module.manifest` | `{"module":"capture"}`; answers with the manifest |
 | `settings.set` | `{"module":"capture","key":"format","value":"jpg"}`; `null` goes back to the default |
+| `shortcut.set` | `{"module":"capture","shortcut":"shoot","keys":"Ctrl+Alt+P"}`. Empty for no keys, `null` for the default. Tries the taken ones again |
+| `shortcuts.retry` | Tries the taken ones again |
 | `modules.scan` | Looks for modules that came or went, and answers with `core/modules` |
 | `look.set` | The data of `core/look`. Only from the bar, when it connects and whenever something is different |
 | `quit` | Ends all modules, answers, and then Core ends |
+
+Core itself calls only the bar, and only with `shortcut.ended`: `{"module":"capture","title":"Take a picture","outcome":{...}}`, when keys were pressed and the command
+did not go well.
 
 ### Look
 

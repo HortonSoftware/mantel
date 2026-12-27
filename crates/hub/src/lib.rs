@@ -4,14 +4,17 @@
 //! - [`home`]: the folder with everything in it. [`log`]: a small log that never has contents.
 //! - [`store`]: settings and what Core remembers, written so that a crash loses nothing.
 //! - [`process`]: starting a program that ends with us. [`supervisor`]: which modules run; one thread decides.
+//! - [`shortcuts`]: which module has which keys. [`keyboard`]: taking them from Windows.
 //! - [`relay`]: the conversations, each on threads of its own.
 //! - [`client`]: the command line.
 
 pub mod client;
 pub mod home;
+pub mod keyboard;
 pub mod log;
 pub mod process;
 mod relay;
+mod shortcuts;
 pub mod store;
 mod supervisor;
 
@@ -19,6 +22,7 @@ pub use home::Home;
 pub use relay::CHANGES_PER_SECOND;
 pub use supervisor::Times;
 
+use keyboard::{Keyboard, NoKeyboard};
 use mantel_protocol::pipe::{Listener, PipeName};
 use mantel_protocol::{Hello, Role, Server};
 use relay::Shared;
@@ -54,15 +58,21 @@ impl From<std::io::Error> for StartError {
 }
 
 impl Core {
-    /// Listens first and starts the modules then, because they connect.
+    /// Without a keyboard, so that no test takes keys from the person.
     pub fn start(home: Home, pipe: &PipeName, times: Times) -> Result<Core, StartError> {
+        Self::with(home, pipe, times, Box::new(NoKeyboard))
+    }
+
+    /// Listens first and starts the modules then, because they connect.
+    pub fn with(home: Home, pipe: &PipeName, times: Times, mut keyboard: Box<dyn Keyboard>) -> Result<Core, StartError> {
         let only = home.claim()?;
         let listener = Listener::bind(pipe)?;
         let (tell, told) = mpsc::channel();
         let shared = Arc::new(Shared::new(home, tell)?);
         shared.log.line(&format!("Core {} starts", env!("CARGO_PKG_VERSION")));
         // Before anybody can ask, so that nobody hears that a module is unknown only because it was not looked for yet.
-        let supervisor = supervisor::start(shared.clone(), told, pipe.as_str().to_owned(), times)?;
+        keyboard.listen(shared.pressed())?;
+        let supervisor = supervisor::start(shared.clone(), told, keyboard, pipe.as_str().to_owned(), times)?;
         let admit = {
             let shared = shared.clone();
             move |hello: &Hello, _process: u32| relay::admit(&shared, hello)

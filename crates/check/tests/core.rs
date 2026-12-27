@@ -3,10 +3,12 @@
 mod common;
 
 use common::Scratch;
+use mantel_hub::keyboard::{Keyboard, Pressed};
 use mantel_hub::{store, Core, Home, Times};
 use mantel_protocol::line::{write_line, LineReader};
+use mantel_protocol::manifest::Keys;
 use mantel_protocol::message::{code, ItemRef};
-use mantel_protocol::names::{self, ModuleState, ModuleStatus, Modules};
+use mantel_protocol::names::{self, ModuleState, ModuleStatus, Modules, ShortcutState};
 use mantel_protocol::pipe::{connect, connect_when_up, PipeName, Stopper};
 use mantel_protocol::*;
 use std::collections::HashMap;
@@ -33,6 +35,12 @@ impl Handler for Seen {
     fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
         self.topics.lock().unwrap().insert(topic.into(), data.clone());
         self.came.notify_all();
+    }
+    /// Kept under the name of the command, as if it were a topic.
+    fn call(&self, _: &Connection, call: Call, reply: Reply) {
+        self.topics.lock().unwrap().insert(call.command, Arc::new(call.input));
+        self.came.notify_all();
+        reply.finish(Outcome::ok(Value::Null));
     }
 }
 
@@ -114,6 +122,13 @@ impl Here {
     fn begin(&mut self) -> Bar {
         self.core = Some(Core::start(Home::at(&self.scratch.0), &self.pipe, quick()).unwrap_or_else(|e| panic!("{e:?}")));
         Bar::new(&self.pipe)
+    }
+    fn begin_with(&mut self, keyboard: &Made) -> Bar {
+        let core = Core::with(Home::at(&self.scratch.0), &self.pipe, quick(), Box::new(keyboard.clone()));
+        self.core = Some(core.unwrap_or_else(|e| panic!("{e:?}")));
+        let bar = Bar::new(&self.pipe);
+        bar.conn.subscribe(names::SHORTCUTS);
+        bar
     }
     fn end(&mut self) {
         if let Some(core) = self.core.take() {
@@ -712,4 +727,118 @@ fn core_says_when_it_cannot_remember() {
     here.end();
     let bar = here.begin();
     bar.state("counter", ModuleState::Off);
+}
+
+// --- shortcuts ---
+
+#[derive(Default)]
+struct Board {
+    /// Number 0 is another program.
+    has: HashMap<String, u32>,
+    pressed: Option<Pressed>,
+    forward: Option<u32>,
+}
+
+/// A keyboard that only this test has.
+#[derive(Clone, Default)]
+struct Made(Arc<Mutex<Board>>);
+
+impl Made {
+    fn press(&self, keys: &str) -> bool {
+        let board = self.0.lock().unwrap();
+        let number = board.has.get(keys).copied().filter(|n| *n != 0);
+        number.map(|n| board.pressed.as_ref().unwrap()(n)).is_some()
+    }
+}
+
+impl Keyboard for Made {
+    fn listen(&mut self, pressed: Pressed) -> std::io::Result<()> {
+        self.0.lock().unwrap().pressed = Some(pressed);
+        Ok(())
+    }
+    fn take(&mut self, number: u32, keys: &Keys) -> bool {
+        let has = &mut self.0.lock().unwrap().has;
+        let free = !has.contains_key(&keys.to_string());
+        if free {
+            has.insert(keys.to_string(), number);
+        }
+        free
+    }
+    fn give_back(&mut self, number: u32) {
+        self.0.lock().unwrap().has.retain(|_, n| *n != number);
+    }
+    fn let_forward(&self, process: u32) {
+        self.0.lock().unwrap().forward = Some(process);
+    }
+}
+
+fn counter_with_shortcut(home: &Scratch, keys: &str) {
+    let file = home.install("counter").join("module.json");
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    m["shortcuts"] = json!([
+        { "id": "add", "title": "Count", "command": "add", "keys": keys },
+        { "id": "slow", "title": "Count slowly", "command": "count", "input": { "times": 1000, "pause_ms": 1000 }, "keys": "Ctrl+Alt+L" }
+    ]);
+    std::fs::write(file, m.to_string()).unwrap();
+}
+
+fn shortcut(bar: &Bar, state: ShortcutState, keys: &str) {
+    let good = |v: &Value| {
+        let all: names::Shortcuts = serde_json::from_value(v.clone()).unwrap();
+        all.get("counter").is_some_and(|m| m["add"].state == state && m["add"].keys.as_deref().unwrap_or("") == keys)
+    };
+    bar.wait(names::SHORTCUTS, &format!("{state:?} with {keys}"), good);
+}
+
+#[test]
+fn shortcut_calls_its_command_while_the_module_is_on() {
+    let mut here = Here::new("shortcut");
+    counter_with_shortcut(&here.scratch, "Ctrl+Shift+K");
+    let board = Made::default();
+    let bar = here.begin_with(&board);
+    bar.conn.subscribe("counter/items");
+    bar.state("counter", ModuleState::On);
+    shortcut(&bar, ShortcutState::On, "Ctrl+Shift+K");
+    let before = number(&bar.wait("counter/items", "a number", |v| number(v).is_some())).unwrap();
+    assert!(board.press("Ctrl+Shift+K"));
+    bar.wait("counter/items", "one more", |v| number(v) == Some(before + 1));
+    let process = bar.ok("counter", "process", json!({})).as_u64();
+    assert_eq!(process, board.0.lock().unwrap().forward.map(u64::from), "it may come to the front");
+
+    // It is lost with its module, and the bar hears of it because nobody else could say so.
+    assert!(board.press("Ctrl+Alt+L"));
+    assert!(matches!(bar.core(names::MODULE_OFF, "counter"), Outcome::Ok { .. }));
+    let ended = bar.wait(names::SHORTCUT_ENDED, "told", |_| true);
+    assert_eq!((&ended["module"], &ended["title"]), (&json!("counter"), &json!("Count slowly")));
+    shortcut(&bar, ShortcutState::Off, "Ctrl+Shift+K");
+    assert!(!board.press("Ctrl+Shift+K"), "the keys are given back");
+    assert!(matches!(bar.core(names::MODULE_ON, "counter"), Outcome::Ok { .. }));
+    shortcut(&bar, ShortcutState::On, "Ctrl+Shift+K");
+}
+
+#[test]
+fn shortcut_is_changed_by_a_command_and_kept() {
+    let mut here = Here::new("shortcut-set");
+    counter_with_shortcut(&here.scratch, "Ctrl+Shift+K");
+    let board = Made::default();
+    board.0.lock().unwrap().has.insert("Ctrl+Shift+K".into(), 0);
+    let bar = here.begin_with(&board);
+    shortcut(&bar, ShortcutState::Taken, "Ctrl+Shift+K");
+    assert!(!board.press("Ctrl+Shift+K"), "the other program keeps them");
+    let set = |bar: &Bar, keys: Value| bar.ask(names::CORE, names::SHORTCUT_SET, json!({ "module": "counter", "shortcut": "add", "keys": keys }));
+    assert!(matches!(set(&bar, json!("Win+K")), Outcome::Failed { code, .. } if code == "bad_input"));
+    assert!(matches!(bar.ask(names::CORE, names::SHORTCUT_SET, json!({ "module": "counter", "shortcut": "nothing" })), Outcome::Failed { code, .. } if code == "no_shortcut"));
+    assert_eq!(set(&bar, json!("Ctrl+Alt+K")), Outcome::ok(Value::Null));
+    shortcut(&bar, ShortcutState::On, "Ctrl+Alt+K");
+    drop(bar);
+    here.end();
+    assert_eq!(board.0.lock().unwrap().has.len(), 1, "only the other program is left");
+
+    let bar = here.begin_with(&board);
+    shortcut(&bar, ShortcutState::On, "Ctrl+Alt+K");
+    assert_eq!(set(&bar, Value::Null), Outcome::ok(Value::Null));
+    shortcut(&bar, ShortcutState::Taken, "Ctrl+Shift+K");
+    board.0.lock().unwrap().has.remove("Ctrl+Shift+K");
+    bar.ok(names::CORE, names::SHORTCUTS_RETRY, Value::Null);
+    shortcut(&bar, ShortcutState::On, "Ctrl+Shift+K");
 }
