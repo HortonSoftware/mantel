@@ -1,7 +1,7 @@
 //! What the calendar of the bar gets: the topic `days`, and the answer for other days than those.
 
 use crate::calendar::within;
-use crate::engine::{event_notice, Phase, State};
+use crate::engine::{event_notice, Phase, State, Trouble};
 use crate::outbox::Part;
 use crate::when::*;
 use mantel_protocol::days::{Days, Event, MAX_EVENTS};
@@ -45,7 +45,12 @@ pub fn days(s: &State, from: i64, until: i64, zone: Zone) -> Days {
             delete: (a.writable && !e.guests).then(|| Action::with("delete_event", which)),
         });
     }
-    let takes = s.phase == Phase::In && s.allows(Part::Calendar) && s.calendars.values().any(|c| c.primary && c.writable);
+    let pace = s.pace(Part::Calendar);
+    let off = !s.allows(Part::Calendar) || matches!(pace.trouble, Some(Trouble::NotOn | Trouble::NotAllowed));
+    // Before the first look the command says that the calendar is not here yet. Without it the bar would keep the event for
+    // itself, and Google would never get it.
+    let coming = pace.ok == 0 && s.calendars.is_empty();
+    let takes = s.phase == Phase::In && !off && (coming || s.calendars.values().any(|c| c.primary && c.writable));
     days.add = takes.then(|| Action::new("add_event"));
     days
 }

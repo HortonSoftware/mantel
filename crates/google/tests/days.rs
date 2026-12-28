@@ -30,7 +30,7 @@ fn code(o: Outcome) -> String {
 #[test]
 fn the_calendar_is_known_from_last_month_to_a_hundred_days_ahead() {
     let t = Test::signed_in("range");
-    assert_eq!((t.days().events.len(), t.days().add, t.days().from == t.days().until), (0, None, true), "nothing is known before the first look");
+    assert_eq!((t.days().events.len(), t.days().from == t.days().until), (0, true), "nothing is known before the first look");
     {
         let mut g = t.g();
         g.put_event("before", timed("Too long ago", "2026-10-02T10:00", "2026-10-02T11:00"));
@@ -133,6 +133,32 @@ fn a_new_event_is_in_the_days_at_once() {
     assert_eq!(seen(), both);
     t.engine.turn();
     assert_eq!((seen(), t.events()), (both.to_vec(), 2));
+}
+
+#[test]
+fn an_event_before_the_first_look_is_not_left_to_the_bar() {
+    let mut t = Test::signed_in("days-early");
+    t.unplugged();
+    t.engine.turn();
+    // The bar shows why, and the words stay in its field.
+    let add = t.days().add.expect("the bar would keep it for itself");
+    assert_eq!(code(t.command(&add.command, json!({ "title": "Lunch", "start": "2027-02-01T13:00" }))), "no_calendar");
+    assert!(t.engine.with(|s| s.kept.changes.is_empty()));
+    t.engine.sign_out(false).ok();
+    assert_eq!(t.days().add, None);
+
+    // Where it can never come, the bar keeps its own.
+    let t = Test::signed_in("days-off");
+    assert!(t.days().add.is_some());
+    t.g().error("GET", "/me/calendarList", 403, "accessNotConfigured");
+    t.engine.turn();
+    assert_eq!(t.days().add, None);
+    t.engine.refresh().unwrap();
+    t.engine.turn();
+    let add = t.days().add.unwrap();
+    t.ok(&add.command, json!({ "title": "Lunch", "start": "2027-02-01T13:00" }));
+    t.engine.turn();
+    assert_eq!(t.events(), 1);
 }
 
 #[test]

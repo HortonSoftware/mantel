@@ -1,5 +1,6 @@
 //! What the bar gets: one island, one panel with the mail and the day side by side, and notices.
 
+use crate::api::plain;
 use crate::engine::{event_notice, mail_notice, Ahead, Phase, State, Trouble};
 use crate::letter::{pieces, Letter, Stage, MOST_TEXT};
 use crate::mail::MOST_SHOWN;
@@ -143,8 +144,17 @@ pub fn items(s: &State, now: u64, zone: Zone) -> Items {
     notices(s, &mut all, &mails, now, zone);
     let on = |of: Of| s.allows(of) && !matches!(s.pace(of).trouble, Some(Trouble::NotAllowed | Trouble::NotOn));
     let (mail, dated) = (on(Of::Mail), on(Of::Calendar) || on(Of::Tasks));
+    let who = s.kept.owner.clone().unwrap_or_else(|| "Google".into());
+    let account = Part::Row(Row { id: "account".into(), title: who, icon: glyph("person"), parts: vec![button("Sign out", ButtonRole::Normal, Action::new("sign_out"))], ..Row::default() });
+    if !mail && !dated {
+        // There is only something to set right. Without a section the panel is as small as that.
+        let mut parts = troubles(s, zone);
+        parts.push(account);
+        all.insert(PANEL.into(), panel(parts));
+        return all;
+    }
     let mut sections = Vec::new();
-    if dated || !mail {
+    if dated {
         sections.push(day(s, on(Of::Calendar), on(Of::Tasks), now, zone));
     }
     if mail {
@@ -158,8 +168,6 @@ pub fn items(s: &State, now: u64, zone: Zone) -> Items {
             },
         );
     }
-    let who = s.kept.owner.clone().unwrap_or_else(|| "Google".into());
-    let account = Part::Row(Row { id: "account".into(), title: who, icon: glyph("person"), parts: vec![button("Sign out", ButtonRole::Normal, Action::new("sign_out"))], ..Row::default() });
     if let Some(last) = sections.last_mut().filter(|l| l.id == "day" || s.letter.is_none()) {
         last.parts.push(account);
     }
@@ -209,6 +217,11 @@ fn short(at: u64, now: u64, zone: Zone) -> String {
     }
 }
 
+/// An answer about this part is on its way, as far as anybody knows.
+fn coming(s: &State, of: Of) -> bool {
+    s.line && s.unreachable == 0 && s.pace(of).trouble.is_none()
+}
+
 fn inbox(s: &State, now: u64, zone: Zone, room: usize) -> Section {
     let mut parts = Vec::new();
     for t in s.talks() {
@@ -232,13 +245,15 @@ fn inbox(s: &State, now: u64, zone: Zone, room: usize) -> Section {
     }
     let nothing = parts.is_empty();
     let full = fit(&mut parts, room);
-    let coming = s.line && s.unreachable == 0 && s.pace(Of::Mail).trouble.is_none();
+    let coming = coming(s, Of::Mail);
     if !s.inbox.looked {
         parts.extend(coming.then(loading));
     } else if s.inbox.asked < s.want && coming {
         parts.push(loading());
     } else if !full && s.want < MOST_SHOWN && (s.inbox.more || s.inbox.talks.len() > s.want) {
         parts.push(button("Older", ButtonRole::Normal, Action::new("older")));
+    } else if full || s.inbox.more || s.inbox.rest {
+        parts.push(plain_note("The rest is in Gmail."));
     } else if nothing {
         parts.push(text("No mail", TextRole::Caption));
     }
@@ -254,7 +269,9 @@ fn letter(l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
         Stage::Failed(why) => parts.extend([note(why), button("Try again", ButtonRole::Primary, Action::with("open_letter", which.clone())), gmail()]),
         Stage::Here => {
             parts.push(sign("Archive", "archive", Action::with("archive", which.clone())));
-            parts.extend(l.pages.first().map(|p| sign("Mark unread", "mail", Action::with("mark_unread", json!({ "id": p.mail.id })))));
+            // Not an own answer: that is not in the inbox, so nobody would see it unread there.
+            let newest = l.pages.iter().find(|p| p.mail.inbox).or(l.pages.first());
+            parts.extend(newest.map(|p| sign("Mark unread", "mail", Action::with("mark_unread", json!({ "id": p.mail.id })))));
             parts.push(gmail());
         }
     }
@@ -316,10 +333,23 @@ fn day(s: &State, calendar: bool, tasks: bool, now: u64, zone: Zone) -> Section 
             ..Row::default()
         }));
     }
-    let title = if calendar || !tasks { "Today" } else { "Tasks" };
+    let mut waits = false;
+    if calendar && parts.is_empty() {
+        if s.pace(Of::Calendar).ok > 0 {
+            parts.push(text("Nothing planned", TextRole::Caption));
+        } else if coming(s, Of::Calendar) {
+            parts.push(loading());
+            waits = true;
+        }
+    }
+    let title = if calendar { "Today" } else { "Tasks" };
     if tasks {
         if calendar {
             parts.push(text("Tasks", TextRole::Heading));
+        }
+        // One bar is enough for both.
+        if s.lists.is_empty() && s.pace(Of::Tasks).ok == 0 && !waits && coming(s, Of::Tasks) {
+            parts.push(loading());
         }
         // Before the lists are here, there is nowhere to add it to.
         if !s.lists.is_empty() {
@@ -330,23 +360,24 @@ fn day(s: &State, calendar: bool, tasks: bool, now: u64, zone: Zone) -> Section 
         let mut lists: Vec<_> = s.lists.iter().collect();
         lists.sort_by_key(|l| l.1.place);
         for (id, list) in &lists {
-            let mut own = all.iter().filter(|t| t.list == **id).map(|t| task(t, today)).peekable();
+            let mut own = all.iter().filter(|t| t.list == **id).map(|t| task(s, t, today)).peekable();
             if lists.len() > 1 && own.peek().is_some() && !list.name.is_empty() {
                 parts.push(text(list.name.clone(), TextRole::Heading));
             }
             parts.extend(own);
         }
         // Their list is gone, or not here yet.
-        parts.extend(all.iter().filter(|t| !s.lists.contains_key(&t.list)).map(|t| task(t, today)));
+        parts.extend(all.iter().filter(|t| !s.lists.contains_key(&t.list)).map(|t| task(s, t, today)));
     }
     fit(&mut parts, DAY_ROOM);
     Section { id: "day".into(), title: title.into(), parts, ..Section::default() }
 }
 
-fn task(t: &crate::engine::Todo, today: i64) -> Part {
-    let which = json!({ "list": t.list, "id": t.id });
+fn task(s: &State, t: &crate::engine::Todo, today: i64) -> Part {
+    let first = s.first_id(&t.id);
+    let which = json!({ "list": t.list, "id": first });
     let edit = Edit {
-        id: format!("task-{}", t.id),
+        id: format!("task-{first}"),
         label: "Task".into(),
         text: t.task.title.clone(),
         action: Action::with("change_task", which.clone()),
@@ -356,12 +387,12 @@ fn task(t: &crate::engine::Todo, today: i64) -> Part {
         ],
     };
     Part::Row(Row {
-        id: format!("task-{}", t.id),
-        title: t.task.title.clone(),
+        id: format!("task-{first}"),
+        title: plain(&t.task.title, 200),
         detail: t.task.due.map(|d| day_name(d, today)),
         check: Some(Check { on: t.done, action: Action::with("tick_task", which) }),
         // What is done is only there to take the tick back.
-        edit: (!t.done).then_some(edit),
+        edit: (!t.done && t.task.whole()).then_some(edit),
         ..Row::default()
     })
 }
