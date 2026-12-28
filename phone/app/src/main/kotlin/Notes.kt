@@ -4,34 +4,42 @@ import android.app.Notification
 import android.app.PendingIntent
 import android.content.ClipData
 import android.content.Intent
+import android.os.CancellationSignal
 import android.util.Size
 import app.mantel.phone.link.Transfer
 
 /** The notices about files, in both directions. Only used on the main thread, but for the pictures. */
 class Notes(private val mantel: Mantel) {
     private val going = Batch(true)
-    private val coming = Batch(false)
+    private val coming = Batch(false, TOGETHER)
     private var last: Triple<String, String?, Int>? = null
-    private var number = 0
+    /** Those that the share menu has given us and that are still being opened. */
+    private val opening = HashSet<CancellationSignal>()
+    /** Of the notice that was made last. Only used where the pictures are read. */
+    private var made = 0 to HashMap<String, Saved>()
 
     fun update() {
         val all = mantel.remote.transfers
         going.see(all)?.let(::sending)
         // Whoever has asked for one sees it without a notice.
-        coming.see(all.filter { it.key == null })?.takeIf { it.over }?.let { s -> arrived(s.done.mapNotNull { it.where }) }
+        coming.see(all.filter { it.key == null }, mantel.run())?.takeIf { it.over }?.let { s -> arrived(s.done.mapNotNull { it.where }, 1 + s.number % 5) }
     }
-    /** The share menu has given us some, and it takes a moment to open them. */
-    fun started(what: String) {
+    /** The share menu has given us some, and it takes a moment to open them. `end`: what ends that. */
+    fun started(what: String, end: CancellationSignal) {
+        opening += end
         if (mantel.notifications.areNotificationsEnabled()) post("Sending $what", null, null, true) else mantel.toast("Sending")
     }
+    /** False: somebody has stopped it. */
+    fun opened(end: CancellationSignal) = opening.remove(end)
     fun failed(word: String) {
-        mantel.notifications.cancel(FILES, 1)
+        clear()
         mantel.toast(why(word))
     }
+    private fun clear() { mantel.notifications.cancel(FILES, 1); last = null }
 
     private fun sending(s: Batch.State) {
         val (title, text) = words(s)
-        if (s.over && s.done.isEmpty() && s.failed.isEmpty()) return mantel.notifications.cancel(FILES, 1).also { last = null }
+        if (s.over && s.done.isEmpty() && s.failed.isEmpty()) return clear()
         // Without the permission for notices this is all that the person hears.
         if (s.over && !mantel.notifications.areNotificationsEnabled()) mantel.toast(if (s.failed.isEmpty()) title else "$title: $text")
         // Not more often than it can be seen.
@@ -51,16 +59,22 @@ class Notes(private val mantel: Mantel) {
         mantel.notifications.notify(FILES, 1, n.build())
     }
     fun stop() {
+        val some = opening.toList()
+        opening.clear()
+        some.forEach { it.cancel() }
         val ids = mantel.remote.transfers.filter { it.toPc && (it.state == Transfer.State.Waiting || it.state == Transfer.State.Going) }.map { it.id }
+        // Nothing goes on that would take the notice away.
+        if (ids.isEmpty()) clear()
         mantel.ask { r -> ids.forEach(r::stop) }
     }
 
     /** Files from the PC that nobody here has asked for. */
-    private fun arrived(where: List<String>) {
+    private fun arrived(where: List<String>, id: Int) {
         if (where.isEmpty()) return
-        val id = 1 + number++ % 5
         mantel.work.execute {
-            val files = where.mapNotNull(mantel.keep::saved)
+            // Those from before are in it once more.
+            if (made.first != id) made = id to HashMap()
+            val files = where.mapNotNull { w -> made.second[w] ?: mantel.keep.saved(w)?.also { made.second[w] = it } }
             if (files.isNotEmpty()) runCatching { mantel.notifications.notify(CAME, id, came(files, id)) }
         }
     }
@@ -73,7 +87,7 @@ class Notes(private val mantel: Mantel) {
         val look = one?.let(::view)?.takeIf { it.resolveActivity(mantel.packageManager) != null }
         val opens = if (look != null) PendingIntent.getActivity(mantel, 10 + id, look, ONCE) else open(Screen.HERE)
         val n = Notification.Builder(mantel, CAME).setSmallIcon(android.R.drawable.stat_sys_download_done).setContentTitle(one?.name ?: "${files.size} files from $from")
-            .setContentText(if (one != null) "From $from" else files.joinToString { it.name }).setContentIntent(opens).setAutoCancel(true)
+            .setContentText(if (one != null) "From $from" else files.joinToString { it.name }).setContentIntent(opens).setAutoCancel(true).setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, "Open", opens).build())
             .addAction(Notification.Action.Builder(null, "Share", PendingIntent.getActivity(mantel, 20 + id, share(files), ONCE)).build())
         if (picture != null) n.setLargeIcon(picture).setStyle(Notification.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as android.graphics.Bitmap?))
@@ -84,6 +98,8 @@ class Notes(private val mantel: Mantel) {
     companion object {
         const val FILES = "files"
         const val CAME = "came"
+        /** Whoever sends one after the other on the PC gets one notice, not one for each. */
+        const val TOGETHER = 5000L
         private const val ONCE = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
         fun view(f: Saved): Intent = Intent(Intent.ACTION_VIEW).setDataAndType(f.uri, f.type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)

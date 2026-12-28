@@ -41,13 +41,14 @@ After three minutes, or one try, the phone does not let anybody pair any more un
 ## Without opening the app
 
 - **Share menu**, *Mantel: to the PC*: files of any kind, up to 200 at once, or a text. A notice has the progress and *Stop*, then *Sent*. If the
-  PC is away it says so at once, and nothing is kept for later.
+  PC is away it says so at once, and nothing is kept for later. *Stop* also works while another app is still handing its files over; one that
+  has not done so after 5 minutes is given up.
 - **Notification shade**: what is playing on the PC, with its cover, pause, next, previous and the place in the song. It is there while
   something plays and for ten minutes after a pause, while the screen of the phone is on. Swiped away, it comes back with the next song.
   Volume keys, headset and car stay with the phone's own music. *Playing on the PC* in the settings switches it off.
 - **Quick settings**: *Save clip*, *Lock PC* and *Copy to the PC*. *Add* in the settings of the app puts them there. Below the name stands why
   one cannot be pressed: *PC is away*, *Nothing to save*, *Switched off*.
-- **Files from the PC** make a notice with the picture, *Open* and *Share*.
+- **Files from the PC** make a notice with the picture, *Open* and *Share*. Those that come within 5 seconds of the last one are in the same notice.
 
 ## The app
 
@@ -57,10 +58,12 @@ After three minutes, or one try, the phone does not let anybody pair any more un
 - **Pictures and clips**: all of them, by day. A long press selects. *Save to phone*, *Share*, *Delete* (from the PC, asks first). Full screen,
   two fingers or a double tap enlarge a picture; a recording is fetched before it plays.
 - Unfolded, on its side and on tablets the pictures are beside the buttons. On a phone that is nearly square when unfolded, each has half, so
-  that nothing lies on the hinge.
-- The volume keys turn the PC while the app is in front, unless the phone itself is playing. *Volume keys* in the settings switches it off.
+  that nothing lies on the hinge. Folding or turning it keeps the place in the pictures, what is selected and a question.
+- The volume keys turn the PC while the app is in front, unless the phone itself is playing, ringing or in a call. *Volume keys* in
+  the settings switches it off.
 - **Away**: it says so. What was loaded can still be looked at, and *On this phone* has the files that came from the PC.
-- What is only looked at or shared is kept in the cache of the app, 500 MB at most, and gone after a day.
+- What is only looked at or shared is kept in the cache of the app, 500 MB at most. What is older than a day goes when the app is opened or
+  the next one comes, and all of it goes when the pairing ends.
 
 ## Answering
 

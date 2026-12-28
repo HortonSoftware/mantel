@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,12 +51,14 @@ fun App(m: Model) = Ground {
         // Room for a large cover above the buttons, without having to scroll for them.
         val tall = maxHeight >= 800.dp && LocalDensity.current.fontScale <= 1.2f
         Edges(!colours.dark && m.open == null)
+        var was by remember { mutableStateOf(wide) }
+        LaunchedEffect(wide) { if (was && !wide) m.narrow(); was = wide }
         when {
             m.link.pin == null -> First(m)
             wide -> Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(top = true))) {
                 Column(Modifier.width(left).fillMaxHeight().padding(start = 20.dp, end = 12.dp)) {
                     Status(m, true)
-                    Scrolling(Modifier.weight(1f), below = below + 16.dp) { Controls(m, tall) }
+                    Scrolling(Modifier.weight(1f), below = below + 16.dp) { Controls(m, tall, true) }
                 }
                 Box(Modifier.weight(1f).fillMaxHeight().padding(end = 4.dp)) { Pages(m, true, below) }
             }

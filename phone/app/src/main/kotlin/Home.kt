@@ -69,7 +69,7 @@ fun Status(m: Model, wide: Boolean) {
 
 /** What is to be had without the pictures: on a small screen the upper part of the home page, on a large one the left side. */
 @Composable
-fun Controls(m: Model, tall: Boolean = false) {
+fun Controls(m: Model, tall: Boolean = false, wide: Boolean = false) {
     val c = colours
     if (m.link.ringing) Card {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -79,24 +79,28 @@ fun Controls(m: Model, tall: Boolean = false) {
         }
     }
     AnimatedVisibility(m.going.isNotEmpty()) { Going(m) }
-    if (!m.here) return Away(m)
+    if (!m.here) return Away(m, wide || (m.gallery.files.isEmpty() && m.saved.isEmpty()))
     if (m.can.isEmpty()) return Card { Empty(Icons.Monitor, "Update Mantel on ${m.link.pc}", "Then what is playing, its buttons and its pictures are here.") }
     if (MEDIA in m.can) Song(m, tall)
     if (DO in m.can) m.state?.let { Buttons(m, it) }
 }
 
+/** That it is away stands above. Here is what somebody can do about it. `alone`: there would be nothing else to see. */
 @Composable
-private fun Away(m: Model) {
+private fun Away(m: Model, alone: Boolean) {
     val c = colours
+    val lost = m.link.addresses.isEmpty()
+    val trouble = m.link.trouble
+    if (!lost && trouble == null && !alone) return
     Card(space = 0.dp) {
-        Empty(Icons.Monitor, "${m.link.pin} is away", if (m.link.addresses.isEmpty()) "This phone is not in a home or private network." else "It connects by itself when it is on and in reach.") {
-            m.link.trouble?.let { Words(it, Type.caption, Modifier.padding(top = 8.dp), c.bad, center = true) }
+        Empty(Icons.Monitor, if (lost) "No home network" else "It connects by itself", if (lost) "This phone is not in a home or private network." else "When the PC is on and in reach.") {
+            trouble?.let { Words(it, Type.caption, Modifier.padding(top = 8.dp), c.bad, center = true) }
         }
     }
 }
 
 @Composable
-private fun Going(m: Model) {
+fun Going(m: Model) {
     val c = colours
     Card(space = 6.dp) {
         val all = m.going
@@ -171,16 +175,16 @@ private fun Song(m: Model, tall: Boolean) {
                     if (p.artist.isNotEmpty()) Words(p.artist, color = c.dim, lines = 1)
                 }
             }
-            val at = position(m, p)
+            // The PC needs a moment, and until then the old place would come back. After a small step it says nothing at all.
+            var asked by remember(p) { mutableStateOf<Playing?>(null) }
+            val at = position(m, asked ?: p)
             // Where the finger is, for the time below.
             var held by remember(p.id) { mutableFloatStateOf(-1f) }
-            // The PC needs a moment, and until then the old place would come back.
-            var asked by remember(p) { mutableStateOf<Float?>(null) }
             if (p.length > 0) {
-                val v = asked ?: (at / p.length.toFloat())
+                val v = at / p.length.toFloat()
                 Slide(
                     v, "Position", { "${spoken((it * p.length).toLong())} of ${spoken(p.length)}" }, Modifier.padding(top = 6.dp), p.seek, color = color,
-                    moved = { held = it }, done = { held = -1f; asked = it; m.press("seek", (it * p.length).toDouble()) },
+                    moved = { held = it }, done = { held = -1f; asked = p.from((it * p.length).toLong(), m.host.run()); m.press("seek", (it * p.length).toDouble()) },
                 )
                 // Close to the line: the finger needs the room around it, the eye does not.
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).offset(y = (-10).dp), Arrangement.SpaceBetween) {
@@ -218,8 +222,7 @@ private fun Cover(m: Model, size: Dp) {
 @Composable
 private fun Buttons(m: Model, s: Pc) {
     val c = colours
-    var sleep by remember { mutableStateOf(false) }
-    if (sleep) Ask("Put ${m.link.pc} to sleep?", "It is away until somebody wakes it.", "Sleep", false, { sleep = false }) { sleep = false; m.act("sleep") }
+    if (m.asks == Asks.Sleep) Ask("Put ${m.link.pc} to sleep?", "It is away until somebody wakes it.", "Sleep", false, { m.asks = null }) { m.asks = null; m.act("sleep") }
     val all = buildList<@Composable (Modifier) -> Unit> {
         if ("clip" in s.can) add { Tile(Icons.Clip, "Save clip", it, s.clip) { m.act("clip", done = "Clip saved on the PC") } }
         if ("record" in s.can || s.recording) add {
@@ -232,7 +235,7 @@ private fun Buttons(m: Model, s: Pc) {
             } else Tile(Icons.Record, "Record", it) { m.act("record") }
         }
         if ("lock" in s.can) add { Tile(Icons.Lock, "Lock", it) { m.act("lock", done = "Locked") } }
-        if ("sleep" in s.can) add { Tile(Icons.Moon, "Sleep", it) { sleep = true } }
+        if ("sleep" in s.can) add { Tile(Icons.Moon, "Sleep", it) { m.asks = Asks.Sleep } }
     }
     // Large letters need more room than a quarter.
     val each = if (LocalDensity.current.fontScale > 1.35f) 2 else 4
@@ -263,7 +266,7 @@ fun Home(m: Model, below: Dp) {
 private fun Newest(m: Model) {
     val g = m.gallery
     if (g.files.isNotEmpty() || (m.here && SHOTS in m.can)) Column {
-        Heading("Pictures and clips", more = "All pictures and clips", act = if (g.files.isNotEmpty()) ({ m.page = Page.Gallery }) else null)
+        Heading("Pictures and clips", more = "All pictures and clips", act = if (g.files.isNotEmpty()) ({ m.gallery() }) else null)
         if (g.files.isEmpty()) Words(g.trouble ?: if (g.known) "None yet" else "", Type.body, Modifier.padding(horizontal = 6.dp), colours.dim)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (two in g.files.take(6).chunked(2)) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

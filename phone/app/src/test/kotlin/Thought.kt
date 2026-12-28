@@ -97,6 +97,49 @@ class Thought {
         val stopped = Batch(true).see(listOf(t("d", Transfer.State.Failed, why = "stopped")))!!
         assertTrue(stopped.over && stopped.failed.isEmpty() && stopped.done.isEmpty())
     }
+    @Test fun files_that_come_one_after_the_other_are_one_notice() {
+        fun t(id: Int, state: Transfer.State = Transfer.State.Done) = Transfer("$id", "$id.jpg", false, 100, 100, state)
+        val b = Batch(false, Notes.TOGETHER)
+        val first = b.see(listOf(t(1)), 1000)!!
+        assertNull("said once", b.see(listOf(t(1)), 1100))
+        assertFalse(b.see(listOf(t(2, Transfer.State.Going), t(1)), 3000)!!.over)
+        val second = b.see(listOf(t(2), t(1)), 60_000)!!
+        assertEquals("the same notice, with both", first.number to listOf("1", "2"), second.number to second.done.map { it.id })
+        val third = b.see(listOf(t(3), t(2), t(1)), 60_000 + Notes.TOGETHER)!!
+        assertEquals(first.number to 3, third.number to third.done.size)
+        // Much later it is another one, and what was in the one before does not come back.
+        val next = b.see(listOf(t(4), t(3), t(2), t(1)), 200_000)!!
+        assertEquals(first.number + 1 to listOf("4"), next.number to next.done.map { it.id })
+        assertNull(b.see(listOf(t(4), t(3), t(2), t(1)), 300_000))
+    }
+    /** Only the last ones that have ended are listed, and a long row has more. */
+    @Test fun a_long_row_of_files_is_counted_to_its_end() {
+        val b = Batch(true)
+        val all = (1..120).map { Transfer("$it", "$it.jpg", true, 100) }
+        var s: Batch.State? = null
+        for (n in 0..120) {
+            val ended = all.take(n).map { it.copy(state = Transfer.State.Done, done = 100) }
+            s = b.see((ended.takeLast(50) + all.drop(n).mapIndexed { i, t -> if (i == 0) t.copy(state = Transfer.State.Going) else t }).asReversed())
+            if (n == 80) assertEquals("Sending 81 of 120" to "81.jpg", words(s!!))
+        }
+        assertEquals("120 files sent" to null, words(s!!))
+        // Not finished and not listed: it does not go on.
+        assertNull(Batch(true).run { see(listOf(all[0])); see(emptyList()) })
+    }
+    @Test fun a_small_step_in_the_song_goes_on_from_there() {
+        val p = song(true).from(62_000, 5000)
+        assertEquals(62_000 to 64_500, p.now(5000).toInt() to p.now(7500).toInt())
+        assertEquals(62_000, song(false).from(62_000, 5000).now(9000))
+    }
+    @Test fun the_volume_keys_stay_with_a_phone_that_has_something_to_turn() {
+        assertTrue(turns(false, android.media.AudioManager.MODE_NORMAL, false))
+        assertFalse("its own music", turns(true, android.media.AudioManager.MODE_NORMAL, false))
+        for (mode in listOf(android.media.AudioManager.MODE_RINGTONE, android.media.AudioManager.MODE_IN_CALL, android.media.AudioManager.MODE_IN_COMMUNICATION)) assertFalse(turns(false, mode, false))
+        assertFalse("the PC is looking for it", turns(false, android.media.AudioManager.MODE_NORMAL, true))
+    }
+    @Test fun wide_pictures_stay_sharp() {
+        assertEquals(listOf(1, 1, 1, 2, 2), listOf(shrink(5120, 1440), shrink(3840, 2160), shrink(7680, 2160), shrink(7680, 4320), shrink(10_000, 500)))
+    }
     @Test fun an_enlarged_picture_never_leaves_its_edge_inside() {
         val box = Size(400f, 800f)
         val fits = Zoom.fits(box, 1600, 800)
@@ -109,6 +152,16 @@ class Thought {
         assertEquals(Zoom.MOST, z.scale, 0f)
         z.change(.001f, Offset(9f, 9f), Offset.Zero, box, fits)
         assertEquals(1f to Offset.Zero, z.scale to z.at)
+        // The phone is turned while it is enlarged: at its edge there, and not beyond it here.
+        z.change(4f, Offset.Zero, Offset(5000f, 5000f), box, fits)
+        assertEquals(Offset(600f, 0f), z.at)
+        val turned = Size(800f, 400f)
+        z.into(turned, Zoom.fits(turned, 1600, 800))
+        assertEquals(4f to Offset(600f, 0f), z.scale to z.at)
+        z.change(1f, Offset.Zero, Offset(5000f, 5000f), turned, Zoom.fits(turned, 1600, 800))
+        assertEquals("all of it can be reached there", Offset(1200f, 600f), z.at)
+        z.into(box, fits)
+        assertEquals(Offset(600f, 0f), z.at)
     }
     @Test fun only_files_of_other_apps_are_taken_from_the_share_menu() {
         fun give(vararg u: String) = Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(u.map(Uri::parse)))
@@ -131,6 +184,41 @@ class Thought {
         val where = slot.finish()
         assertTrue(local(where) && where.endsWith("a_b.png"))
         assertEquals("abc", java.io.File(Uri.parse(where).path!!).readText())
+    }
+    @Test fun what_was_looked_at_goes_after_a_day_or_with_the_pairing() {
+        val keep = Keep(RuntimeEnvironment.getApplication())
+        fun look(name: String, bytes: Int, age: Long): java.io.File {
+            val slot = keep.looks.slot(name, "image/png", bytes.toLong())
+            slot.write(ByteArray(bytes), 0, bytes)
+            return java.io.File(Uri.parse(slot.finish()).path!!).also { it.parentFile!!.setLastModified(System.currentTimeMillis() - age) }
+        }
+        val old = look("old.png", 1, 90_000_000)
+        val held = look("held.png", 100, 90_000_000)
+        keep.held = setOf(Uri.fromFile(held).toString())
+        val small = look("small.png", 100, 20_000)
+        assertFalse("the next one that comes takes it away", old.exists())
+        val large = look("large.png", 100, 10_000)
+        keep.clear(150)
+        assertEquals("the one that is looked at stays, and the newest", listOf(true, false, true), listOf(held, small, large).map { it.exists() })
+        keep.empty()
+        assertFalse(held.exists() || large.exists())
+    }
+    /** An app that hands over its files slowly, such as one that fetches them from a cloud. */
+    @org.robolectric.annotation.Config(application = Mantel::class)
+    @Test fun stopping_reaches_files_that_are_still_being_opened() {
+        val end = android.os.CancellationSignal()
+        val from = RuntimeEnvironment.getApplication().contentResolver
+        val uri = Uri.parse("content://pictures/harbour.jpg")
+        shadowOf(from).registerInputStream(uri, "abc".byteInputStream())
+        end.cancel()
+        assertNull(Give.gift(from, uri, "image/jpeg", end))
+        val app = RuntimeEnvironment.getApplication() as Mantel
+        val other = android.os.CancellationSignal()
+        app.notes.started("1 file", other)
+        app.notes.stop()
+        assertTrue(other.isCanceled)
+        assertFalse("nothing is sent any more", app.notes.opened(other))
+        assertEquals(0, shadowOf(app.notifications).size())
     }
     @Test fun a_file_on_its_way_is_known_by_its_picture() {
         val (h, m) = model { answers = false }
@@ -194,6 +282,92 @@ class Thought {
         m.share(listOf(m.gallery.files[4]))
         assertEquals(1, h.heard.count { it.startsWith("share") })
         assertEquals("It is not there any more", m.words?.second)
+    }
+    @Test fun what_android_has_cleared_away_is_fetched_again() {
+        val (h, m) = model()
+        val s = m.gallery.files.first()
+        val fetched = { h.heard.count { it == "fetch ${s.key}" } }
+        m.open = s.key
+        m.bring(s)
+        assertEquals("nobody takes it away while it is looked at", setOf("file:/capture/100"), h.held)
+        m.bring(s)
+        assertEquals(1, fetched())
+        h.gone += "file:/capture/100"
+        assertNull(m.ready(s))
+        m.share(listOf(s))
+        assertEquals(2, fetched())
+        m.save(listOf(s))
+        assertTrue("look false" in h.heard)
+        m.front(true)
+        assertNull("not shown as if it were here", m.full[s.key])
+    }
+    @Test fun what_is_ready_while_nobody_looks_is_shared_later() {
+        val (h, m) = model()
+        m.front(false)
+        m.share(m.gallery.files.take(1))
+        assertEquals(0, h.heard.count { it.startsWith("share") })
+        m.front(true)
+        m.front(true)
+        assertEquals(1, h.heard.count { it.startsWith("share") })
+    }
+    @Test fun older_pictures_come_after_one_page_has_failed() {
+        val pc = MadeUpPc().apply { files = List(150) { shot(150 - it) } }
+        val m = Model(MadeUpHost(pc))
+        assertEquals(60, m.gallery.files.size)
+        pc.why = "failed"
+        m.gallery.older()
+        m.gallery.older()
+        assertEquals("not again and again", 2, pc.heard.count { it.startsWith("shots") })
+        pc.why = null
+        m.gallery.older()
+        assertEquals(60, m.gallery.files.size)
+        m.gallery.older(true)
+        assertEquals(120, m.gallery.files.size)
+    }
+    @Test fun a_file_that_comes_after_many_others_is_noticed() {
+        val (h, m) = model()
+        fun t(id: Int) = Transfer("$id", "$id.jpg", false, 1, 1, Transfer.State.Done)
+        h.remote.transfers = (400 downTo 1).map(::t)
+        m.refresh()
+        h.files = saved(3)
+        h.remote.transfers = (401 downTo 2).map(::t)
+        m.refresh()
+        assertEquals(3, m.saved.size)
+    }
+    /** Unfolded there are always pictures, and on the small screen they are a page. */
+    @Test fun folding_keeps_what_the_person_was_doing() {
+        val (_, m) = model()
+        m.narrow()
+        assertEquals("nothing was going on", Page.Home, m.page)
+        m.gallery.choose("capture/99")
+        m.asks = Asks.Delete
+        m.narrow()
+        assertEquals(Page.Gallery to Asks.Delete, m.page to m.asks)
+        val (h, other) = model()
+        other.gallery.choose("capture/99")
+        other.asks = Asks.Sleep
+        other.narrow()
+        assertEquals("the question is on this page", Page.Home, other.page)
+        h.link = h.link.copy(pc = null)
+        other.refresh()
+        assertNull("it is away, so there is nothing to ask", other.asks)
+    }
+    @Test fun in_the_end_the_volume_is_what_the_pc_says() {
+        val (h, m) = model { volume = volume!!.copy(muted = true) }
+        assertTrue(m.key(false))
+        assertEquals("quieter than nothing is nothing", 0, h.heard.count { it.startsWith("press") })
+        m.key(true)
+        assertFalse(m.volume!!.muted)
+        // It has its own idea of it, and says so while the finger still counts. After that nothing else comes.
+        h.remote.volume = h.remote.volume!!.copy(level = .5f, muted = false)
+        h.pass(300)
+        m.key(true)
+        m.refresh()
+        assertEquals(.7f, m.volume!!.level, .001f)
+        h.pass(599)
+        assertEquals(.7f, m.volume!!.level, .001f)
+        h.pass(10)
+        assertEquals(.5f, m.volume!!.level, .001f)
     }
     @Test fun a_deleted_picture_goes_and_one_that_stays_is_said() {
         val (h, m) = model()

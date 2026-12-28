@@ -30,6 +30,8 @@ data class Saved(val uri: Uri, val name: String, val type: String, val size: Lon
 class Keep(private val context: Context) : Store {
     private val resolver: ContentResolver get() = context.contentResolver
     private val folder = File(context.cacheDir, LOOKS)
+    /** Those that somebody looks at or shares right now. They stay, whatever else has to go. */
+    @Volatile var held = emptySet<String>()
 
     override fun slot(name: String, type: String, size: Long): Slot { fits(size); return Shelf(name, type) }
     val looks = object : Store {
@@ -120,16 +122,21 @@ class Keep(private val context: Context) : Store {
             putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
         }
         for (at in listOf(PICTURES, VIDEOS, DOWNLOADS)) runCatching { resolver.delete(at, mine) }
-        folder.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > DAY || File(it, "part").exists() }?.forEach { it.deleteRecursively() }
+        folder.listFiles()?.filter { File(it, "part").exists() }?.forEach { it.deleteRecursively() }
+        clear()
     }
-    /** The oldest go first. The newest stays, however large it is. */
-    private fun clear() {
-        var room = MOST
+    /** What nobody has looked at since yesterday goes, and then the oldest, until there is room. The newest stays, however large it is. */
+    fun clear(room: Long = MOST) {
+        var left = room
         folder.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEachIndexed { i, one ->
-            room -= one.listFiles().orEmpty().sumOf { it.length() }
-            if (room < 0 && i > 0) one.deleteRecursively()
+            val files = one.listFiles().orEmpty()
+            left -= files.sumOf { it.length() }
+            if (files.any { Uri.fromFile(it).toString() in held }) return@forEachIndexed
+            if (System.currentTimeMillis() - one.lastModified() > DAY || (left < 0 && i > 0)) one.deleteRecursively()
         }
     }
+    /** The pairing has ended, and with it the right to have these here. */
+    fun empty() { held = emptySet(); folder.deleteRecursively() }
 
     /** What is here from the PC, the newest first. After the app was installed anew Android does not know that they were ours. */
     fun saved(): List<Saved> = listOf(PICTURES, VIDEOS, DOWNLOADS).flatMap { at ->

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.LruCache
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -41,6 +42,8 @@ interface Host {
     fun now(): Long
     fun ask(what: (Remote) -> Unit)
     fun main(what: () -> Unit)
+    /** The same after so many milliseconds. */
+    fun later(ms: Long, what: () -> Unit)
     /** Something that takes a while, such as reading a picture. */
     fun aside(what: () -> Unit)
     fun allow(n: Need)
@@ -55,6 +58,11 @@ interface Host {
     fun fetch(shot: Shot, look: Boolean, then: (Transfer) -> Unit)
     /** Puts one that is here for looking at to the pictures of the phone. Takes a while. */
     fun keep(where: String)
+    /** Whether one that was brought is still here. Android may clear them away at any time. */
+    fun there(where: String): Boolean
+    /** Only these must stay for now. */
+    fun hold(where: Set<String>)
+    /** Only while the app is in front. */
     fun share(where: List<Pair<String, Shot>>)
     fun saved(): List<Saved>
     fun small(s: Saved): Bitmap?
@@ -63,6 +71,8 @@ interface Host {
 }
 
 enum class Page { Home, Gallery, Settings, Here }
+/** What the person is asked before it is done. */
+enum class Asks { Sleep, Delete, Forget }
 
 /** One picture or recording in full, on its way to being looked at. */
 sealed interface Full {
@@ -94,6 +104,10 @@ class Model(val host: Host) {
     var saved by mutableStateOf(emptyList<Saved>())
         private set
     var page by mutableStateOf(Page.Home)
+    /** These are here, so that they stay when the phone is folded or turned: a question, and where somebody is in the pictures. */
+    var asks by mutableStateOf<Asks?>(null)
+    var grid by mutableStateOf(LazyGridState())
+        private set
     /** The one that fills the screen, by its key. */
     var open by mutableStateOf<String?>(null)
     /** Said for a moment. The number makes the same words new. */
@@ -109,7 +123,14 @@ class Model(val host: Host) {
 
     private var cover: ByteArray? = null
     private var fresh = -1
-    private var ended = 0
+    /** The last file that has come. */
+    private var came: String? = null
+    private var front = true
+    /** What is ready to be shared when the person is back. */
+    private var pending: List<Pair<String, Shot>>? = null
+    /** What was collected for sharing. The other app may still read it. */
+    private val shared = HashSet<String>()
+    private var sharing = 0
     /** What the finger wants, until the PC says how it is. */
     private var wanted: Long? = null
     private var sent = 0L
@@ -125,22 +146,33 @@ class Model(val host: Host) {
         can = if (here) r.can else emptySet()
         playing = r.playing?.takeIf { here }
         state = r.state?.takeIf { here }
+        if (!here && asks == Asks.Sleep) asks = null
         transfers = r.transfers
         val v = r.volume?.takeIf { here }
         // While somebody turns it, what the PC says is already old.
-        if (wanted.let { it == null || host.run() - it > 600 || v == null }) { wanted = null; volume = v }
+        if (wanted.let { it == null || host.run() - it >= HOLD || v == null }) { wanted = null; volume = v }
         if (r.cover !== cover) draw(r.cover)
         val now = here && SHOTS in can
         if (link.pin == null) gallery.empty()
         if (now && (!before || r.fresh != fresh)) { fresh = r.fresh; gallery.load() }
         if (now && !before) gallery.again()
         if (now != before) host.ask { it.browse(now) }
-        val done = transfers.count { !it.toPc && it.state == Transfer.State.Done }
-        if (done != ended) { ended = done; look() }
+        val last = transfers.firstOrNull { !it.toPc && it.state == Transfer.State.Done }?.id
+        if (last != came) { came = last; look() }
     }
+    /** All pictures, from the newest on. */
+    fun gallery() { grid = LazyGridState(); page = Page.Gallery }
+    /** It was unfolded and is not any more. Whoever was in the pictures there still is. */
+    fun narrow() { if (page == Page.Home && asks != Asks.Sleep && (gallery.chosen.isNotEmpty() || grid.firstVisibleItemIndex > 0)) page = Page.Gallery }
     /** The person has come back to the app, or goes. */
     fun front(on: Boolean) {
-        if (on) { refresh(); look() }
+        front = on
+        if (on) {
+            for ((k, f) in full.toMap()) if (f is Full.Ready && !host.there(f.where)) full -= k
+            refresh()
+            look()
+            pending?.let { pending = null; host.share(it) }
+        }
         val b = on && here && SHOTS in can
         host.ask { it.browse(b) }
         if (b) gallery.again()
@@ -164,16 +196,25 @@ class Model(val host: Host) {
     fun turn(level: Float, end: Boolean = false) {
         val l = level.coerceIn(0f, 1f)
         val v = volume ?: return
-        volume = v.copy(level = l, muted = v.muted && l <= v.level)
+        // The PC does the same: whoever turns it wants to hear it.
+        volume = v.copy(level = l, muted = l <= .001f)
         val now = host.run()
+        if (wanted == null) heed(HOLD)
         wanted = now
         if (!end && now - sent < 60) return
         sent = now
         press("volume", l.toDouble())
     }
+    /** In the end the word of the PC counts, also if it has said it while the finger was there. */
+    private fun heed(ms: Long): Unit = host.later(ms) {
+        val left = wanted?.let { it + HOLD - host.run() } ?: return@later
+        if (left > 0) heed(left) else refresh()
+    }
     /** True: the PC has it, and the phone stays as loud as it is. */
     fun key(up: Boolean): Boolean {
         val v = volume?.takeIf { link.keys && here } ?: return false
+        // Less than nothing would be heard.
+        if (v.muted && !up) return true
         turn(v.level + if (up) .04f else -.04f, true)
         return true
     }
@@ -182,9 +223,17 @@ class Model(val host: Host) {
     }
     fun stop(id: String) = host.ask { it.stop(id) }
 
+    /** Where one is that was brought before, if it is still there. */
+    fun ready(s: Shot): String? {
+        val f = full[s.key] as? Full.Ready ?: return null
+        if (host.there(f.where)) return f.where.also { hold() }
+        full -= s.key
+        return null
+    }
+    private fun hold() = host.hold(shared + setOfNotNull((full[open ?: ""] as? Full.Ready)?.where))
     /** Brings one for looking at it, once. */
     fun bring(s: Shot, then: ((String?) -> Unit)? = null) {
-        (full[s.key] as? Full.Ready)?.let { then?.invoke(it.where); return }
+        ready(s)?.let { then?.invoke(it); return }
         if (full[s.key] is Full.Coming) {
             // Somebody else has asked already.
             if (then != null) waiting.getOrPut(s.key) { ArrayList() } += then
@@ -196,6 +245,7 @@ class Model(val host: Host) {
         host.fetch(s, true) { t ->
             val w = t.where
             full[s.key] = if (t.state == Transfer.State.Done && w != null) Full.Ready(w) else Full.Failed(why(t.why))
+            hold()
             waiting.remove(s.key)?.forEach { it(w) }
         }
     }
@@ -217,9 +267,9 @@ class Model(val host: Host) {
             look()
         }
         for (s in shots) {
-            val f = full[s.key] as? Full.Ready
-            if (f != null) host.aside {
-                val r = runCatching { host.keep(f.where) }
+            val at = ready(s)
+            if (at != null) host.aside {
+                val r = runCatching { host.keep(at) }
                 host.main { one(if (r.isSuccess) null else why(if (r.exceptionOrNull() is app.mantel.phone.link.NoRoom) "full" else null)) }
             } else if (FILES !in can) one(why(if (here) "old" else "away"))
             else {
@@ -231,16 +281,20 @@ class Model(val host: Host) {
         if (shots.isEmpty()) return
         val got = arrayOfNulls<String>(shots.size)
         var left = shots.size
-        if (shots.any { full[it.key] !is Full.Ready }) say("Getting ${if (shots.size == 1) "it" else files(shots.size)}")
+        if (sharing++ == 0) shared.clear()
+        if (shots.any { ready(it) == null }) say("Getting ${if (shots.size == 1) "it" else files(shots.size)}")
         shots.forEachIndexed { i, s ->
             // One that has failed before may work now.
             if (full[s.key] is Full.Failed) full -= s.key
             bring(s) { where ->
                 got[i] = where
+                if (where != null) { shared += where; hold() }
                 if (--left == 0) {
+                    sharing--
                     val all = shots.indices.mapNotNull { n -> got[n]?.let { it to shots[n] } }
                     if (all.size < shots.size) say(if (shots.size == 1) (full[s.key] as? Full.Failed)?.why ?: why(null) else "${files(shots.size - all.size)} did not come")
-                    if (all.isNotEmpty()) host.share(all)
+                    // It may have taken so long that the person is somewhere else by now.
+                    if (all.isNotEmpty()) if (front) host.share(all) else pending = all
                 }
             }
         }
@@ -259,6 +313,8 @@ class Model(val host: Host) {
     }
 
     private companion object {
+        /** So long what the finger wants counts more than what the PC says. */
+        const val HOLD = 600L
         /** The strongest colour of a cover, roughly. */
         fun tint(b: Bitmap): Color {
             val s = Bitmap.createScaledBitmap(b, 12, 12, true)
@@ -287,11 +343,14 @@ class Gallery(private val m: Model) {
     /** Whether the PC has said anything yet. */
     var known by mutableStateOf(false)
         private set
+    /** Older ones did not come. They are asked for again when the person goes on. */
+    private var stuck = false
     var chosen by mutableStateOf(emptySet<String>())
     val picked get() = files.filter { it.key in chosen }
 
     fun load() {
         loading = true
+        stuck = false
         m.host.ask { r ->
             r.shots(null, PAGE) { s, no ->
                 m.host.main {
@@ -308,9 +367,11 @@ class Gallery(private val m: Model) {
             }
         }
     }
-    fun older() {
+    /** `anew`: the person has just moved. */
+    fun older(anew: Boolean = false) {
         val last = files.lastOrNull() ?: return
-        if (!more || loading || !m.here) return
+        if (anew) stuck = false
+        if (!more || loading || stuck || !m.here) return
         loading = true
         m.host.ask { r ->
             r.shots(last.key, PAGE) { s, no ->
@@ -321,7 +382,7 @@ class Gallery(private val m: Model) {
                         val seen = files.mapTo(HashSet()) { it.key }
                         files = files + s.files.filter { it.key !in seen }
                         more = s.more && s.files.isNotEmpty()
-                    } else if (no != null) more = false
+                    } else if (no != null) stuck = true
                 }
             }
         }

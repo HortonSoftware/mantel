@@ -47,6 +47,8 @@ class MadeUpPc : Remote {
     }
     /** What an act, a fetch or a deletion fails with. */
     var no: String? = null
+    /** What a list of pictures fails with. */
+    var why: String? = null
     var answers = true
 
     override fun watch(media: Boolean, pc: Boolean) { heard += "watch $media $pc" }
@@ -54,6 +56,7 @@ class MadeUpPc : Remote {
     override fun act(what: String, id: String?, then: (String?) -> Unit) { heard += listOfNotNull("act", what, id).joinToString(" "); then(no) }
     override fun shots(before: String?, limit: Int, then: (Shots?, String?) -> Unit) {
         heard += "shots $before"
+        why?.let { return then(null, it) }
         val from = if (before == null) 0 else files.indexOfFirst { it.key == before } + 1
         then(Shots(files.drop(from).take(limit), files.size > from + limit), null)
     }
@@ -75,8 +78,21 @@ class MadeUpHost(override val remote: MadeUpPc = MadeUpPc(), var link: Link = Li
     val heard get() = remote.heard
     var files = emptyList<Saved>()
     override val version = "0.4.0"
+    var clock = 0L
+    val later = ArrayList<Pair<Long, () -> Unit>>()
+    /** These are not there any more. */
+    val gone = HashSet<String>()
+    var held = emptySet<String>()
+    /** So much later. */
+    fun pass(ms: Long) {
+        clock += ms
+        later.filter { it.first <= clock }.forEach { later -= it; it.second() }
+    }
     override fun link() = link
-    override fun run() = 0L
+    override fun run() = clock
+    override fun later(ms: Long, what: () -> Unit) { later += clock + ms to what }
+    override fun there(where: String) = where !in gone
+    override fun hold(where: Set<String>) { held = where }
     override fun now() = NOW
     override fun ask(what: (Remote) -> Unit) = what(remote)
     override fun main(what: () -> Unit) = what()

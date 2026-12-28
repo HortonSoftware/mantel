@@ -54,6 +54,7 @@ class Screen : ComponentActivity(), Host {
         mantel.watch()
         // Somebody looks, so what is said here should be true.
         mantel.loop.run { it.check() }
+        mantel.work.execute { runCatching { mantel.keep.clear() } }
         show()
         model.front(true)
     }
@@ -74,7 +75,7 @@ class Screen : ComponentActivity(), Host {
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
-        if ((up || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && !getSystemService(AudioManager::class.java).isMusicActive) {
+        if ((up || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && getSystemService(AudioManager::class.java).run { turns(isMusicActive, mode, model.link.ringing) }) {
             // The end of a press belongs to its beginning, or Android would beep.
             if (event.action == KeyEvent.ACTION_DOWN) { ours = model.key(up); if (ours) return true } else if (ours) return true
         }
@@ -104,6 +105,7 @@ class Screen : ComponentActivity(), Host {
     override fun now() = System.currentTimeMillis()
     override fun ask(what: (Remote) -> Unit) = mantel.ask(what)
     override fun main(what: () -> Unit) { mantel.main.post(what) }
+    override fun later(ms: Long, what: () -> Unit) { mantel.main.postDelayed(what, ms) }
     override fun aside(what: () -> Unit) { runCatching { reading.execute(what) } }
 
     override fun allow(n: Need) = when (n) {
@@ -157,9 +159,9 @@ class Screen : ComponentActivity(), Host {
 
     override fun fetch(shot: Shot, look: Boolean, then: (Transfer) -> Unit) = mantel.fetch(shot, look, then)
     override fun keep(where: String) { mantel.keep.save(where, Keep.ANY) }
+    override fun there(where: String) = !local(where) || File(Uri.parse(where).path.orEmpty()).exists()
+    override fun hold(where: Set<String>) { mantel.keep.held = where }
     override fun share(where: List<Pair<String, Shot>>) {
-        // It took so long that the person is somewhere else by now.
-        if (mantel.screen == null) return
         val all = where.mapNotNull { (w, s) ->
             val uri = Uri.parse(w)
             val at = if (local(w)) runCatching { FileProvider.getUriForFile(this, "$packageName.looks", File(uri.path.orEmpty())) }.getOrNull() ?: return@mapNotNull null else uri
@@ -177,10 +179,7 @@ class Screen : ComponentActivity(), Host {
         fun read(o: BitmapFactory.Options) = contentResolver.openInputStream(Uri.parse(where))?.use { BitmapFactory.decodeStream(it, null, o) }
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         read(o)
-        // Larger ones cannot be drawn.
-        var k = 1
-        while (maxOf(o.outWidth, o.outHeight) / k > 4096) k *= 2
-        read(BitmapFactory.Options().apply { inSampleSize = k })?.asImageBitmap()
+        read(BitmapFactory.Options().apply { inSampleSize = shrink(o.outWidth, o.outHeight) })?.asImageBitmap()
     }.getOrNull()
 
     companion object { const val HERE = "app.mantel.phone.HERE" }

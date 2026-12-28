@@ -23,10 +23,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -157,8 +154,7 @@ private fun Addresses(all: List<String>, modifier: Modifier = Modifier) = Column
 fun Settings(m: Model, below: Dp) {
     val c = colours
     val l = m.link
-    var forget by remember { mutableStateOf(false) }
-    if (forget) Ask("Forget ${l.pin}?", "To connect again, both have to be paired anew.", "Forget", true, { forget = false }) { forget = false; m.page = Page.Home; m.host.forget() }
+    if (m.asks == Asks.Forget) Ask("Forget ${l.pin}?", "To connect again, both have to be paired anew.", "Forget", true, { m.asks = null }) { m.asks = null; m.page = Page.Home; m.host.forget() }
     Column(Modifier.fillMaxSize()) {
         Top("Settings", "Back", onBack = { m.page = Page.Home })
         Scrolling(Modifier.weight(1f).padding(horizontal = 16.dp), below = below + 20.dp) {
@@ -166,7 +162,7 @@ fun Settings(m: Model, below: Dp) {
                 for (n in l.missing) { val s = step(n); Line(s.title, text = s.text, icon = s.icon) { Pill("Allow", strong = true) { m.host.allow(n) } } }
             }
             Lines {
-                Line(l.pin.orEmpty(), text = if (m.here) "Connected" else "Not connected", icon = Icons.Monitor) { Pill("Forget") { forget = true } }
+                Line(l.pin.orEmpty(), text = if (m.here) "Connected" else "Not connected", icon = Icons.Monitor) { Pill("Forget") { m.asks = Asks.Forget } }
                 l.trouble?.let { Words(it, Type.caption, Modifier.padding(start = 70.dp, end = 16.dp, bottom = 14.dp), c.bad) }
                 if (!m.here && l.addresses.isNotEmpty()) Line("This phone", text = l.addresses.joinToString("\n"), icon = Icons.Phone)
             }

@@ -1,6 +1,7 @@
 package app.mantel.phone
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
@@ -21,7 +22,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -101,18 +101,21 @@ fun Pictures(m: Model, back: Boolean, below: Dp) {
     val g = m.gallery
     val c = colours
     val choosing = g.chosen.isNotEmpty()
-    var delete by remember { mutableStateOf(false) }
     BackHandler(choosing) { g.chosen = emptySet() }
     val picked = g.picked
-    if (delete) Ask(
-        if (picked.size == 1) "Delete this from the PC?" else "Delete ${picked.size} from the PC?", null, "Delete", true, { delete = false },
-    ) { delete = false; m.remove(picked); g.chosen = emptySet() }
+    // Nothing is selected any more, so there is nothing to ask either.
+    LaunchedEffect(choosing) { if (!choosing && m.asks == Asks.Delete) m.asks = null }
+    if (m.asks == Asks.Delete && choosing) Ask(
+        if (picked.size == 1) "Delete this from the PC?" else "Delete ${picked.size} from the PC?", null, "Delete", true, { m.asks = null },
+    ) { m.asks = null; m.remove(picked); g.chosen = emptySet() }
     Column(Modifier.fillMaxSize()) {
         if (choosing) Top("${g.chosen.size} selected", "Select nothing", Icons.Close, { g.chosen = emptySet() }) {
             Sign(Icons.Save, "Save to phone", on = m.here) { m.save(picked); g.chosen = emptySet() }
             Sign(Icons.Share, "Share", on = m.here) { m.share(picked); g.chosen = emptySet() }
-            Sign(Icons.Delete, "Delete", on = m.here) { delete = true }
+            Sign(Icons.Delete, "Delete", on = m.here) { m.asks = Asks.Delete }
         } else Top("Pictures and clips", if (back) "Back" else null, onBack = { m.page = Page.Home })
+        // Beside the buttons it is there already.
+        if (back) AnimatedVisibility(m.going.isNotEmpty(), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp)) { Going(m) }
         if (g.files.isEmpty()) {
             val (title, text) = when {
                 !m.here -> "The pictures are on ${m.link.pin}" to "They are here when it is back."
@@ -123,10 +126,10 @@ fun Pictures(m: Model, back: Boolean, below: Dp) {
             }
             return Empty(Icons.Picture, title, text, Modifier.weight(1f)) { if (g.trouble != null && m.here) Pill("Try again", Modifier.padding(top = 12.dp)) { g.load() } }
         }
-        val state = rememberLazyGridState()
+        val state = m.grid
         val days = remember(g.files, day(m.host.now(), m.host.now())) { days(g.files, m.host.now()) }
         LaunchedEffect(state, g.files.size, m.here) {
-            snapshotFlow { state.layoutInfo.run { (visibleItemsInfo.lastOrNull()?.index ?: 0) >= totalItemsCount - 24 } }.collect { if (it) g.older() }
+            snapshotFlow { state.layoutInfo.run { (visibleItemsInfo.lastOrNull()?.index ?: 0) >= totalItemsCount - 24 } to state.isScrollInProgress }.collect { (end, moves) -> if (end) g.older(moves) }
         }
         LazyVerticalGrid(
             GridCells.Adaptive(150.dp), Modifier.weight(1f).soft({ state.canScrollBackward }, { state.canScrollForward }), state,

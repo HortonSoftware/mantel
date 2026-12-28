@@ -62,6 +62,8 @@ class Looks {
         shot("home-no-cover", model(pc = { cover = null; playing = playing!!.copy(cover = false, playing = false, title = "A rather long name of a song that does not fit into one line", length = 0) }))
         shot("home-away", model(away, files = saved(6)))
         shot("home-away-light", model(away, files = saved(6)), dark = false)
+        shot("home-away-empty", model(away, pc = { files = emptyList() }))
+        shot("home-away-no-network", model(away.copy(addresses = emptyList()), files = saved(2)))
         shot("home-old", model(pc = { can = emptySet() }))
         shot("home-sleep", model()) { rule.onNode(hasText("Sleep")).performClick() }
     }
@@ -80,6 +82,7 @@ class Looks {
         shot("gallery-light", model { page = Page.Gallery }, dark = false)
         shot("gallery-selecting", model { page = Page.Gallery; listOf(99, 98, 95).forEach { gallery.choose("capture/$it") } })
         shot("gallery-delete", model { page = Page.Gallery; listOf(99, 98, 95).forEach { gallery.choose("capture/$it") } }) { rule.onNode(hasContentDescription("Delete")).performClick() }
+        shot("gallery-going", model(pc = { transfers = goes.take(1).map { it.copy(toPc = false) } }) { page = Page.Gallery })
         shot("gallery-empty", model(pc = { files = emptyList() }) { page = Page.Gallery })
         shot("here", model(files = saved(9)) { page = Page.Here })
     }

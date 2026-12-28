@@ -1,5 +1,6 @@
 package app.mantel.phone
 
+import android.media.AudioManager
 import app.mantel.phone.link.DO
 import app.mantel.phone.link.Pc
 import app.mantel.phone.link.Playing
@@ -63,6 +64,19 @@ fun Playing.now(run: Long): Long {
     return if (length > 0) at.coerceIn(0, length) else at.coerceAtLeast(0)
 }
 
+/** The same song from another place on, until the PC says where it is. */
+fun Playing.from(place: Long, run: Long) = copy(position = place, at = run)
+
+/** Whether a volume key is for the PC. Not while the phone itself has something to turn: its music, a call, or that it rings. */
+fun turns(music: Boolean, mode: Int, rings: Boolean) = !music && mode == AudioManager.MODE_NORMAL && !rings
+
+/** By how much a picture is made smaller, so that Android can draw it: its memory counts, and its longer side. */
+fun shrink(width: Int, height: Int): Int {
+    var k = 1
+    while (width.toLong() / k * (height / k) > 16_800_000 || maxOf(width, height) / k > 8192) k *= 2
+    return k
+}
+
 /** The first page again, with what was already loaded behind it. */
 fun merge(old: List<Shot>, page: List<Shot>, more: Boolean): Pair<List<Shot>, Boolean?> {
     if (!more || page.isEmpty()) return page to more
@@ -109,12 +123,16 @@ class Shown {
     companion object { const val PAUSE = 10 * 60_000L }
 }
 
-/** The files that go one way, from the first until none is left: that is one notice. */
-class Batch(private val toPc: Boolean) {
+/** The files that go one way, from the first until none is left: that is one notice. `together`: so long after the last one, another still belongs to it. */
+class Batch(private val toPc: Boolean, private val together: Long = -1) {
     private val old = HashSet<String>()
     private val mine = LinkedHashMap<String, Transfer>()
+    private var number = 0
+    private var told = false
+    private var last = 0L
 
-    class State(val all: List<Transfer>) {
+    /** `number`: which one it is. */
+    class State(val all: List<Transfer>, val number: Int) {
         val over = all.none { it.state == Transfer.State.Waiting || it.state == Transfer.State.Going }
         val done = all.filter { it.state == Transfer.State.Done }
         val failed = all.filter { it.state == Transfer.State.Failed && it.why != "stopped" }
@@ -128,17 +146,21 @@ class Batch(private val toPc: Boolean) {
     }
 
     /** Null: there is nothing to say. A batch that is over is told once. */
-    fun see(all: List<Transfer>): State? {
-        val now = all.filter { it.toPc == toPc }
+    fun see(all: List<Transfer>, now: Long = 0): State? {
         // The list has the newest first, a batch the order in which they were given.
-        for (t in now.asReversed()) if (t.id !in old) mine[t.id] = t
-        // What nobody lists any more does not go on either.
-        val there = now.mapTo(HashSet()) { it.id }
-        mine.entries.removeAll { it.key !in there }
+        val listed = all.filter { it.toPc == toPc }.asReversed()
+        val there = listed.mapTo(HashSet()) { it.id }
         old.retainAll(there)
-        if (mine.isEmpty()) return null
-        val s = State(mine.values.toList())
-        if (s.over) { old += mine.keys; mine.clear() }
+        if (listed.any { it.id !in old && it.id !in mine }) {
+            if (told && now - last > together) { old += mine.keys; mine.clear(); number++ }
+            told = false
+        }
+        for (t in listed) if (t.id !in old) mine[t.id] = t
+        // One that has ended may not be listed any more, and still counts. What has not ended and is not listed does not go on either.
+        mine.values.removeAll { it.id !in there && (it.state == Transfer.State.Waiting || it.state == Transfer.State.Going) }
+        if (mine.isEmpty() || told) return null
+        val s = State(mine.values.toList(), number)
+        if (s.over) { told = true; last = now }
         return s
     }
 }

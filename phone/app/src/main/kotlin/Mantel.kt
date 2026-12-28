@@ -74,6 +74,8 @@ class Mantel : Application(), Phone {
         private val kept by lazy { getSharedPreferences("pairing", Context.MODE_PRIVATE) }
         override fun read() = kept.getString("print", null)?.let { Pin(it, kept.getString("name", null) ?: "PC") }
         override fun write(pin: Pin?) {
+            // What was looked at was from the other one.
+            if (pin?.print != read()?.print) work.execute { runCatching { keep.empty() } }
             kept.edit().putString("print", pin?.print).putString("name", pin?.name).commit()
             main.post(::settle)
         }

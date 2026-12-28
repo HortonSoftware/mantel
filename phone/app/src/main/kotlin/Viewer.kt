@@ -61,10 +61,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.viewinterop.AndroidView
 import app.mantel.phone.link.Shot
 import kotlinx.coroutines.delay
@@ -81,7 +83,7 @@ fun Viewer(m: Model, first: String) {
     BackHandler { m.open = null }
     // Newer ones may come in front of it, and it stays the same picture.
     LaunchedEffect(files) { m.open?.let { k -> files.indexOfFirst { it.key == k }.takeIf { it >= 0 && it != pager.currentPage }?.let { pager.scrollToPage(it) } } }
-    LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { i -> zoom.reset(); m.gallery.files.getOrNull(i)?.let { m.open = it.key }; if (i > m.gallery.files.size - 10) m.gallery.older() } }
+    LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { i -> zoom.reset(); m.gallery.files.getOrNull(i)?.let { m.open = it.key }; if (i > m.gallery.files.size - 10) m.gallery.older(true) } }
     val s = files.getOrNull(pager.currentPage) ?: return
     CompositionLocalProvider(LocalColours provides Dark, LocalContentColor provides Dark.text) {
         if (delete) Ask("Delete this from the PC?", null, "Delete", true, { delete = false }) { delete = false; m.remove(listOf(s)) }
@@ -134,6 +136,8 @@ class Zoom {
     var at by mutableStateOf(Offset.Zero)
         private set
     fun reset() { scale = 1f; at = Offset.Zero }
+    /** The box is another one: the phone was turned or folded. */
+    fun into(box: Size, fits: Size) = change(1f, Offset.Zero, Offset.Zero, box, fits)
     /** `by` around `center`, both seen from the middle of the box. `fits`: the picture as it is at 1. */
     fun change(by: Float, center: Offset, pan: Offset, box: Size, fits: Size) {
         val new = (scale * by).coerceIn(1f, MOST)
@@ -162,26 +166,28 @@ private fun Still(m: Model, s: Shot, now: Boolean, zoom: Zoom, tap: () -> Unit) 
     val full = m.coming(s)
     var big by remember(s.key) { mutableStateOf<ImageBitmap?>(null) }
     // Not for those that are only passed by.
-    LaunchedEffect(now, m.here) { if (now && full !is Full.Ready) { if (full is Full.Failed && !m.here) return@LaunchedEffect; delay(250); if (m.full[s.key] is Full.Failed) m.full -= s.key; m.bring(s) } }
+    LaunchedEffect(now, m.here, full is Full.Ready) { if (now && m.ready(s) == null) { if (full is Full.Failed && !m.here) return@LaunchedEffect; delay(250); if (m.full[s.key] is Full.Failed) m.full -= s.key; m.bring(s) } }
     LaunchedEffect(now, full is Full.Ready) { if (now && full is Full.Ready && big == null) m.host.aside { val b = m.host.picture(full.where); m.host.main { big = b } } }
     val scope = rememberCoroutineScope()
     val b = big ?: small
     Box(
         Modifier.fillMaxSize().semantics { contentDescription = called(s, m.host.now()); onClick("Show or hide the buttons") { tap(); true } }
+            .onSizeChanged { if (now) it.toSize().let { box -> zoom.into(box, Zoom.fits(box, s.width, s.height)) } }
             .pointerInput(s.key) {
-                val box = Size(size.width.toFloat(), size.height.toFloat())
-                val fits = Zoom.fits(box, s.width, s.height)
+                // How large the box is counts when the finger is there: it changes when the phone is turned.
                 detectTapGestures(onTap = { tap() }, onDoubleTap = { p ->
+                    val box = size.toSize()
+                    val fits = Zoom.fits(box, s.width, s.height)
                     val center = p - Offset(box.width / 2, box.height / 2)
                     val goal = if (zoom.scale > 1.01f) 1f else Zoom.TAPPED
                     scope.launch { animate(zoom.scale, goal, animationSpec = Springs.retreat()) { v, _ -> zoom.change(v / zoom.scale, center, Offset.Zero, box, fits) } }
                 })
             }
             .pointerInput(s.key) {
-                val box = Size(size.width.toFloat(), size.height.toFloat())
-                val fits = Zoom.fits(box, s.width, s.height)
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    val box = size.toSize()
+                    val fits = Zoom.fits(box, s.width, s.height)
                     do {
                         val e = awaitPointerEvent()
                         val fingers = e.changes.count { it.pressed }
@@ -226,6 +232,7 @@ private fun Video(m: Model, s: Shot, now: Boolean, bars: Boolean, tap: () -> Uni
     val full = m.coming(s)
     /** Somebody wants to see it, and not only whoever swipes past it. */
     var wanted by remember(s.key) { mutableStateOf(false) }
+    LaunchedEffect(now) { if (now) m.ready(s) }
     Box(Modifier.fillMaxSize().pointerInput(s.key) { detectTapGestures { tap() } }.semantics { contentDescription = called(s, m.host.now()) }, Alignment.Center) {
         if (small != null) Image(small, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         when {
@@ -258,11 +265,13 @@ private fun Film(where: String, bars: Boolean, tap: () -> Unit) {
     var at by remember { mutableLongStateOf(0) }
     var bad by remember { mutableStateOf(false) }
     val length = view?.takeIf { player != null }?.duration?.toLong() ?: 0
-    LaunchedEffect(view, plays) { while (plays) { view?.let { at = it.currentPosition.toLong() }; delay(200) } }
+    // While the app is not in front Android takes the player away, and then it says 0.
+    LaunchedEffect(view, plays) { while (plays) { view?.takeIf { it.isPlaying }?.let { at = it.currentPosition.toLong() }; delay(200) } }
     AndroidView(
         { context ->
             VideoView(context).apply {
-                setOnPreparedListener { player = it; start() }
+                // Also when the person comes back: then it goes on where it was, or stands still there.
+                setOnPreparedListener { player = it; if (at > 0) seekTo(at.toInt()); if (plays) start() }
                 setOnCompletionListener { plays = false; at = duration.toLong() }
                 setOnErrorListener { _, _, _ -> bad = true; true }
                 setOnClickListener { tap() }

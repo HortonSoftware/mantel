@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.provider.OpenableColumns
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -38,23 +39,37 @@ class Give : Activity() {
         }
         if (word != null) { mantel.toast(why(word)); return finish() }
         if (files.size > MOST) mantel.toast("Only the first $MOST")
-        mantel.notes.started(files(files.size.coerceAtMost(MOST)))
+        val end = CancellationSignal()
+        // Whatever still hangs in the other app, there is nothing to wait for here.
+        end.setOnCancelListener { mantel.main.post(::finish) }
+        mantel.notes.started(files(files.size.coerceAtMost(MOST)), end)
+        val late = Runnable { if (mantel.notes.opened(end)) { end.cancel(); mantel.notes.failed("gone") } }
+        mantel.main.postDelayed(late, LONGEST)
         val type = intent.type
         // Some come from a cloud first, and that takes a while.
         mantel.opening.execute {
-            val gifts = files.take(MOST).mapNotNull { gift(contentResolver, it, type) }
-            if (gifts.isEmpty()) mantel.main.post { mantel.notes.failed("gone") }
-            else {
-                if (gifts.size < files.size.coerceAtMost(MOST)) mantel.toast("Some of them could not be opened")
-                mantel.ask { it.send(gifts) }
+            val gifts = files.take(MOST).mapNotNull { if (end.isCanceled) null else gift(contentResolver, it, type, end) }
+            mantel.main.post {
+                mantel.main.removeCallbacks(late)
+                when {
+                    // Stopped, or it took too long. Both have been said.
+                    !mantel.notes.opened(end) -> mantel.opening.execute { gifts.forEach { g -> runCatching { g.open().close() } } }
+                    gifts.isEmpty() -> mantel.notes.failed("gone")
+                    else -> {
+                        if (gifts.size < files.size.coerceAtMost(MOST)) mantel.toast("Some of them could not be opened")
+                        mantel.ask { it.send(gifts) }
+                    }
+                }
+                finish()
             }
-            mantel.main.post(::finish)
         }
     }
 
     companion object {
         /** So many may wait in line. */
         const val MOST = 200
+        /** An app that has not handed over its files by then never will. */
+        const val LONGEST = 5 * 60_000L
 
         /** Never a file of ours: an app could name one that it may not read itself. */
         fun streams(i: Intent, own: String): List<Uri> = runCatching {
@@ -66,11 +81,11 @@ class Give : Activity() {
         }.getOrDefault(emptyList())
 
         /** Opens it now, while we may. Null: it is gone, or not for us. */
-        fun gift(from: ContentResolver, uri: Uri, said: String?): Gift? = runCatching {
+        fun gift(from: ContentResolver, uri: Uri, said: String?, end: CancellationSignal? = null): Gift? = runCatching {
             var name: String? = null
             var size = -1L
             runCatching {
-                from.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                from.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null, end)?.use { c ->
                     if (c.moveToFirst()) {
                         name = c.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let(c::getString)
                         size = c.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !c.isNull(it) }?.let(c::getLong) ?: -1
@@ -79,7 +94,8 @@ class Give : Activity() {
             }
             val type = from.getType(uri) ?: said ?: Keep.ANY
             // What the file itself says counts more than what an app has written into a list.
-            val file = runCatching { from.openAssetFileDescriptor(uri, "r") }.getOrNull()
+            val file = runCatching { from.openAssetFileDescriptor(uri, "r", end) }.getOrNull()
+            if (end?.isCanceled == true) { file?.close(); return null }
             val stream = file?.createInputStream() ?: from.openInputStream(uri) ?: return null
             if (file != null) size = file.length
             Gift(name?.ifBlank { null } ?: uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "file", type, if (size < 0) -1 else size) { stream }
