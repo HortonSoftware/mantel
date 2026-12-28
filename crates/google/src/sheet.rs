@@ -6,15 +6,11 @@
 use crate::pictures;
 use crate::prose::{self, decoded, dot, kind, number, Attrs, Kind, Reader, Text, Token};
 use mantel_protocol::item::{host, MAX_LINK};
-use mantel_protocol::page::{PagePicture, PageText, MAX_PAGE_PICTURE, MAX_PAGE_PICTURES, MAX_PAGE_PIECE};
+use mantel_protocol::page::{PagePicture, PageText, MAX_PAGE, MAX_PAGE_PICTURE, MAX_PAGE_PICTURES, MAX_PAGE_PIECE, MAX_PAGE_TAGS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use windows::Win32::Globalization::{MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
 
-/// The HTML that the bar shows, in bytes, and the `<` in it (`MAX_HTML` and `MAX_TAGS` in `crates/core/src/page.rs`). A page with more
-/// would only be loaded to be thrown away.
-const MOST_HTML: usize = 2 << 20;
-const MOST_TAGS: usize = 60_000;
 /// Pictures from the web that one mail can have.
 const MOST_WEB: usize = 1000;
 /// What stands around the words in an answer: the names, and where to go on.
@@ -134,7 +130,7 @@ impl Sheet {
                 html.push_str("</pre>");
             }
         }
-        if html.len() > MOST_HTML || html.bytes().filter(|b| *b == b'<').count() > MOST_TAGS {
+        if html.len() > MAX_PAGE || html.bytes().filter(|b| *b == b'<').count() > MAX_PAGE_TAGS {
             return false;
         }
         self.text = join(whole.iter());

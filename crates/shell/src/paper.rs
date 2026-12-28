@@ -12,7 +12,7 @@ use smooth_core::ext::Ask;
 use smooth_core::page::{Look, PicturePieces, Pieces, Then};
 use smooth_core::Rect;
 use smooth_platform::webview::{Place, Told, Web};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use windows::UI::Composition::{Compositor, ContainerVisual};
 
@@ -20,6 +20,8 @@ use windows::UI::Composition::{Compositor, ContainerVisual};
 pub const RADIUS: f32 = 14.0;
 /// What a page takes at least while it loads. Most are higher, so what is below and what was clicked stay about where they are.
 pub const ROOM: f32 = 360.0;
+/// So many pictures of a page are asked for at a time. All at once could be more than the pipe to the module holds, and that would cut it.
+const LINES: usize = 6;
 /// Under the pointer. A page can be white and black in the same place, whatever the bar looks like, so this is seen on both.
 pub const GLOW: Color = Color { r: 0.5, g: 0.5, b: 0.5, a: 0.25 };
 /// Where the keyboard is, with [`HALO`] around it for a dark ground.
@@ -155,6 +157,8 @@ impl Browser for Web {
 
 struct Picture {
     name: String,
+    /// It has one of the [`LINES`]. The others wait for one.
+    asked: bool,
     call: Option<u64>,
     pieces: PicturePieces,
 }
@@ -171,8 +175,10 @@ pub struct Pages {
     pieces: Pieces,
     /// The number the browser has for it.
     number: Option<u64>,
-    /// On their way, by the number the browser has for each.
-    pictures: HashMap<u64, Picture>,
+    /// On their way or waiting, by the number the browser has for each.
+    pictures: BTreeMap<u64, Picture>,
+    /// The module closes a mail nobody sees, so a picture that failed then may be a good one, and the browser asks only once.
+    holes: bool,
 }
 impl Pages {
     /// Pictures are on their way.
@@ -181,7 +187,7 @@ impl Pages {
         !self.pictures.is_empty()
     }
     pub fn new(web: impl Browser + 'static) -> Pages {
-        Pages { web: Some(Box::new(web)), askings: 0, place: None, seen: false, fades: None, call: None, pieces: Pieces::default(), number: None, pictures: HashMap::new() }
+        Pages { web: Some(Box::new(web)), askings: 0, place: None, seen: false, fades: None, call: None, pieces: Pieces::default(), number: None, pictures: BTreeMap::new(), holes: false }
     }
 
     /// After every painting: this page can be seen, or none. True if there is something else to paint now. `out`: how long a panel takes to
@@ -206,7 +212,8 @@ impl Pages {
         let was = std::mem::replace(&mut self.seen, true);
         self.fades = None;
         if let Some(p) = paper.as_ref().filter(|p| p.key == w.key && self.place == place) {
-            let mut back = || matches!(p.stage, Stage::There(_)) && self.web.as_mut().is_some_and(|b| b.seen(true));
+            let whole = self.pictures.is_empty() && !self.holes;
+            let mut back = || whole && matches!(p.stage, Stage::There(_)) && self.web.as_mut().is_some_and(|b| b.seen(true));
             if was || back() {
                 return false;
             }
@@ -217,6 +224,7 @@ impl Pages {
         }
         let high = paper.as_ref().filter(|p| p.key.same_mail(&w.key)).map_or(0.0, |p| if p.stage == Stage::Failed { 0.0 } else { p.high() });
         self.askings += 1;
+        self.holes = false;
         self.place = place;
         *paper = c.CreateContainerVisual().ok().map(|visual| Paper { key: w.key, asking: self.askings, stage: Stage::Loading(high), visual });
         if let Some(p) = paper {
@@ -238,8 +246,17 @@ impl Pages {
             None => self.give(n, false),
         }
     }
+    /// The pictures that wait, as far as there are lines for them.
+    fn ask_pictures(&mut self, p: &Paper, core: &dyn Fetch) {
+        while self.pictures.values().filter(|i| i.asked).count() < LINES {
+            let Some((&n, i)) = self.pictures.iter_mut().find(|(_, i)| !i.asked) else { break };
+            i.asked = true;
+            self.ask_picture(p, core, n, 0);
+        }
+    }
     /// The browser gets the picture, or hears that there is none.
     fn give(&mut self, n: u64, good: bool) {
+        self.holes |= !good && !self.seen;
         if let (Some(i), Some(b)) = (self.pictures.remove(&n), &mut self.web) {
             b.answer(n, good.then_some(&i.pieces.bytes));
         }
@@ -256,6 +273,7 @@ impl Pages {
                 Then::From(from) => self.ask_picture(p, core, n, from),
                 then => self.give(n, then == Then::Whole),
             }
+            self.ask_pictures(p, core);
             return false;
         }
         self.call = None;
@@ -305,8 +323,8 @@ impl Pages {
                     changed = true;
                 }
                 (Told::Picture { page, ask, name }, Some(p)) if of(page) => {
-                    self.pictures.insert(ask, Picture { name, call: None, pieces: PicturePieces::default() });
-                    self.ask_picture(p, core, ask, 0);
+                    self.pictures.insert(ask, Picture { name, asked: false, call: None, pieces: PicturePieces::default() });
+                    self.ask_pictures(p, core);
                 }
                 (Told::Picture { ask, .. }, _) => {
                     if let Some(b) = &mut self.web {
@@ -503,6 +521,61 @@ mod tests {
         assert_eq!(b.asked(), [(json!({ "id": "a", "pictures": true, "from": 0 }), 2, None)]);
         b.hear(2, None, json!({ "html": "<p>Tide" }));
         assert_eq!(b.web.borrow().shown[1], ("<p>Tide".to_string(), true));
+    }
+
+    #[test]
+    fn a_few_pictures_at_a_time() {
+        let mut b = Bench::new();
+        b.on(Some("a"), false);
+        b.hear(1, None, json!({ "html": "a" }));
+        b.asked();
+        for ask in 0..20 {
+            b.tell(Told::Picture { page: 1, ask, name: format!("cid:{ask}") });
+        }
+        let which = |b: &Bench| b.asked().iter().map(|a| a.2.unwrap()).collect::<Vec<_>>();
+        assert_eq!(which(&b), [0, 1, 2, 3, 4, 5]);
+        // One in pieces keeps its line, and one that ends, well or not, leaves it to the next.
+        b.hear(1, Some(3), json!({ "type": "image/png", "data": "AAAA", "next": 3 }));
+        assert_eq!(which(&b), [3]);
+        b.hear(1, Some(3), json!({ "type": "image/png", "data": "AAAA" }));
+        b.hear(1, Some(0), json!("no picture"));
+        assert_eq!(which(&b), [6, 7]);
+        for n in [1, 2].into_iter().chain(4..20) {
+            b.hear(1, Some(n), json!({ "type": "image/png", "data": "AAAA" }));
+        }
+        assert!(!b.pages.waits() && b.web.borrow().answers.len() == 20);
+        // Those that wait go with the page.
+        for ask in 20..30 {
+            b.tell(Told::Picture { page: 1, ask, name: format!("cid:{ask}") });
+        }
+        b.asked();
+        b.on(Some("b"), false);
+        assert!(!b.pages.waits() && b.core.stopped.borrow().len() == 6 && b.asked().len() == 1);
+    }
+
+    #[test]
+    fn a_mail_closed_before_its_pictures_came_is_loaded_anew() {
+        for late in [false, true] {
+            let mut b = Bench::new();
+            b.on(Some("a"), false);
+            b.hear(1, None, json!({ "html": "a" }));
+            b.tell(Told::Look { page: 1, look: look(300.0) });
+            b.tell(Told::Picture { page: 1, ask: 1, name: "cid:1".into() });
+            b.on(None, false);
+            // The module has closed the mail, and says so before or after it is opened again.
+            if !late {
+                b.hear(1, Some(1), json!("not open"));
+            }
+            assert!(b.on(Some("a"), false) && b.stage() == Some(&Stage::Loading(300.0)), "late: {late}");
+            b.hear(1, Some(1), json!("not open"));
+            b.hear(2, None, json!({ "html": "a" }));
+            b.tell(Told::Look { page: 2, look: look(300.0) });
+            // One that is really missing is no reason to load it again and again.
+            b.tell(Told::Picture { page: 2, ask: 2, name: "cid:2".into() });
+            b.hear(2, Some(2), json!("no picture"));
+            b.on(None, false);
+            assert!(!b.on(Some("a"), false), "late: {late}");
+        }
     }
 
     #[test]

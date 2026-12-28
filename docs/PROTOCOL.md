@@ -280,7 +280,7 @@ First the part, then calls and their answers by turns: the page in two pieces, a
 - `from` is 0, and then the `next` of the answer before. What it counts is up to the module, but it grows with every answer, or the page has failed. Without `next` that was the end.
 - An answer is at most 921,600 bytes, measured as JSON. A piece of HTML ends between two characters.
 - `type` is `image/png`, `image/jpeg`, `image/gif` or `image/webp`, and `data` is Base64. Both sides check the first bytes of a picture and do not go by its name. There is no SVG.
-- The HTML has at most 8 MB in UTF-8. With more the page fails as a whole, and the text is shown. A picture has at most 8 MB, all of a page together 25 MB, both decoded; one that is over it is left out.
+- The HTML has at most 2 MB in UTF-8 and 60,000 `<`. With more the page fails as a whole, and the text is shown. A picture has at most 8 MB, all of a page together 25 MB, both decoded; one that is over it is left out.
 - A page goes over the pipe only: no path, no file.
 
 ### Notices

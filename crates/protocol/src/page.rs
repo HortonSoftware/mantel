@@ -8,8 +8,10 @@ use crate::item::Action;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The HTML, in bytes of UTF-8. A page with more fails as a whole, and the text is shown.
-pub const MAX_PAGE: usize = 8 << 20;
+/// The HTML, in bytes of UTF-8. A page with more fails as a whole, and the text is shown. A browser takes 150 to 300 times that much memory.
+pub const MAX_PAGE: usize = 2 << 20;
+/// The `<` in it. 2 MB of nothing but tags took 3 GB in the browser. The largest newsletters have some thousands.
+pub const MAX_PAGE_TAGS: usize = 60_000;
 /// All pictures of a page, decoded. One that goes over it is left out.
 pub const MAX_PAGE_PICTURES: usize = 25 << 20;
 /// One picture, decoded.

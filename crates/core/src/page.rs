@@ -2,16 +2,12 @@
 //! page says is believed. `smooth-platform`'s `webview` shows it.
 use crate::{rect, Rect};
 use mantel_protocol::item::{host, MAX_LINK};
-use mantel_protocol::page::{PagePicture, PageText, MAX_PAGE_PICTURE, MAX_PAGE_PICTURES};
+use mantel_protocol::page::{PagePicture, PageText, MAX_PAGE, MAX_PAGE_PICTURE, MAX_PAGE_PICTURES, MAX_PAGE_TAGS};
 use mantel_protocol::site::{fools, site};
 use serde::Deserialize;
 
 /// Where a page of ours lives, with its number behind it. `.invalid` is a name that never leads anywhere.
 pub const SITE: &str = "https://mail.invalid/";
-/// The HTML that is shown, in bytes. The protocol allows more, but the browser takes 150 to 300 times that much memory for it.
-pub const MAX_HTML: usize = 2 << 20;
-/// The `<` in it. 2 MB of nothing but tags took 3 GB in the browser. The largest newsletters have some thousands.
-pub const MAX_TAGS: usize = 60_000;
 /// Dots of a view from its top to its end. Windows draws no larger surface than 16,384, and what is below it stays blank.
 pub const MAX_HIGH: i32 = 16_000;
 /// Dots of one picture. They take four bytes each in memory, however small the file is. A photo of a phone has 12 to 50 million.
@@ -27,7 +23,7 @@ pub const LOW: f32 = 600.0;
 const MAX_LINKS: usize = 200;
 const MAX_SPOTS: usize = 20;
 const MAX_WORDS: usize = 200;
-/// A page of [`MAX_HTML`] comes in two or three.
+/// A page of [`MAX_PAGE`] comes in two or three.
 const MAX_PIECES: u32 = 64;
 
 /// The headers of the page. A second wall behind the bar, which refuses every request anyway: no script, nothing from elsewhere. With `web` it
@@ -61,7 +57,7 @@ fn ours(host: &str) -> bool {
 
 /// Whether the browser may be given it at all.
 pub fn fits(html: &str) -> bool {
-    html.len() <= MAX_HTML && html.bytes().filter(|b| *b == b'<').count() <= MAX_TAGS
+    html.len() <= MAX_PAGE && html.bytes().filter(|b| *b == b'<').count() <= MAX_PAGE_TAGS
 }
 
 /// Tags that stand alone, and what takes their place: it stands alone as well, may be in the head, and does nothing.
@@ -135,7 +131,7 @@ pub struct Pieces {
 }
 impl Pieces {
     pub fn add(&mut self, piece: PageText) -> Then {
-        if self.html.len() + piece.html.len() > MAX_HTML {
+        if self.html.len() + piece.html.len() > MAX_PAGE {
             return Then::Bad;
         }
         self.html.push_str(&piece.html);
@@ -600,11 +596,11 @@ mod tests {
         assert_eq!((1..100).map(|n| p.add(piece("a", Some(n)))).position(|t| t == Then::Bad), Some(MAX_PIECES as usize - 1));
         // The last byte fits, the next one does not.
         let mut p = Pieces::default();
-        assert_eq!(p.add(piece(&"a".repeat(MAX_HTML), Some(1))), Then::From(1));
+        assert_eq!(p.add(piece(&"a".repeat(MAX_PAGE), Some(1))), Then::From(1));
         assert_eq!(p.add(piece("a", None)), Then::Bad);
 
-        assert!(fits(&"a".repeat(MAX_HTML)) && !fits(&"a".repeat(MAX_HTML + 1)));
-        assert!(fits(&"<b>".repeat(MAX_TAGS)) && !fits(&"<b>".repeat(MAX_TAGS + 1)));
+        assert!(fits(&"a".repeat(MAX_PAGE)) && !fits(&"a".repeat(MAX_PAGE + 1)));
+        assert!(fits(&"<b>".repeat(MAX_PAGE_TAGS)) && !fits(&"<b>".repeat(MAX_PAGE_TAGS + 1)));
 
         let picture = |data: &str, next| PagePicture { kind: "image/png".into(), data: data.into(), next };
         let mut p = PicturePieces::default();

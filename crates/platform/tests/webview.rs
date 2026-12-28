@@ -4,7 +4,7 @@
 //!
 //! `MANTEL_WEB_OUT` names a folder for what was found: `hostile.json`, `cost.json`, and pictures of what was painted.
 use serde_json::{json, Value};
-use smooth_core::page::{fits, Look, MAX_HIGH, MAX_HTML, MAX_TAGS};
+use smooth_core::page::{fits, Look, MAX_HIGH, MAX_PAGE, MAX_PAGE_TAGS};
 use smooth_platform::util::{hwnd, id};
 use smooth_platform::webview::{Place, Told, Web, NOBODY};
 use std::cell::{Cell, RefCell};
@@ -1545,7 +1545,7 @@ fn a_page_that_ends_or_never_comes_is_told() {
     b.open("<p>i").unwrap();
     assert!(of(&b) != was);
     b.end();
-    let too_long = "a".repeat(MAX_HTML + 1);
+    let too_long = "a".repeat(MAX_PAGE + 1);
     let mut b = Bench::new(&dir.join("web2"), Stage::new(1.0), NOBODY);
     assert_eq!(b.web.show(b.stage.place(), &too_long, false), None);
     assert!(family().is_empty(), "nothing was started for it");
@@ -1594,11 +1594,11 @@ fn what_the_largest_pages_cost() {
         ("a small page", "<p>a".to_string(), None),
         ("rows, 0.5 MB", format!("<table>{}", fill(row, 1 << 19)), None),
         ("rows, 1 MB", format!("<table>{}", fill(row, 1 << 20)), None),
-        ("rows with much in them, 2 MB", format!("<table>{}", fill(&row.replace("word ", "word word word word "), MAX_HTML - 99)), None),
-        ("as many tags as may be", "<b>a</b>".repeat(MAX_TAGS / 2), None),
-        ("as many as may be, each in the one before", "<div>".repeat(MAX_TAGS), None),
-        ("as many as may be, each with a style", "<p style='padding:3px;color:red'>a".repeat(MAX_TAGS), None),
-        ("only text, 2 MB", fill("word ", MAX_HTML), None),
+        ("rows with much in them, 2 MB", format!("<table>{}", fill(&row.replace("word ", "word word word word "), MAX_PAGE - 99)), None),
+        ("as many tags as may be", "<b>a</b>".repeat(MAX_PAGE_TAGS / 2), None),
+        ("as many as may be, each in the one before", "<div>".repeat(MAX_PAGE_TAGS), None),
+        ("as many as may be, each with a style", "<p style='padding:3px;color:red'>a".repeat(MAX_PAGE_TAGS), None),
+        ("only text, 2 MB", fill("word ", MAX_PAGE), None),
         ("60 pictures of 1,200 by 800", pictures(60, 1200, 800), Some((60, 1200, 800))),
         ("200 pictures of 600 by 400", pictures(200, 600, 400), Some((200, 600, 400))),
         ("2 pictures of 50 million dots", pictures(2, 10_000, 5_000), Some((2, 10_000, 5_000))),
