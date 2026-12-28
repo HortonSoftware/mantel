@@ -83,6 +83,12 @@ impl Zone {
         let (h, m) = (minutes / 60, minutes % 60);
         format!("{}:{m:02} {}", if h % 12 == 0 { 12 } else { h % 12 }, if h < 12 { "AM" } else { "PM" })
     }
+    /// "2026-12-27T16:00", by the clock on the wall.
+    pub fn local(self, at: u64) -> String {
+        let wall = self.wall(at);
+        let minutes = wall.rem_euclid(DAY as i64) / MINUTE as i64;
+        format!("{}T{:02}:{:02}", write_day(wall.div_euclid(DAY as i64)), minutes / 60, minutes % 60)
+    }
 }
 
 fn fields(ms: i64) -> SYSTEMTIME {
@@ -228,6 +234,7 @@ mod tests {
         let t = read_time("2026-12-28T02:00:00Z").unwrap();
         assert_eq!(write_day(east.day(t)), "2026-12-27");
         assert_eq!(east.clock(t), "9:00 PM");
+        assert_eq!(east.local(t), "2026-12-27T21:00");
         assert_eq!(east.clock(east.midnight(3)), "12:00 AM");
         assert_eq!(east.clock(east.midnight(3) + 12 * HOUR), "12:00 PM");
         assert_eq!(Moment::read("2026-12-27T21:00", east), Some(Moment::At(t)));

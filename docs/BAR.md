@@ -385,7 +385,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
   brings Smooth back when Mantel is quit, crashes or does not come up, and when the window of the script is closed. It says what it will do and waits for Enter. The trial has
   a data folder of its own, `%LOCALAPPDATA%\MantelTrial`, and does not offer what would outlive it: starting with Windows and connecting Claude Code. If ever there is no bar: `try.ps1 -Restore`. `scripts/try.test.ps1` goes through all of it with stand-ins.
 - `mantel --try` starts beside the taskbar and takes no keys.
-- `mantel --render <view> out.png [light] [pl|ru] [scale=1.5] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
+- `mantel --render <view> out.png [light] [pl|ru] [scale=1.5] [w=1366] [h=768] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`, `home-week`, `home-more`, `home-failed`,
   `month`, `notes`, `start`, `search`, `clips`, `clips-pictures`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`…
   With made-up modules: `settings-modules`, `settings-modules-off`, `settings-modules-menu`, `settings-modules-hear`, `modules`, `module`, `module-choices`, `module-grown`, `module-tab`, `module-menu`, `module-sure`, `module-search`, `module-inbox`, `module-mail`, `module-edit`, `menu-bar`, `look-<words>` (with files; `look-harbour+` while they are looked for, `+off` and `+building` without the help of the index), `notices`, `notices-more`, `notices-reply`, `notices-kept`,
   `card`, `card-notice`, `card-plain`, `card-long`, `card-own`, `card-clear`.

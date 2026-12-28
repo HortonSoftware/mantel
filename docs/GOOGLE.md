@@ -67,7 +67,8 @@ no log.
   otherwise, each time a little earlier or later. Not at all when nobody is signed in or Windows says that there is no internet. When
   Google asks for a pause it gets it, whatever is clicked.
 - **Hearing what is different.** Calendar: `syncToken`; 410 leads to a full look. Tasks: `updatedMin`, with deleted and hidden ones.
-  Gmail: `history.list`; 404 leads to a full look. The next 13 days of the calendar are known, and the 25 newest unread mails.
+  Gmail: `history.list`; 404 leads to a full look. The calendar is known from the first day of last month to about
+  100 days ahead, with a full look once a week. Other months are asked for when somebody looks at them, and forgotten again.
 - **The inbox** is two lists, of all and of the unread mails, for 5 units each of the 6,000 that Gmail gives a person in a minute. The
   sender, subject and first words cost 20 and are fetched once, for the newest mail of each conversation. The number beside a sender
   counts the mails that are in the inbox, without your own answers. Opening a conversation costs 120.

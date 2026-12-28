@@ -212,6 +212,30 @@ pub struct Sent {
     /// Why it is still there.
     pub why: Option<String>,
 }
+/// An event that goes to a module.
+#[derive(Clone, Debug, Default)]
+pub struct Adding {
+    /// As it was typed.
+    text: String,
+    /// It is on its way.
+    ask: Option<Ask>,
+    why: Option<String>,
+}
+/// One line of a day in the calendar.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Planned {
+    /// Local seconds. All day: that day.
+    pub start: i64,
+    pub end: i64,
+    pub all_day: bool,
+    pub title: String,
+    /// Where it is, or which calendar it is in.
+    pub place: String,
+    /// Its place among those that are kept here.
+    pub own: Option<usize>,
+    pub open: Option<Ask>,
+    pub delete: Option<Ask>,
+}
 /// Fields that keep their text while they are closed.
 const BEGUN: usize = 50;
 
@@ -304,6 +328,8 @@ pub enum Act {
     CopyCode,
     Day(Date),
     Month,
+    /// The events of the day from this one on.
+    Further(usize),
     EventDelete(usize),
     Field(Field),
     Submit(Field),
@@ -583,7 +609,9 @@ pub struct State {
     // The interface itself.
     pub tab: Tab,
     pub day: Date,
-    pub month: bool,
+    /// The first event of that day in the list.
+    pub further: usize,
+    pub adding: Adding,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub sent: BTreeMap<Field, Sent>,
@@ -699,7 +727,8 @@ impl State {
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),
-            month: false,
+            further: 0,
+            adding: Default::default(),
             drafts: Default::default(),
             field: None,
             sent: Default::default(),
@@ -1051,21 +1080,102 @@ impl State {
         let events = self.events.iter().filter(|e| !e.all_day).map(|e| (e.start, e.title.as_str()));
         // Without a time they are kept at midnight.
         let own = self.own.iter().filter(|e| minutes(e.start) != 0).map(|e| (e.start, e.title.as_str()));
-        events.chain(own).filter(|e| (self.now - 300..=self.now + 3600).contains(&e.0)).min_by_key(|e| e.0)
+        let soon = self.now - 300..=self.now + 3600;
+        let (first, last) = (Date::of(*soon.start()), Date::of(*soon.end()));
+        let days = [Some(first), Some(last).filter(|d| *d != first)];
+        let theirs = days.into_iter().flatten().flat_map(|d| self.ext.on_day(d)).filter(|(_, e)| !e.all_day).map(|(_, e)| (e.start, e.title.as_str()));
+        events.chain(own).chain(theirs).filter(|e| soon.contains(&e.0)).min_by_key(|e| e.0)
     }
-    /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
-    pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
+
+    // --- the calendar ---
+
+    /// The weeks with the month on show: their first day, and how many there are.
+    pub fn weeks(&self) -> (Date, i64) {
+        let first = Date::new(self.day.y, self.day.m, 1);
+        let start = first.week_start(self.cfg.general.week_starts_monday);
+        (start, (first.days() - start.days() + first.month_len() as i64 + 6) / 7)
+    }
+    /// What is on a day, in order: from the addresses of calendars, kept here, and known to modules.
+    pub fn agenda(&self, day: Date) -> Vec<Planned> {
         let (a, b) = (day.at(0), day.add(1).at(0));
-        let mut v: Vec<_> = self
-            .events
-            .iter()
-            .filter(|e| e.start < b && e.end.max(e.start + 1) > a)
-            .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
-            .collect();
-        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
-        v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
+        let whole = |start, end, all_day| all_day || start <= a && end >= b;
+        let of = |start, end, all_day: bool, title: &str| {
+            let all_day = whole(start, end, all_day);
+            let (start, end) = if all_day { (a, b) } else { (start, end) };
+            Planned { start, end, all_day, title: title.into(), ..Planned::default() }
+        };
+        // Once each: the same calendar may be known in two ways. What a module has can be opened, so that one stays.
+        let mut met: Vec<(&str, &str, i64, i64)> = vec![];
+        let mut v: Vec<Planned> = vec![];
+        for (module, e) in self.ext.on_day(day) {
+            if met.iter().any(|m| m.0 != module && smooth_core::days::same((m.1, m.2, m.3), (&e.title, e.start, e.end))) {
+                continue;
+            }
+            met.push((module, &e.title, e.start, e.end));
+            v.push(Planned {
+                place: e.calendar.clone().unwrap_or_default(),
+                open: e.action.as_ref().map(|x| Ask::new(module, &e.title, x)),
+                delete: e.delete.as_ref().map(|x| Ask::new(module, &format!("{}: {}", tr("Delete"), e.title), x)),
+                ..of(e.start, e.end, e.all_day, &e.title)
+            });
+        }
+        for e in self.events.iter().filter(|e| e.start < b && e.end.max(e.start + 1) > a) {
+            let known = met.iter().position(|m| smooth_core::days::same((m.1, m.2, m.3), (&e.title, e.start, e.end)));
+            match known {
+                None => v.push(Planned { place: e.place.clone(), ..of(e.start, e.end, e.all_day, &e.title) }),
+                Some(i) if !e.place.is_empty() => v[i].place = e.place.clone(),
+                Some(_) => {}
+            }
+        }
+        let own = self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b);
+        v.extend(own.map(|(i, e)| Planned { own: Some(i), ..of(e.start, e.start, minutes(e.start) == 0, &e.title) }));
+        v.sort_by(|a, b| b.all_day.cmp(&a.all_day).then(a.start.cmp(&b.start)).then_with(|| a.title.cmp(&b.title)));
         v
     }
+    /// Whether new events go to a module, and not into the list that is kept here.
+    pub fn adds_to_module(&self) -> bool {
+        self.ext.takes_events().is_some()
+    }
+    /// What to ask for the event that was typed. Nothing while another one is on its way.
+    pub fn send_event(&mut self) -> Option<Ask> {
+        let text = self.draft(Field::Agenda).trim().to_string();
+        let e = smooth_core::quickadd::parse(&text, self.today(), self.day).filter(|_| self.adding.ask.is_none())?;
+        let (module, add) = self.ext.takes_events()?;
+        let mut ask = Ask::new(module, tr("Calendar"), add);
+        let mut input = ask.input.as_object().cloned().unwrap_or_default();
+        input.insert("title".into(), e.title.into());
+        match e.minutes.map(|m| e.day.at(m)) {
+            Some(start) => {
+                input.insert("start".into(), smooth_core::days::write(start).into());
+                input.insert("end".into(), smooth_core::days::write(start + 3600).into());
+            }
+            None => _ = input.insert("start".into(), e.day.key().into()),
+        }
+        ask.input = input.into();
+        self.adding = Adding { text, ask: Some(ask.clone()), why: None };
+        Some(ask)
+    }
+    /// A command has ended. Whether it was that one.
+    pub fn event_sent(&mut self, ask: &Ask, o: &mantel_protocol::Outcome) -> bool {
+        if self.adding.ask.as_ref() != Some(ask) {
+            return false;
+        }
+        self.adding.ask = None;
+        if matches!(o, mantel_protocol::Outcome::Ok { .. }) {
+            // Somebody may have typed on in the meantime.
+            if self.adding.text == self.draft(Field::Agenda).trim() {
+                self.drafts.remove(&Field::Agenda);
+            }
+        } else {
+            self.adding.why = Some(smooth_core::ext::said(o).unwrap_or_else(|| tr("That did not work").into()));
+        }
+        true
+    }
+    /// Why the text is still in the field, until it is another one.
+    pub fn not_added(&self) -> Option<&str> {
+        self.adding.why.as_deref().filter(|_| self.adding.text == self.draft(Field::Agenda).trim())
+    }
+
     pub fn unread(&self) -> usize {
         self.history.len()
     }
@@ -1697,9 +1807,101 @@ mod tests {
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
-            assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
+            assert_eq!((v.len(), v[0].start, v[0].end, v[0].all_day), (1, day.at(0), day.add(1).at(0), true));
         }
         assert!(st.agenda(d.add(2)).is_empty());
+    }
+    /// A module that tells of these days.
+    fn told(st: &mut State, module: &str, from: Date, until: Date, events: serde_json::Value) {
+        use mantel_protocol::json;
+        use smooth_core::ext::News;
+        let mut on: BTreeMap<String, String> = st.ext.on_day(st.day).map(|(m, _)| (m.to_string(), m.to_string())).collect();
+        on.insert(module.into(), module.into());
+        st.ext.hear(News::On(on));
+        let days = json!({ "from": from.key(), "until": until.key(), "events": events, "add": { "command": "add", "input": { "list": "main" } } });
+        st.ext.hear(News::Days(module.into(), smooth_core::days::read(&days)));
+    }
+    fn plain() -> State {
+        State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None })
+    }
+    #[test]
+    fn a_day_has_what_modules_know_and_nothing_twice() {
+        use mantel_protocol::json;
+        let mut st = plain();
+        let d = Date::new(2026, 12, 24);
+        st.day = d;
+        let ev = |title: &str, place: &str, start, end, all_day| Event { title: title.into(), place: place.into(), start, end, all_day };
+        // The same calendar, by its address and through the module.
+        st.events = vec![ev("Harbour tour", "Pier 4", d.at(960), d.at(1020), false), ev("Holiday", "", d.at(0), d.add(2).at(0), true), ev("Harbour tour", "", d.at(1080), d.at(1140), false)];
+        st.own = vec![OwnEvent { title: "Holiday".into(), start: d.at(0) }, OwnEvent { title: "Call Per".into(), start: d.at(600) }];
+        let tour = json!({ "id": "1", "title": "Harbour tour", "start": "2026-12-24T16:00", "end": "2026-12-24T17:00", "calendar": "Trips", "action": { "command": "open" }, "delete": { "command": "delete" } });
+        let holiday = json!({ "id": "2", "title": "Holiday", "start": "2026-12-24", "end": "2026-12-26" });
+        let night = json!({ "id": "3", "title": "Night train", "start": "2026-12-23T22:00", "end": "2026-12-24T06:00", "calendar": "Trips" });
+        let twice = json!({ "id": "4", "title": "Night train", "start": "2026-12-23T22:00", "end": "2026-12-24T06:00" });
+        told(&mut st, "demo", d.add(-30), d.add(30), json!([tour, holiday, night, twice]));
+        told(&mut st, "other", d.add(-30), d.add(30), json!([tour, night]));
+        let all = |st: &State, d| st.agenda(d).into_iter().map(|p| (p.title, p.place, p.all_day, p.own)).collect::<Vec<_>>();
+        let line = |t: &str, p: &str, all_day, own| (t.to_string(), p.to_string(), all_day, own);
+        assert_eq!(
+            all(&st, d),
+            [
+                line("Holiday", "", true, None),
+                line("Holiday", "", true, Some(0)),
+                line("Night train", "Trips", false, None),
+                line("Night train", "", false, None),
+                line("Call Per", "", false, Some(1)),
+                line("Harbour tour", "Pier 4", false, None),
+                line("Harbour tour", "", false, None),
+            ],
+            "what is kept here is never taken for a double, and a module may have two of a kind"
+        );
+        let v = st.agenda(d);
+        assert_eq!((v[5].open.as_ref().unwrap().command.as_str(), v[5].delete.as_ref().unwrap().label.as_str(), v[5].open.as_ref().unwrap().module.as_str()), ("open", "Delete: Harbour tour", "demo"));
+        assert_eq!(all(&st, d.add(1)), [line("Holiday", "", true, None)]);
+        // What lasts longer than the day is there all day.
+        told(&mut st, "demo", d.add(-30), d.add(30), json!([{ "id": "5", "title": "Fair", "start": "2026-12-26T10:00", "end": "2026-12-28T15:00" }]));
+        assert_eq!([2, 3, 4, 5].map(|n| all(&st, d.add(n)).first().map(|p| p.2)), [Some(false), Some(true), Some(false), None]);
+    }
+    #[test]
+    fn the_month_on_show_is_in_whole_weeks() {
+        let mut st = plain();
+        for (day, monday, first, weeks) in
+            [((2026, 12, 27), true, (2026, 11, 30), 5), ((2026, 12, 27), false, (2026, 11, 29), 5), ((2027, 2, 9), true, (2027, 2, 1), 4), ((2026, 8, 31), true, (2026, 7, 27), 6)]
+        {
+            st.day = Date::new(day.0, day.1, day.2);
+            st.cfg.general.week_starts_monday = monday;
+            assert_eq!(st.weeks(), (Date::new(first.0, first.1, first.2), weeks), "{day:?}");
+        }
+    }
+    #[test]
+    fn a_new_event_goes_to_a_module_that_takes_it() {
+        use mantel_protocol::{json, Outcome};
+        let mut st = plain();
+        let d = Date::new(2026, 12, 24);
+        (st.now, st.day) = (d.at(600), d);
+        st.drafts.insert(Field::Agenda, TextBox::new("lunch 13:00"));
+        assert!(!st.adds_to_module() && st.send_event().is_none(), "there is none, so it is kept here");
+        told(&mut st, "demo", d.add(-30), d.add(30), json!([{ "id": "1", "title": "Tea", "start": "2026-12-24", "end": "2026-12-25" }]));
+        told(&mut st, "other", d.add(-30), d.add(30), json!([]));
+        assert!(st.adds_to_module());
+        let ask = st.send_event().unwrap();
+        assert_eq!((ask.module.as_str(), ask.command.as_str(), &ask.input), ("demo", "add", &json!({ "list": "main", "title": "lunch", "start": "2026-12-24T13:00", "end": "2026-12-24T14:00" })));
+        assert!(st.send_event().is_none(), "a second Enter sends nothing");
+
+        assert!(st.event_sent(&ask, &Outcome::unavailable("There is no internet.")) && !st.event_sent(&ask, &Outcome::Cancelled));
+        assert_eq!((st.draft(Field::Agenda), st.not_added()), ("lunch 13:00", Some("There is no internet.")));
+        st.drafts.insert(Field::Agenda, TextBox::new("Party 23:30"));
+        assert_eq!(st.not_added(), None, "that was about something else");
+        let ask = st.send_event().unwrap();
+        assert_eq!((&ask.input["start"], &ask.input["end"]), (&json!("2026-12-24T23:30"), &json!("2026-12-25T00:30")));
+        assert!(st.event_sent(&ask, &Outcome::ok(json!(null))) && st.draft(Field::Agenda).is_empty() && st.not_added().is_none());
+
+        st.day = d.add(2);
+        st.drafts.insert(Field::Agenda, TextBox::new("Market"));
+        let ask = st.send_event().unwrap();
+        assert_eq!(ask.input, json!({ "list": "main", "title": "Market", "start": "2026-12-26" }), "without a time it is all day");
+        st.drafts.insert(Field::Agenda, TextBox::new("Market hall"));
+        assert!(st.event_sent(&ask, &Outcome::ok(json!(null))) && st.draft(Field::Agenda) == "Market hall", "typed on in the meantime");
     }
     #[test]
     fn an_app_is_heard_with_all_its_windows_and_without_those_of_others() {
@@ -1726,5 +1928,18 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+        // Those of modules count too, also across midnight. All day is no time to come to.
+        told(
+            &mut st,
+            "demo",
+            d.add(-30),
+            d.add(30),
+            mantel_protocol::json!([
+                { "id": "1", "title": "Night watch", "start": "2026-12-25T00:15", "end": "2026-12-25T01:00" },
+                { "id": "2", "title": "Holiday", "start": "2026-12-25", "end": "2026-12-26" },
+                { "id": "3", "title": "Too late", "start": "2026-12-25T00:45", "end": "2026-12-25T01:00" }
+            ]),
+        );
+        assert_eq!(st.pill(), Pill::Next(d.add(1).at(15), "Night watch".into()));
     }
 }

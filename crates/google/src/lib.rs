@@ -5,7 +5,7 @@
 //! - [`calendar`], [`tasks`], [`mail`]: what Google has, and how to hear what is different.
 //! - [`letter`]: a mail that is open in the panel. [`prose`]: its text.
 //! - [`outbox`]: changes made here, each sent once. [`engine`]: when what is done.
-//! - [`show`]: what the bar gets. [`module`]: the commands. [`window`]: the one window.
+//! - [`show`]: what the bar gets. [`days`]: what its calendar gets. [`module`]: the commands. [`window`]: the one window.
 //! - [`alarm`]: sleeping until a time or a word. [`when`]: dates and times.
 //!
 //! Nothing here writes a log, so nothing private can end up in one.
@@ -13,6 +13,7 @@
 pub mod alarm;
 pub mod api;
 pub mod calendar;
+pub mod days;
 pub mod engine;
 pub mod http;
 pub mod keep;

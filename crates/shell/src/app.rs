@@ -312,6 +312,7 @@ fn bits(c: smooth_core::ext::Changed) -> u32 {
         (c.tabs, topic::EXT_TABS),
         (c.menu, topic::EXT_MENU),
         (c.notices, topic::NOTES),
+        (c.days, topic::AGENDA),
         (c.settings, topic::EXT_SETTINGS),
     ];
     all.into_iter().filter(|x| x.0).fold(0, |a, x| a | x.1)
@@ -1291,6 +1292,7 @@ impl App {
                     self.dirty |= topic::SEARCH;
                 }
             }
+            Msg::Module(Told::Looked(module, from, until, answer)) => self.dirty |= bits(st.ext.looked(&module, from, until, answer)),
             Msg::Module(Told::News(mut n)) => {
                 let from = if let smooth_core::ext::News::Items(id, items) = &mut n {
                     st.keep_begun(id, items);
@@ -1299,6 +1301,7 @@ impl App {
                     None
                 };
                 use smooth_core::ext::News as Modules;
+                let days = matches!(n, Modules::Days(..) | Modules::Commands(..));
                 let listed = matches!(n, Modules::On(_) | Modules::Installed(_) | Modules::Listed(..));
                 let changed = st.ext.hear(n);
                 if listed && st.join_modules() {
@@ -1307,6 +1310,9 @@ impl App {
                     self.dirty |= topic::APPS | topic::SEARCH | topic::ICONS;
                 }
                 self.notices(from.as_deref());
+                if days && self.panel() == Some(&What::Home) {
+                    self.look_days();
+                }
                 let st = &mut self.st;
                 if !changed.any() {
                     return;
@@ -1335,7 +1341,16 @@ impl App {
                 }
             }
             Msg::Module(Told::Ended(a, o)) => {
-                let why = smooth_core::ext::said(&o);
+                let mut why = smooth_core::ext::said(&o);
+                let added = st.event_sent(&a, &o);
+                if added {
+                    self.dirty |= topic::EDIT;
+                    // It stands below the field, if that is in sight.
+                    why.take_if(|_| self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) && st.cfg.home.calendar);
+                }
+                if matches!(o, mantel_protocol::Outcome::Ok { .. }) {
+                    st.ext.days_age(Some(&a.module));
+                }
                 let typed = st.typed_ended(&a, &o);
                 if let Some(f) = typed {
                     let title = matches!(f, Field::Part(_)) && st.written(f).is_none_or(|w| w.was.is_some());
@@ -1371,6 +1386,9 @@ impl App {
                     // Core itself is no name that anybody knows.
                     let what = if a.module == CORE { a.label.clone() } else { format!("{name}: {}", a.label) };
                     self.say(&what, &why);
+                }
+                if self.panel() == Some(&What::Home) {
+                    self.look_days();
                 }
             }
             Msg::Module(Told::Dismissed(at, time, o)) => {
@@ -2097,6 +2115,17 @@ impl App {
         self.soft = true;
         self.dirty |= topic::VIEW;
     }
+    /// Ask modules for the month on show, if they have not told of it. Nothing waits for them: the answer is painted when it comes.
+    pub fn look_days(&mut self) {
+        if !self.st.cfg.home.calendar {
+            return;
+        }
+        let (from, weeks) = self.st.weeks();
+        let until = from.add(weeks * 7);
+        for module in self.st.ext.show_days(from, until) {
+            self.modules.look_days(module, from, until);
+        }
+    }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
         self.st.mixer = false;
@@ -2117,8 +2146,10 @@ impl App {
             }
             What::Clips => self.open_clips(),
             What::Home => {
-                self.st.day = self.st.today();
                 self.st.now = util::local_now();
+                (self.st.day, self.st.further) = (self.st.today(), 0);
+                self.st.ext.days_age(None);
+                self.look_days();
             }
             What::Quick(q) => {
                 let _ = self.to.power.send(power::Pick::Refresh);

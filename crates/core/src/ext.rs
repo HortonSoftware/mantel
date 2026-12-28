@@ -1,6 +1,7 @@
 //! What modules show in the bar, without any drawing. Everything here comes from other programs, so it is read piece by piece:
 //! what is wrong or too much is left out, and the rest is shown.
-use crate::date::countdown;
+use crate::date::{countdown, Date};
+use crate::days::{Event, Known as Days, Plan};
 use crate::i18n::{percent, tr};
 use mantel_protocol::item::*;
 use mantel_protocol::manifest::{Command, Manifest, Setting, Shortcut, Window};
@@ -76,7 +77,7 @@ pub fn found(answer: &Value) -> Vec<Row> {
 }
 
 /// Rows in rows in rows would use up the stack of the thread that reads them. Nothing real goes this deep.
-fn shallow(v: &Value) -> Option<&Value> {
+pub(crate) fn shallow(v: &Value) -> Option<&Value> {
     fn within(v: &Value, left: usize) -> bool {
         match v {
             Value::Array(a) => left > 0 && a.iter().all(|v| within(v, left - 1)),
@@ -221,7 +222,7 @@ fn row(r: &mut Row) -> bool {
 }
 
 /// One line for people. False if nothing is left to read.
-fn line(s: &mut String) -> bool {
+pub(crate) fn line(s: &mut String) -> bool {
     words_only(s, LINE, false)
 }
 fn words_only(s: &mut String, most: usize, breaks: bool) -> bool {
@@ -255,6 +256,8 @@ pub struct Changed {
     pub tabs: bool,
     pub menu: bool,
     pub notices: bool,
+    /// What is in the calendar.
+    pub days: bool,
     /// What the settings say about modules.
     pub settings: bool,
 }
@@ -304,6 +307,8 @@ pub enum News {
     On(BTreeMap<String, String>),
     Items(String, Items),
     Commands(String, Vec<Command>),
+    /// What it knows of the calendar. `None`: nothing any more.
+    Days(String, Option<Days>),
     /// All that are installed, on or not.
     Installed(BTreeMap<String, ModuleStatus>),
     /// What can be set in this module, and what it is set to.
@@ -427,6 +432,7 @@ struct Module {
     name: String,
     items: Items,
     commands: Vec<Command>,
+    days: Plan,
 }
 
 /// Everything there is to show, by module.
@@ -459,6 +465,7 @@ impl Modules {
                     let stays = names.contains_key(id);
                     if !stays {
                         m.items.values().for_each(|i| c.mark(i));
+                        c.days |= !m.days.is_empty();
                     }
                     stays
                 });
@@ -478,6 +485,10 @@ impl Modules {
                     m.commands = commands;
                 }
                 Changed::default()
+            }
+            News::Days(id, days) => {
+                let different = self.0.get_mut(&id).is_some_and(|m| m.days.hear(days));
+                Changed { days: different, ..Changed::default() }
             }
             News::Installed(all) => {
                 let known = &mut self.1;
@@ -536,6 +547,7 @@ impl Modules {
                         tabs: c.tabs | one.tabs,
                         menu: c.menu | one.menu,
                         notices: c.notices | one.notices,
+                        days: c.days | !m.days.is_empty(),
                         settings: c.settings,
                     };
                 }
@@ -618,6 +630,30 @@ impl Modules {
     pub fn destroys(&self, a: &Ask) -> bool {
         self.0.get(&a.module).is_some_and(|m| m.commands.iter().any(|c| c.name == a.command && c.destructive))
     }
+    // --- the calendar ---
+
+    /// What modules have on this day, with the module.
+    pub fn on_day(&self, day: Date) -> impl Iterator<Item = (&str, &Event)> {
+        self.0.iter().flat_map(move |(id, m)| m.days.on(day).map(move |e| (id.as_str(), e)))
+    }
+    /// The first module that takes new events, and how.
+    pub fn takes_events(&self) -> Option<(&str, &Action)> {
+        self.0.iter().find_map(|(id, m)| Some((id.as_str(), m.days.add()?)))
+    }
+    /// These days are on show. Returns the modules that have to be asked for them now.
+    pub fn show_days(&mut self, from: Date, until: Date) -> Vec<String> {
+        let able = |m: &Module| m.commands.iter().any(|c| c.name == mantel_protocol::days::LOOK_DAYS);
+        self.0.iter_mut().filter(|(_, m)| able(m)).filter_map(|(id, m)| m.days.show(from, until).then(|| id.clone())).collect()
+    }
+    /// What such a module has answered.
+    pub fn looked(&mut self, module: &str, from: Date, until: Date, answer: Option<Days>) -> Changed {
+        Changed { days: self.0.get_mut(module).is_some_and(|m| m.days.looked(from, until, answer)), ..Changed::default() }
+    }
+    /// The other days of this module, or of all, may be different by now.
+    pub fn days_age(&mut self, module: Option<&str>) {
+        self.0.iter_mut().filter(|(id, _)| module.is_none_or(|m| m == *id)).for_each(|(_, m)| m.days.age());
+    }
+
     /// Modules with a window of their own.
     pub fn programs(&self) -> impl Iterator<Item = (&str, &Installed, &Window)> {
         self.installed().iter().filter_map(|(id, m)| Some((id.as_str(), m, m.listed.window.as_ref()?)))
@@ -1001,6 +1037,31 @@ mod tests {
         assert!(!m.hear(News::Gone).any());
     }
 
+    #[test]
+    fn a_module_that_goes_takes_its_days_along() {
+        let day = Date::new(2026, 12, 27);
+        let days = |title: &str| {
+            let e = json!({ "id": "1", "title": title, "start": "2026-12-27", "end": "2026-12-28" });
+            News::Days("demo".into(), crate::days::read(&json!({ "from": "2026-12-01", "until": "2027-01-01", "events": [e], "add": { "command": "add" } })))
+        };
+        let titles = |m: &Modules| m.on_day(day).map(|(id, e)| format!("{id} {}", e.title)).collect::<Vec<_>>();
+        let only = Changed { days: true, ..Changed::default() };
+        let mut m = Modules::default();
+        assert_eq!(m.hear(days("Tea")), Changed::default(), "it is not on");
+        for gone in [News::On(BTreeMap::new()), News::Gone, News::Days("demo".into(), None)] {
+            m.hear(names(&["demo"]));
+            assert_eq!((m.hear(days("Tea")), m.hear(days("Tea")), m.hear(days("Lunch"))), (only, Changed::default(), only));
+            assert_eq!((titles(&m), m.takes_events().map(|a| a.0)), (vec!["demo Lunch".to_string()], Some("demo")));
+            // Without the command for it nobody asks for other days.
+            let (from, until) = (Date::new(2027, 3, 1), Date::new(2027, 4, 5));
+            assert!(m.show_days(from, until).is_empty());
+            m.hear(News::Commands("demo".into(), vec![serde_json::from_value(json!({ "name": "look_days", "about": "Looks." })).unwrap()]));
+            assert_eq!((m.show_days(from, until), m.show_days(from, until)), (vec!["demo".to_string()], vec![]));
+            assert_eq!(m.hear(gone), only);
+            assert!(titles(&m).is_empty() && m.takes_events().is_none());
+            m.hear(News::Gone);
+        }
+    }
     #[test]
     fn the_most_urgent_activity_is_in_the_pill() {
         let a = |u: &str| json!({ "item": "activity", "label": u, "urgency": u, "parts": [{ "part": "text", "text": "x" }] });

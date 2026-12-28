@@ -72,6 +72,8 @@ pub struct Google {
     pub access: BTreeSet<String>,
     given: u64,
     pub events: BTreeMap<String, (u64, Value)>,
+    /// Besides the main one. An event with the id of one of them as its `calendar` is in there.
+    pub calendars: Vec<Value>,
     /// Sync tokens below this are too old.
     pub events_from: u64,
     pub tasks: BTreeMap<String, Value>,
@@ -277,15 +279,17 @@ impl Google {
                     (200, self.tasks[*id].clone())
                 }
             }
-            ("GET", ["calendar", "v3", "users", "me", "calendarList"]) => (
-                200,
-                json!({ "items": [
-                    { "id": OWNER, "primary": true, "accessRole": "owner", "defaultReminders": [{ "method": "popup", "minutes": 10 }, { "method": "email", "minutes": 60 }] },
-                    { "id": "hidden@example.com", "accessRole": "reader" }
-                ] }),
-            ),
+            ("GET", ["calendar", "v3", "users", "me", "calendarList"]) => {
+                let mut all = vec![
+                    json!({ "id": OWNER, "summary": OWNER, "primary": true, "accessRole": "owner", "defaultReminders": [{ "method": "popup", "minutes": 10 }, { "method": "email", "minutes": 60 }] }),
+                    json!({ "id": "hidden@example.com", "accessRole": "reader" }),
+                ];
+                all.extend(self.calendars.iter().cloned());
+                (200, json!({ "items": all }))
+            }
             ("GET", ["calendar", "v3", "users", "me", "calendarList", "primary"]) => (200, json!({ "id": self.owner })),
-            ("GET", ["calendar", "v3", "calendars", _, "events"]) => {
+            ("GET", ["calendar", "v3", "calendars", calendar, "events"]) => {
+                let here = |e: &&(u64, Value)| e.1["calendar"].as_str().map_or(!self.calendars.iter().any(|c| c["id"] == *calendar), |c| c == *calendar);
                 let all: Vec<Value> = match get("syncToken") {
                     Some(t) => {
                         // Google refuses these together.
@@ -296,11 +300,11 @@ impl Google {
                         if from < self.events_from {
                             return error(410, "fullSyncRequired");
                         }
-                        self.events.values().filter(|e| e.0 > from).map(|e| e.1.clone()).collect()
+                        self.events.values().filter(here).filter(|e| e.0 > from).map(|e| e.1.clone()).collect()
                     }
                     None => {
                         assert!(get("timeMin").is_some() && get("timeMax").is_some());
-                        self.events.values().filter(|e| e.1["status"] != "cancelled").map(|e| e.1.clone()).collect()
+                        self.events.values().filter(here).filter(|e| e.1["status"] != "cancelled").map(|e| e.1.clone()).collect()
                     }
                 };
                 let (mut v, last) = page(all, "items");
@@ -481,6 +485,7 @@ impl Test {
             access: BTreeSet::new(),
             given: 0,
             events: BTreeMap::new(),
+            calendars: Vec::new(),
             events_from: 0,
             tasks: BTreeMap::new(),
             mails: BTreeMap::new(),
@@ -584,6 +589,11 @@ impl Test {
         let found = item::check(&items, &manifest);
         assert!(found.is_empty(), "{found:?}");
         items
+    }
+    /// What the calendar of the bar gets.
+    pub fn days(&self) -> mantel_protocol::days::Days {
+        let v = self.engine.world.hub.get("google/days").unwrap().1;
+        serde_json::from_value((*v).clone()).unwrap()
     }
     fn whole_panel(&self) -> Vec<Part> {
         match self.items().remove("panel") {

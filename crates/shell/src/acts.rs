@@ -373,11 +373,13 @@ impl App {
             }
 
             Act::Day(d) => {
-                self.st.day = d;
+                (self.st.day, self.st.further) = (d, 0);
                 self.dirty |= topic::VIEW;
+                self.look_days();
             }
-            Act::Month => {
-                self.st.month ^= true;
+            Act::Month => self.set(|c| c.home.month ^= true),
+            Act::Further(n) => {
+                self.st.further = n;
                 self.dirty |= topic::VIEW;
             }
             Act::EventDelete(i) => {
@@ -731,6 +733,13 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Settings => {}
+            // Where the other events are, if there is such a place.
+            Field::Agenda if self.st.adds_to_module() => {
+                if let Some(a) = self.st.send_event() {
+                    self.modules.ask(a, false);
+                    self.dirty |= topic::EDIT;
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.
@@ -746,7 +755,8 @@ impl App {
                         self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)) });
                         self.events_changed();
                         if f == Field::Todo {
-                            self.st.day = day;
+                            (self.st.day, self.st.further) = (day, 0);
+                            self.look_days();
                         }
                     }
                 }

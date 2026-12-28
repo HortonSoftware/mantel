@@ -3,12 +3,15 @@
 //!
 //! Without Core the thread sleeps in `connect_when_up`, on a named event that Core sets as soon as it listens. Nothing asks
 //! again and again whether it is there.
+use mantel_protocol::days::{DAYS, LOOK_DAYS};
 use mantel_protocol::item::Items;
 use mantel_protocol::look::Look;
 use mantel_protocol::message::{code, ItemRef};
 use mantel_protocol::names::{topic, ModuleInput, ModuleState, ModuleStatus, SearchInput, ShortcutEnded, Shortcuts, CORE, ITEMS, LOOK_SET, MODULES, MODULE_MANIFEST, QUIT, SHORTCUTS, SHORTCUT_ENDED};
 use mantel_protocol::pipe::{connect_when_up, PipeName, Stopper, HELLO_TIME};
 use mantel_protocol::{json, names, Call, Connection, Ended, Handler, Hello, Manifest, Outcome, Reply, Role, Update, Value};
+use smooth_core::date::Date;
+use smooth_core::days::{self, Known};
 use smooth_core::ext::{self, item::Row, Ask, News};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -27,6 +30,8 @@ pub enum Told {
     Dismissed(ItemRef, u64, Outcome),
     /// What a module found for these words.
     Found(String, String, Vec<Row>),
+    /// What a module has from one day to before another. `None`: it did not say.
+    Looked(String, Date, Date, Option<Known>),
 }
 type Tell = Arc<dyn Fn(Told) + Send + Sync>;
 
@@ -36,6 +41,7 @@ struct Inbox {
     /// The last of each topic that was not looked at yet.
     modules: Option<Arc<Value>>,
     items: BTreeMap<String, Arc<Value>>,
+    days: BTreeMap<String, Arc<Value>>,
     shortcuts: Option<Arc<Value>>,
     settings: BTreeMap<String, Arc<Value>>,
     ended: bool,
@@ -49,7 +55,7 @@ struct Inbox {
 
 impl Inbox {
     fn nothing_new(&self) -> bool {
-        self.modules.is_none() && self.items.is_empty() && self.again.is_empty() && self.shortcuts.is_none() && self.settings.is_empty() && !self.ended && !self.stopped
+        self.modules.is_none() && self.items.is_empty() && self.days.is_empty() && self.again.is_empty() && self.shortcuts.is_none() && self.settings.is_empty() && !self.ended && !self.stopped
     }
 }
 
@@ -96,6 +102,14 @@ impl Client {
             if let Update::Done(o) = u {
                 tell(end(o));
             }
+        });
+    }
+    /// Ask a module for other days than those it tells of by itself.
+    pub fn look_days(&self, module: String, from: Date, until: Date) {
+        let a = Ask { module, label: String::new(), command: LOOK_DAYS.into(), input: json!({ "from": from.key(), "until": until.key() }) };
+        self.call(&a.clone(), false, move |o| {
+            let known = if let Outcome::Ok { value } = o { days::read(&value) } else { None };
+            Told::Looked(a.module.clone(), from, until, known)
         });
     }
     /// Have the items of this module told once more, as they are now.
@@ -202,6 +216,8 @@ impl Ear {
             i.settings.insert(module.into(), data);
         } else if let Some((module, ITEMS)) = names::split_topic(name) {
             i.items.insert(module.into(), data);
+        } else if let Some((module, DAYS)) = names::split_topic(name) {
+            i.days.insert(module.into(), data);
         }
         drop(i);
         self.0.moved.notify_all();
@@ -249,6 +265,7 @@ impl Inner {
                 let mut i = self.lock();
                 (i.modules, i.shortcuts, i.ended) = (None, None, false);
                 i.items.clear();
+                i.days.clear();
                 i.settings.clear();
                 i.again.clear();
             }
@@ -288,13 +305,15 @@ impl Inner {
         let mut shortcuts = Shortcuts::new();
         let mut on: BTreeMap<String, (String, String)> = BTreeMap::new();
         let mut shown: BTreeMap<String, Items> = BTreeMap::new();
+        // Modules that have told of days.
+        let mut dated: BTreeSet<String> = BTreeSet::new();
         // Asked for once more, and not here yet.
         let mut awaited: BTreeSet<String> = BTreeSet::new();
         loop {
-            let (modules, items, again, keys, settings, over) = {
+            let (modules, items, days, again, keys, settings, over) = {
                 let i = self.lock();
                 let mut i = self.moved.wait_while(i, |i| i.nothing_new()).unwrap_or_else(|e| e.into_inner());
-                (i.modules.take(), std::mem::take(&mut i.items), std::mem::take(&mut i.again), i.shortcuts.take(), std::mem::take(&mut i.settings), i.ended || i.stopped)
+                (i.modules.take(), std::mem::take(&mut i.items), std::mem::take(&mut i.days), std::mem::take(&mut i.again), i.shortcuts.take(), std::mem::take(&mut i.settings), i.ended || i.stopped)
             };
             if over {
                 break;
@@ -305,7 +324,9 @@ impl Inner {
                     (self.tell)(Told::News(News::On(now.iter().map(|(id, s)| (id.clone(), s.0.clone())).collect())));
                     for id in on.keys().filter(|id| !now.contains_key(*id)) {
                         conn.unsubscribe(&topic(id, ITEMS));
+                        conn.unsubscribe(&topic(id, DAYS));
                         shown.remove(id);
+                        dated.remove(id);
                     }
                     for (id, s) in &now {
                         if !on.contains_key(id) {
@@ -350,6 +371,14 @@ impl Inner {
                     (self.tell)(Told::News(News::Items(id, new)));
                 }
             }
+            for (id, data) in days.into_iter().filter(|(id, _)| on.contains_key(id)) {
+                let new = days::read(&data);
+                // Nothing is only news where there was something.
+                let had = if new.is_some() { !dated.insert(id.clone()) } else { dated.remove(&id) };
+                if had || new.is_some() {
+                    (self.tell)(Told::News(News::Days(id, new)));
+                }
+            }
             // Subscribing again is answered with a snapshot.
             for id in again.into_iter().filter(|id| on.contains_key(id)) {
                 conn.subscribe(&topic(&id, ITEMS));
@@ -375,10 +404,16 @@ impl Inner {
         });
     }
 
-    /// Which commands a module has, and which of them need a question first.
+    /// Which commands a module has, which of them need a question first, and whether it tells of days.
     fn look_up(&self, conn: &Connection, id: &str) {
         let (tell, id) = (self.tell.clone(), id.to_string());
-        manifest(conn, &id.clone(), move |m, _| tell(Told::News(News::Commands(id.clone(), m.commands))));
+        let again = conn.clone();
+        manifest(conn, &id.clone(), move |m, _| {
+            tell(Told::News(News::Commands(id.clone(), m.commands)));
+            if m.events.iter().any(|e| e.name == DAYS) {
+                again.subscribe(&topic(&id, DAYS));
+            }
+        });
     }
 }
 
@@ -431,8 +466,12 @@ mod tests {
                 MODULE_MANIFEST => Outcome::ok(json!({
                     "id": "demo", "name": "Demo", "version": "1.0.0", "protocol": { "major": 1, "minor": 0 }, "program": "demo.exe", "data_version": 1,
                     "settings": [{ "key": "step", "title": "Step", "value": { "type": "integer" }, "default": 1 }],
-                    "commands": [{ "name": "find", "about": "Finds.", "search": true }, { "name": "delete", "about": "Deletes.", "destructive": true }]
+                    "commands": [{ "name": "find", "about": "Finds.", "search": true }, { "name": "delete", "about": "Deletes.", "destructive": true }],
+                    "events": [{ "name": "items", "about": "Shows." }, { "name": "days", "about": "Days." }]
                 })),
+                LOOK_DAYS if call.input["from"] == "2027-03-01" => {
+                    Outcome::ok(json!({ "from": "2027-03-01", "until": "2027-04-05", "events": [{ "id": "1", "title": "Tide", "start": "2027-03-02", "end": "2027-03-03" }, 7] }))
+                }
                 LOOK_SET => Outcome::ok(Value::Null),
                 "find" => Outcome::ok(json!({ "results": [{ "id": "1", "title": call.input["query"], "action": { "command": "open" } }] })),
                 "delete" if call.confirmed => Outcome::ok(Value::Null),
@@ -544,6 +583,36 @@ mod tests {
         c.hub.set(MODULES, demo("on")).unwrap();
         assert!(matches!(told.recv_timeout(SOON).unwrap(), Told::News(News::On(m)) if m.len() == 1));
         drop(bar);
+    }
+    #[test]
+    fn days_are_heard_of_modules_that_tell_of_them() {
+        let name = PipeName::for_test("bar-days");
+        let (c, _server, _seen) = core(&name);
+        let of = |title: &str| json!({ "from": "2026-12-01", "until": "2027-01-01", "events": [{ "id": "1", "title": title, "start": "2026-12-27", "end": "2026-12-28" }] });
+        c.hub.set("demo/items", json!({})).unwrap();
+        c.hub.set("demo/days", of("Tea")).unwrap();
+        c.hub.set(MODULES, demo("on")).unwrap();
+        let (bar, told) = client(&name);
+        let next = || loop {
+            match told.recv_timeout(SOON).unwrap() {
+                Told::News(News::Days(id, k)) => return (id, k.map(|k| k.events[0].title.clone())),
+                Told::News(_) => {}
+                t => panic!("{t:?}"),
+            }
+        };
+        assert_eq!(next(), ("demo".into(), Some("Tea".into())));
+        c.hub.set("demo/days", of("Lunch")).unwrap();
+        assert_eq!(next(), ("demo".into(), Some("Lunch".into())));
+        // Core empties the topics of a module that is switched off.
+        c.hub.set("demo/days", json!({})).unwrap();
+        assert_eq!(next(), ("demo".into(), None));
+
+        let (from, until) = (Date::new(2027, 3, 1), Date::new(2027, 4, 5));
+        bar.look_days("demo".into(), from, until);
+        let Told::Looked(m, a, b, Some(k)) = told.recv_timeout(SOON).unwrap() else { panic!() };
+        assert_eq!((m.as_str(), a, b, k.events.len()), ("demo", from, until, 1));
+        bar.look_days("demo".into(), until, until);
+        assert_eq!(told.recv_timeout(SOON).unwrap(), Told::Looked("demo".into(), until, until, None));
     }
     #[test]
     fn the_settings_hear_of_every_module_and_of_a_shortcut_that_led_to_nothing() {
