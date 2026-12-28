@@ -3,6 +3,7 @@
 //!
 //! - [`message`]: what can be said. [`item`]: what a module shows in the bar.
 //! - [`files`]: how a module offers the files it makes. [`look`]: how the bar looks. [`glyph`]: the names of the signs.
+//! - [`page`]: a text as a page of HTML, in pieces. [`site`]: whether words name another website than their link.
 //! - [`manifest`] and [`schema`]: what a module says about itself without being run.
 //! - [`line`]: one JSON object per line, with a cap. [`hello`]: who is there and which version.
 //! - [`connection`]: both ends of a conversation. [`events`]: topics with numbered changes.
@@ -23,8 +24,10 @@ pub mod look;
 pub mod manifest;
 pub mod message;
 pub mod names;
+pub mod page;
 pub mod pipe;
 pub mod schema;
+pub mod site;
 
 pub use connection::{Connection, Ended, Handler, OpenError, Pending, Reply, Update};
 pub use ends::Ends;
@@ -38,7 +41,7 @@ pub use pipe::Server;
 pub use serde_json::{json, Map, Value};
 
 /// The version spoken here. The major one changes when an older program would misunderstand; the minor one when something is added.
-pub const PROTOCOL: Protocol = Protocol { major: 1, minor: 2 };
+pub const PROTOCOL: Protocol = Protocol { major: 1, minor: 3 };
 
 /// A lock that a panic elsewhere does not turn into a second panic here.
 pub(crate) fn lock<T: ?Sized>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {

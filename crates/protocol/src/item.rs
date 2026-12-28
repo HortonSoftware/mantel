@@ -4,6 +4,7 @@
 use crate::glyph;
 use crate::manifest::{Finding, Manifest};
 use crate::names::ITEMS;
+use crate::page::PageAsk;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -348,6 +349,9 @@ pub enum Part {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         links: Vec<ProseLink>,
+        /// The same as a page, see [`crate::page`]. Whoever cannot show it shows the text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<Action>,
     },
     /// From a newer version. The bar passes over it.
     #[serde(other)]
@@ -679,6 +683,21 @@ impl Checker<'_> {
         }
     }
 
+    /// As the bar will call it: for the page, and for a picture in it.
+    fn page(&mut self, at: &str, page: &Action) {
+        let before = self.found.len();
+        for ask in [PageAsk::default(), PageAsk { part: Some("cid:a".into()), from: 1 }] {
+            match ask.input(page) {
+                Some(input) => self.action(at, &Action::with(&page.command, input), None),
+                None => self.error(at, "the input of a page is an object without \"part\" and \"from\", which the bar adds"),
+            }
+            // The second one would say the same again.
+            if self.found.len() > before {
+                return;
+            }
+        }
+    }
+
     fn rows<'r>(&mut self, at: &str, rows: impl Iterator<Item = &'r Row>) {
         let mut ids = std::collections::HashSet::new();
         for r in rows {
@@ -788,7 +807,7 @@ impl Checker<'_> {
                     self.action(at, action, Some(json!("2026-12-27")));
                     self.action(at, action, Some(json!("")));
                 }
-                Part::Prose { text, links } => {
+                Part::Prose { text, links, page } => {
                     let long = text.chars().count();
                     if long > MAX_PROSE || links.len() > MAX_PROSE_LINKS {
                         self.error(at, format!("prose has at most {MAX_PROSE} characters and {MAX_PROSE_LINKS} links"));
@@ -796,6 +815,7 @@ impl Checker<'_> {
                     if links.iter().any(|l| l.from >= l.to || l.to > long || host(&l.link).is_none()) || links.windows(2).any(|l| l[0].to > l[1].from) {
                         self.error(at, "a link has a place in the text, does not overlap the one before, and is a website that may be opened");
                     }
+                    page.iter().for_each(|p| self.page(at, p));
                 }
                 Part::Unknown => self.found.push(Finding::warning(at, "not a part this version knows")),
             }

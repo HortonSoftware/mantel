@@ -7,6 +7,7 @@ use mantel_protocol::item::*;
 use mantel_protocol::manifest::{Command, Manifest, Setting, Shortcut, Window};
 use mantel_protocol::message::{ItemRef, Outcome};
 use mantel_protocol::names::{self, ModuleState, ModuleStatus, ShortcutStatus};
+use mantel_protocol::page::PageAsk;
 use mantel_protocol::schema::{Schema, Type};
 use serde::Deserialize;
 use serde_json::Value;
@@ -136,8 +137,9 @@ fn tidy(i: &mut Item) -> bool {
     }
 }
 
-/// The bar opens the links, so it looks at them itself. Whatever has no place in the text goes.
-fn prose(text: &mut String, links: &mut Vec<ProseLink>) -> bool {
+/// The bar opens the links, so it looks at them itself. Whatever has no place in the text goes, and a page that cannot be asked for.
+fn prose(text: &mut String, links: &mut Vec<ProseLink>, page: &mut Option<Action>) -> bool {
+    page.take_if(|p| p.command.trim().is_empty() || PageAsk::default().input(p).is_none());
     // Nothing may be taken out before a link, or its place would be wrong.
     *text = text.chars().take(MAX_PROSE).map(|c| if c != '\n' && c.is_control() { ' ' } else { c }).collect();
     let (long, mut end) = (text.chars().count(), 0);
@@ -201,7 +203,7 @@ fn parts_in(all: &mut Vec<Part>, tall: bool, whole: bool) {
             day.take_if(|d| !mantel_protocol::days::is_day(d));
             line(label)
         }
-        Part::Prose { text, links } => tall && prose(text, links),
+        Part::Prose { text, links, page } => tall && prose(text, links, page),
         Part::Unknown => false,
     });
     all.truncate(if tall { MAX_PARTS } else { FEW });
@@ -1128,9 +1130,30 @@ mod tests {
         let (Item::Panel(p), Item::Island(i)) = (&items["p"], &items["i"]) else { panic!() };
         assert_eq!((p.parts.len(), i.parts.len()), (3, 1));
         let Part::Section(s) = &p.parts[0] else { panic!() };
-        let [Part::Row(r), Part::Prose { text, links }, Part::Day { day: None, .. }] = &s.parts[..] else { panic!("{s:?}") };
+        let [Part::Row(r), Part::Prose { text, links, page: None }, Part::Day { day: None, .. }] = &s.parts[..] else { panic!("{s:?}") };
         assert!(r.edit.is_none() && r.aside.is_none());
         assert_eq!((text.as_str(), links.len(), links[0].to), ("The plan", 1, 3));
+    }
+
+    #[test]
+    fn a_page_is_kept_only_with_a_good_action() {
+        let kept = |page: Value| {
+            let items = read(&json!({ "p": { "item": "panel", "title": "P", "parts": [{ "part": "prose", "text": "Harbour plan", "page": page }] } }));
+            let Item::Panel(p) = &items["p"] else { panic!() };
+            let [Part::Prose { text, page, .. }] = &p.parts[..] else { panic!("{p:?}") };
+            assert_eq!(text, "Harbour plan", "the text is there in any case");
+            page.clone()
+        };
+        assert_eq!(kept(json!({ "command": "read_page", "input": { "id": "m1" } })), Some(Action::with("read_page", json!({ "id": "m1" }))));
+        for bad in [
+            json!({ "command": " ", "input": { "id": "m1" } }),
+            json!({ "command": "read_page" }),
+            json!({ "command": "read_page", "input": ["m1"] }),
+            json!({ "command": "read_page", "input": { "id": "m1", "from": 0 } }),
+            json!({ "command": "read_page", "input": { "id": "m1", "part": null } }),
+        ] {
+            assert_eq!(kept(bad.clone()), None, "{bad}");
+        }
     }
 
     #[test]

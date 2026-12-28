@@ -1,6 +1,6 @@
 {"about":"A module follows the look of the bar. Nobody has said it at first, later the accent changes, and then the bar has gone.","side":"server"}
 {"they":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Capture","version":"1.0.0","role":"module","module":"capture","token":"good"}}
-{"we":{"kind":"hello","protocol":{"major":1,"minor":2},"name":"Core","version":"0.1.0","role":"core"}}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":3},"name":"Core","version":"0.1.0","role":"core"}}
 {"do":{"set":"core/look","data":{}}}
 {"they":{"kind":"subscribe","topic":"core/look"}}
 {"we":{"kind":"snapshot","topic":"core/look","revision":1,"data":{}}}

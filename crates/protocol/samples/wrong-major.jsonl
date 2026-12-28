@@ -1,5 +1,5 @@
 {"about":"Another major version is refused with a reason that a person can use, whatever else its hello says.","side":"server"}
 {"they":{"kind":"hello","protocol":{"major":2,"minor":0},"name":"Capture","as":["something","new"]}}
-{"we":{"kind":"refused","code":"version","message":"Core speaks protocol 1.2 and Capture speaks 2.0. Update Core."}}
+{"we":{"kind":"refused","code":"version","message":"Core speaks protocol 1.3 and Capture speaks 2.0. Update Core."}}
 {"we_leave":true}
 {"refused":"version"}

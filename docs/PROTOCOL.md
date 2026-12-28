@@ -1,11 +1,11 @@
 # Protocol
 
-How Core, the bar and the modules talk. Version **1.1**. `crates/protocol` is the implementation; its tests read the examples here.
+How Core, the bar and the modules talk. Version **1.3**. `crates/protocol` is the implementation; its tests read the examples here.
 
 ## The line
 
 - A named pipe, `\\.\pipe\mantel-<SID of the user>`. Its access list has that user only. `MANTEL_PIPE` names another one, for tests and scratch copies.
-- One JSON object per line, UTF-8, ended by `\n`, at most 1,048,576 bytes without the end. Larger data goes as the path of a file.
+- One JSON object per line, UTF-8, ended by `\n`, at most 1,048,576 bytes without the end. Larger data goes as the path of a file, or in [pieces](#pages).
 - Every line has a `kind`. Unknown fields are ignored.
 - Core listens. The bar, tools and modules connect. After the hellos both sides may say the same things.
 - Lines are answered in any order. Calls are told apart by `id`, topics by name.
@@ -20,7 +20,7 @@ The side that connects speaks first. The other answers with its own hello, or re
 ```json
 {"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}
 {"kind":"hello","protocol":{"major":1,"minor":0},"name":"Capture","version":"1.0.0","role":"module","module":"capture","token":"5f0c…"}
-{"kind":"refused","code":"version","message":"Core speaks protocol 1.2 and Bar speaks 2.0. Update Core."}
+{"kind":"refused","code":"version","message":"Core speaks protocol 1.3 and Bar speaks 2.0. Update Core."}
 ```
 
 - `role`: `core`, `bar`, `tool` or `module`. Only a module has `module` and `token`.
@@ -97,7 +97,7 @@ From Core to a module: tidy up and end the process. After `within_ms` Core ends 
 A line that cannot be used is answered, never quoted, and an error is never answered.
 
 ```json
-{"kind":"error","id":5,"code":"unknown_kind","message":"Protocol 1.2 has no such kind of message."}
+{"kind":"error","id":5,"code":"unknown_kind","message":"Protocol 1.3 has no such kind of message."}
 ```
 
 - `unknown_kind`, `bad_message`: the conversation goes on. If the line had an `id` of its sender, so has the error, and a call with it has failed.
@@ -245,7 +245,7 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 | `section` | `id`, `title`, `main`, `back`, `parts` |
 | `field` | `id`, `label`, `action` |
 | `day` | `label`, `day` such as `2026-12-27`, `action` |
-| `prose` | `text` (up to 20,000 characters), `links`: `from`, `to`, `link` |
+| `prose` | `text` (up to 20,000 characters), `links`: `from`, `to`, `link`, and `page` |
 | `button` | `label`, `icon`, `role`: `normal`, `primary`, `danger`, `action` or `open` |
 | `switch` | `label`, `on`, `action` |
 | `choice` | `label`, `options` (`id`, `label`), `chosen`, `action` |
@@ -258,6 +258,30 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 - A `section` is a part of a panel or a tab with a list of its own, up to three of them and none in another. They stand side by side where there is room. `main` is the one the panel is for. `back` is the way to what was in its place before. How far it was scrolled belongs to its `id`.
 - `check` in a row is a box to tick, `{"on":…,"action":…}`. `edit` lets its title be written anew: `{"id":…,"label":…,"text":…,"action":…,"parts":[…]}`, with buttons, days, switches and choices as `parts` below the text while it is open. `field` is an empty line to write in, such as for something new. All of these, and `day`, add what was chosen or written as `value`; for a day that was taken away it is empty.
 - The places of the links in `prose` are counted in characters, not bytes. They do not overlap, and only websites are opened, as with `leads`.
+
+### Pages
+
+A `prose` can have the same as a page of HTML, such as a mail as its sender made it. `page` is an action that hands it out. A bar that cannot show it, or does not know the field, shows the text.
+
+First the part, then calls and their answers by turns: the page in two pieces, and a picture in it.
+
+```json page
+{"part":"prose","text":"Your parcel is on its way","page":{"command":"read_page","input":{"id":"m1"}}}
+{"id":"m1","from":0}
+{"html":"<table>…","next":614400}
+{"id":"m1","from":614400}
+{"html":"…</table>"}
+{"id":"m1","part":"cid:logo","from":0}
+{"type":"image/png","data":"iVBORw0KGgo="}
+```
+
+- The input of the action is an object without `part` and `from`. The bar adds them, so the command has to take both.
+- `part` is a picture as the page names it. Without it the page is meant.
+- `from` is 0, and then the `next` of the answer before. What it counts is up to the module, but it grows with every answer, or the page has failed. Without `next` that was the end.
+- An answer is at most 921,600 bytes, measured as JSON. A piece of HTML ends between two characters.
+- `type` is `image/png`, `image/jpeg`, `image/gif` or `image/webp`, and `data` is Base64. Both sides check the first bytes of a picture and do not go by its name. There is no SVG.
+- The HTML has at most 8 MB in UTF-8. With more the page fails as a whole, and the text is shown. A picture has at most 8 MB, all of a page together 25 MB, both decoded; one that is over it is left out.
+- A page goes over the pipe only: no path, no file.
 
 ### Notices
 

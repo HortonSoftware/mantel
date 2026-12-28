@@ -618,7 +618,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
                 self.chips(&parts[..1]);
                 1
             }
-            Part::Prose { text, links } => {
+            Part::Prose { text, links, .. } => {
                 self.prose(text, links);
                 1
             }
