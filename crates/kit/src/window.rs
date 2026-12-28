@@ -159,6 +159,33 @@ impl Handle {
     pub fn close(&self) {
         self.post(WM_CLOSE)
     }
+    /// Bring it up from wherever it is, because the person has asked for it. It gets the keyboard only if Windows allows that, which it does
+    /// right after a click in the bar. If not, somebody may be typing elsewhere: then it lies above the other windows, and its button in the
+    /// taskbar asks for attention.
+    pub fn front(&self) {
+        let w = self.hwnd();
+        // SAFETY: a window that is gone needs nothing. Nothing here waits for its thread.
+        unsafe {
+            if IsIconic(w).as_bool() {
+                let _ = ShowWindowAsync(w, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(w);
+            if GetForegroundWindow() == w {
+                return;
+            }
+            let place = |after| {
+                let _ = SetWindowPos(w, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            };
+            // Windows puts one without the right to the front below the one that has the keyboard, and `HWND_TOP` is ignored just the same.
+            let stays = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            place(HWND_TOPMOST);
+            if !stays {
+                place(HWND_NOTOPMOST);
+            }
+            let flash = FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd: w, dwFlags: FLASHW_TRAY, uCount: 3, dwTimeout: 0 };
+            let _ = FlashWindowEx(&flash);
+        }
+    }
     /// What was copied, if it is text. Only for when the person pastes.
     pub fn copied(&self) -> Option<String> {
         // SAFETY: the memory belongs to the clipboard and stays while it is open; what is read stays within its size.
@@ -401,7 +428,7 @@ impl<P: App> Window<P> {
         *self.shell.takes.borrow_mut() = Some(dropped::Place::onto(self.handle, Box::new(door), true)?);
         Ok(())
     }
-    /// Bring it up, in front if Windows allows it.
+    /// Bring it up, see [`Handle::front`].
     pub fn show(&self) {
         // The first thing to be seen should not be empty glass.
         if let Ok(mut h) = self.shell.host.try_borrow_mut() {
@@ -412,8 +439,8 @@ impl<P: App> Window<P> {
         }
         unsafe {
             let _ = ShowWindow(self.handle.hwnd(), if IsIconic(self.handle.hwnd()).as_bool() { SW_RESTORE } else { SW_SHOW });
-            let _ = SetForegroundWindow(self.handle.hwnd());
         }
+        self.handle.front();
     }
 }
 impl<P: App> Drop for Window<P> {

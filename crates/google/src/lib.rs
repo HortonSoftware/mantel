@@ -3,6 +3,7 @@
 //! - [`sign`]: signing in with the browser. [`keep`]: what lies on the disk, protected by Windows.
 //! - [`http`]: HTTPS through WinHTTP. [`api`]: one request to Google, and what became of it.
 //! - [`calendar`], [`tasks`], [`mail`]: what Google has, and how to hear what is different.
+//! - [`prose`]: the HTML of a mail as text to read.
 //! - [`outbox`]: changes made here, each sent once. [`engine`]: when what is done.
 //! - [`show`]: what the bar gets. [`module`]: the commands. [`window`]: the one window.
 //! - [`alarm`]: sleeping until a time or a word. [`when`]: dates and times.
@@ -18,6 +19,7 @@ pub mod keep;
 pub mod mail;
 pub mod module;
 pub mod outbox;
+pub mod prose;
 pub mod show;
 pub mod sign;
 pub mod tasks;

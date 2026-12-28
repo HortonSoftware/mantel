@@ -12,10 +12,8 @@ Calendar, Tasks and Gmail through your own Google project. Only the Google accou
 4. Accept the terms and click **Continue**.
 5. *OAuth client created* shows the client ID and the client secret. Google shows the secret only this once. Copy both, or click the
    download and copy the text of the file: pasted into either field in Mantel it fills both.
-6. If Google says that an API could not be enabled, switch these on in the same project:
-   [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com),
-   [Google Tasks API](https://console.cloud.google.com/apis/library/tasks.googleapis.com),
-   [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com).
+6. Switch on the APIs of the calendar, the tasks and Gmail: open [this page](https://console.cloud.google.com/flows/enableapi?apiid=calendar-json.googleapis.com,tasks.googleapis.com,gmail.googleapis.com),
+   choose the same project, and confirm. Google does not do it by itself in a new project.
 7. Click **Sign in** in Mantel, choose the same account, and leave all boxes ticked. A box that you clear leaves out that part.
 
 ## When something is wrong
@@ -85,5 +83,6 @@ The pages of Google, read on 26 December 2026:
 [Gmail sync](https://developers.google.com/workspace/gmail/api/guides/sync) and
 [quota](https://developers.google.com/workspace/gmail/api/reference/quota).
 
-Still to be seen with a real account, because these pages do not say: whether Personal mode switches on all three APIs by itself, and
-whether the pages that a click on a mail opens are the right ones.
+Seen with a real account on 27 December 2026: Personal mode does not switch on the APIs. They have to be switched on once, see step 6.
+
+Still to be seen with a real account, because these pages do not say: whether the pages that a click on a mail opens are the right ones.

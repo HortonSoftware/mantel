@@ -11,7 +11,7 @@ use mantel_kit::{system, Act, Button, Field, Height, Id, Key, Line, Mods, Space,
 use mantel_protocol::Look;
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PostQuitMessage, SetForegroundWindow, WM_THEMECHANGED};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PostQuitMessage, WM_THEMECHANGED};
 
 /// Where Google sets up a project for one person in one step.
 const PAGE: &str = "https://console.cloud.google.com/auth/overview/personal";
@@ -204,8 +204,7 @@ impl Setup {
         let mut open = lock(&self.shared.open);
         if let Some(there) = *open {
             if let Some(w) = there {
-                // SAFETY: as above.
-                let _ = unsafe { SetForegroundWindow(w.hwnd()) };
+                w.front();
             }
             return;
         }

@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
-use windows::Win32::UI::WindowsAndMessaging::{PostQuitMessage, SetForegroundWindow, ShowWindow, SW_RESTORE};
+use windows::Win32::UI::WindowsAndMessaging::PostQuitMessage;
 
 const GRID: &str = "files";
 const SEARCH: &str = "search";
@@ -722,13 +722,7 @@ pub fn open(shared: &Arc<Shared>, hands: Arc<dyn Hands>, file: Option<u64>, then
     let mut open = lock(&shared.open);
     if let Some(there) = *open {
         if let Some(w) = there {
-            // SAFETY: a window that is gone needs nothing.
-            unsafe {
-                if windows::Win32::UI::WindowsAndMessaging::IsIconic(w.hwnd()).as_bool() {
-                    let _ = ShowWindow(w.hwnd(), SW_RESTORE);
-                }
-                let _ = SetForegroundWindow(w.hwnd());
-            }
+            w.front();
             w.repaint();
         }
         return;
