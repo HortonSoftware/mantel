@@ -313,20 +313,21 @@ fn hidden_windows_change_places_between_screens() {
     l.pointer.go(mid);
     b.put(over(mid));
     wait("both places", || (l.shown(), l.other()) == (Some(there), Some(own)));
-    wait("and a window for each", || bubbles() == 2);
+    let on = |s: &mantel_tiling::engine::Screen| bubbles().iter().filter(|r| (r.x, r.y, r.w) == (s.work.x, s.work.y, s.work.w)).count();
+    wait("and a window on each screen", || (on(&far), on(&l.screen)) == (1, 1));
     assert_eq!((a.seen().right() < own.x, c.seen()), (true, there), "nothing moves yet");
     // At its edge there is room made, and nobody has to go.
     let edge = (there.x + 60, mid.1);
     l.pointer.go(edge);
     b.put(over(edge));
-    wait("only one", || l.other().is_none() && l.shown().is_some_and(|s| s.w < there.w) && bubbles() == 1);
+    wait("only one", || l.other().is_none() && l.shown().is_some_and(|s| s.w < there.w) && bubbles().len() == 1);
     l.pointer.go(mid);
     b.put(over(mid));
-    wait("both again", || l.other().is_some() && bubbles() == 2);
+    wait("both again", || l.other().is_some() && bubbles().len() == 2);
     b.drop();
     wait("they have changed places", || (b.seen(), c.seen()) == (there, own));
     l.columns("the other one is here", &[a, c]);
-    wait("both are gone", || bubbles() == 0);
+    wait("both are gone", || bubbles().is_empty());
 }
 
 #[test]

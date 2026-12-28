@@ -443,13 +443,15 @@ pub fn bubble() -> Option<(WINDOW_EX_STYLE, Rect, Win)> {
         Some((WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32), Win(h.0 as Id).outer(), Win(GetWindow(h, GW_HWNDPREV).ok()?.0 as Id)))
     }
 }
-/// How many of them can be seen.
-pub fn bubbles() -> usize {
-    let (name, mut last, mut n) = (HSTRING::from(mantel_tiling::bubble::CLASS), None, 0);
+/// Where all of them are that can be seen.
+pub fn bubbles() -> Vec<Rect> {
+    let (name, mut last, mut n) = (HSTRING::from(mantel_tiling::bubble::CLASS), None, vec![]);
     // SAFETY: the name lives through the call.
     while let Ok(h) = unsafe { FindWindowExW(None, last, &name, None) } {
         // SAFETY: no pointers.
-        n += usize::from(unsafe { IsWindowVisible(h) }.as_bool());
+        if unsafe { IsWindowVisible(h) }.as_bool() {
+            n.push(Win(h.0 as Id).outer());
+        }
         last = Some(h);
     }
     n

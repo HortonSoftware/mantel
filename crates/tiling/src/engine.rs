@@ -1472,7 +1472,7 @@ impl Engine {
         let Some(g) = self.dragging.take() else { return };
         let ((pointer, shift), id) = (g.hand.map_or((view.pointer, view.shift), |h| (h.pointer, h.shift)), g.id);
         self.see_but(now, view, Some(id));
-        let Some(s) = self.seen(id) else { return };
+        let Some(s) = self.seen(id).cloned() else { return };
         // The pointer may be on one screen and most of the window on another. If it only lies there, that one counts, as for Windows.
         let key = self.view.screens.get(s.screen).map(|s| s.key.clone()).unwrap_or_default();
         let land = match self.landing(&g, &Hand { place: s.place, large: s.shape == Shape::Large, pointer, shift }).0 {
@@ -1502,11 +1502,17 @@ impl Engine {
             Land::Takes { key, plan, .. } => self.take(id, &key, plan),
             Land::Swaps { with, .. } => {
                 self.change(id, with);
-                // Large or not, both go to the places that were shown.
                 for i in [id, with] {
                     if let Some(w) = self.wins.get_mut(&i) {
+                        // Large or not, both go to the places that were shown.
                         w.was_large = true;
+                        // And stay there, also if one was a guest, and its screen comes back.
+                        w.home = w.guest.take().unwrap_or(std::mem::take(&mut w.home));
                     }
+                }
+                // The place was shown, whatever was said about it meanwhile.
+                if let Some(w) = self.wins.get_mut(&id) {
+                    w.floats = (s.kind == Kind::Listed).then_some(false);
                 }
             }
         }
@@ -1974,11 +1980,70 @@ mod tests {
         let five = d.place(5);
         assert_eq!(hold(&mut d, 2, five, 0.5, 0.45).1, None);
 
+        // A key has said that it should float, while it was in hand. The places were shown.
+        let mut d = two();
+        let (own, five) = (d.place(2), d.place(5));
+        hold(&mut d, 2, five, 0.05, 0.45);
+        d.e.set_float(2, true);
+        let p = (five.centre().0, five.centre().1 - 60);
+        let to = rect(p.0 - 200, p.1 - 10, own.w, own.h);
+        assert_eq!(d.e.preview(&Hand { place: to, large: false, pointer: p, shift: false }), Some(five));
+        d.put(2, to);
+        d.v.pointer = p;
+        d.now += 50;
+        d.e.drop(d.now, d.v.clone());
+        d.calm();
+        assert_eq!((d.place(2), d.place(5)), (five, own));
+
         // One that floats can still be moved about there.
         let mut d = two();
         d.does(|e| e.set_float(2, true));
         let five = d.place(5);
         assert_eq!(hold(&mut d, 2, five, 0.5, 0.45), (None, None));
+    }
+    #[test]
+    fn a_guest_that_changes_places_is_at_home_there() {
+        for guest_in_hand in [true, false] {
+            let mut d = Desk::new();
+            d.v.seen.extend([Seen { screen: 1, ..win(5, 3600) }, Seen { screen: 2, ..win(7, 7000) }]);
+            d.on("a");
+            d.on("b");
+            d.on("c");
+            // Its screen goes, and Windows puts it on one of the others.
+            let all = d.v.screens.clone();
+            d.v.screens.remove(2);
+            let x = if guest_in_hand { 100 } else { 3600 };
+            d.w(7).screen = usize::from(!guest_in_hand);
+            d.put(7, rect(x, 100, 800, 600));
+            d.calm();
+            let (id, other) = if guest_in_hand { (7, 5) } else { (2, 7) };
+            let (own, there) = (d.place(id), d.place(other));
+            // The other one takes its time.
+            d.stuck.insert(other);
+            d.w(other).busy = true;
+            let p = (there.centre().0, there.centre().1 - 60);
+            d.look();
+            d.e.grab(id, own);
+            let to = rect(p.0 - 200, p.1 - 10, own.w, own.h);
+            d.put(id, to);
+            d.v.pointer = p;
+            assert_eq!(d.e.preview(&Hand { place: to, large: false, pointer: p, shift: false }), Some(there));
+            assert_eq!(d.e.preview_other(), Some(own));
+            d.now += 50;
+            d.e.drop(d.now, d.v.clone());
+            d.run();
+            for _ in 0..3 {
+                d.look();
+                d.run();
+            }
+            d.stuck.clear();
+            d.w(other).busy = false;
+            d.calm();
+            assert_eq!((d.place(id), d.place(other)), (there, own), "{guest_in_hand}");
+            d.v.screens = all;
+            d.calm();
+            assert_eq!((d.place(id), d.place(other), d.order("c")), (there, own, vec![]), "{guest_in_hand}: it is back");
+        }
     }
     #[test]
     fn a_click_on_a_title_changes_nothing() {

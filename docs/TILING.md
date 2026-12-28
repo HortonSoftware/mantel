@@ -39,11 +39,11 @@ Win and the arrows are as always for a window that floats.
 While a window is dragged by its title, a tinted shape shows the place it will get. No shape: it stays where it is dropped, and floats.
 
 - Near an edge of a window it goes to that side of it: beside it, above it or below it. The nearest edge counts. Near is the upper quarter, the lower third, and at the sides a quarter of the width, 240 pixels at most. Below there is more room because a window hangs from the pointer by its title. For a floating window the upper part is only 56 pixels high, so that it can be moved about with its title high up.
-- In the middle an arranged window changes places with the one that is there, also if it comes from another screen. Then a second shape on that screen shows where the other one will go. A floating one can be moved about freely there: nothing happens.
+- In the middle an arranged window changes places with the one that is there, also if it comes from another screen. Then a second shape on that screen shows where the other one will go; if that is maximised, it becomes ordinary and goes there. A floating one can be moved about freely there: nothing happens.
 - If one of the two has no room in the place of the other, or a program covers the whole screen that it comes from, there is room made instead, on that side of the window where the pointer is.
 - Within 32 pixels of the left or right edge of a screen it becomes a column with the full height, also where there is a stack. On a high screen that is the upper and lower edge, and a row.
 - The zone from before still counts for 12 pixels beyond its border, so that the shape does not flicker.
-- Nobody has to go for a window that is dropped. If there is no room for it on that side, two arranged ones change places, and a floating one goes on floating.
+- Nobody has to go for a window that is dropped. If there is no room for it on that side, two arranged ones of the same screen change places. A floating one goes on floating, and one from another screen floats there.
 - On an empty screen a floating window is arranged in the outer thirds.
 - With Shift it is the other way round: an arranged one floats where it is dropped, and a floating one stays floating anywhere. One of a program that always floats is arranged only with Shift.
 - Esc, or back where it was: nothing changes.
