@@ -6,6 +6,7 @@ use mantel_google::alarm::Alarm;
 use mantel_google::engine::{Engine, World};
 use mantel_google::http::{read_query, Method, Request, Web, WinHttp};
 use mantel_google::module::run_by;
+use mantel_google::pictures::{self, Picture, Refused};
 use mantel_google::sign::{challenge, Places};
 use mantel_google::when::{now, read_time, write_time, Zone};
 use mantel_protocol::item::{self, Item, Items, Notice, Part, Row, Section};
@@ -52,12 +53,16 @@ pub struct Mail {
 
 /// A part of a mail with this in it.
 pub fn part(kind: &str, text: &str) -> Value {
+    json!({ "mimeType": kind, "filename": "", "headers": [], "body": { "data": encoded(text.as_bytes()) } })
+}
+/// As Gmail writes bytes.
+pub fn encoded(bytes: &[u8]) -> String {
     const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let sign = |c: &[u8]| {
         let n = c.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
         (0..=c.len()).map(move |i| SIGNS[(n >> (18 - 6 * i) & 63) as usize] as char).collect::<String>()
     };
-    json!({ "mimeType": kind, "filename": "", "headers": [], "body": { "data": text.as_bytes().chunks(3).map(sign).collect::<String>() } })
+    bytes.chunks(3).map(sign).collect()
 }
 
 pub struct Google {
@@ -88,6 +93,10 @@ pub struct Google {
     pub log: Vec<String>,
     /// Slow answers that are under way.
     pub slow: usize,
+    /// What is kept apart from its mail.
+    pub apart: BTreeMap<String, Vec<u8>>,
+    /// Pictures in the web. In the log they are "WEB address".
+    pub web: BTreeMap<String, Vec<u8>>,
 }
 
 type Reply = (u16, Value);
@@ -231,6 +240,10 @@ impl Google {
             ("GET", ["gmail", "v1", "users", "me", "messages", id]) => match self.mails.contains_key(*id) {
                 false => error(404, "notFound"),
                 true => (200, self.message(id, get("format"))),
+            },
+            ("GET", ["gmail", "v1", "users", "me", "messages", _, "attachments", id]) => match self.apart.get(*id) {
+                None => error(404, "notFound"),
+                Some(b) => (200, json!({ "size": b.len(), "data": encoded(b) })),
             },
             ("GET", ["gmail", "v1", "users", "me", "threads", id]) => {
                 let all: Vec<Value> = self.mails.iter().filter(|m| m.1.thread == *id).map(|m| self.message(m.0, get("format"))).collect();
@@ -503,6 +516,8 @@ impl Test {
             faults: VecDeque::new(),
             log: Vec::new(),
             slow: 0,
+            apart: BTreeMap::new(),
+            web: BTreeMap::new(),
         };
         let google = Arc::new(Mutex::new(google));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -674,6 +689,7 @@ impl Drop for Test {
 
 fn world(google: &Arc<Mutex<Google>>, places: &Places, now: &Arc<AtomicU64>, folder: &std::path::Path, person: &Arc<Mutex<Person>>, opened: &Arc<Mutex<Vec<String>>>) -> World {
     let (n, g, p, o) = (now.clone(), google.clone(), person.clone(), opened.clone());
+    let web = google.clone();
     World {
         web: Box::new(WinHttp::default()),
         places: places.clone(),
@@ -690,6 +706,12 @@ fn world(google: &Arc<Mutex<Google>>, places: &Places, now: &Arc<AtomicU64>, fol
                 o.lock().unwrap().push(url.into());
             }
             Ok(())
+        }),
+        picture: Box::new(move |address, _| {
+            let mut g = web.lock().unwrap();
+            g.log.push(format!("WEB {address}"));
+            let bytes = g.web.get(address).cloned().ok_or(Refused::Answer)?;
+            Ok(Picture { kind: pictures::kind(&bytes).ok_or(Refused::Kind)?, bytes })
         }),
         wake: Box::new(|| ()),
         wound: Box::new(|| ()),

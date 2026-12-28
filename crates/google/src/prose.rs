@@ -5,6 +5,7 @@
 //! down letters with the space between them.
 
 use mantel_protocol::item::{host, ProseLink, MAX_LINK, MAX_PROSE_LINKS};
+use mantel_protocol::site::{fools, site};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -46,7 +47,7 @@ pub fn from_html(html: &str, reply: bool) -> Text {
 
 // ---- Tags ----
 
-enum Token<'a> {
+pub(crate) enum Token<'a> {
     Text(&'a str),
     Open(&'a str, Attrs<'a>),
     Close(&'a str),
@@ -54,18 +55,25 @@ enum Token<'a> {
 
 /// The ones that say something here, as they stand in the source.
 #[derive(Default)]
-struct Attrs<'a> {
-    href: Option<&'a str>,
-    alt: Option<&'a str>,
-    style: Option<&'a str>,
-    class: Option<&'a str>,
-    id: Option<&'a str>,
-    kind: Option<&'a str>,
-    width: Option<&'a str>,
-    height: Option<&'a str>,
-    start: Option<&'a str>,
-    value: Option<&'a str>,
-    hidden: Option<&'a str>,
+pub(crate) struct Attrs<'a> {
+    pub href: Option<&'a str>,
+    pub alt: Option<&'a str>,
+    pub style: Option<&'a str>,
+    pub class: Option<&'a str>,
+    pub id: Option<&'a str>,
+    pub kind: Option<&'a str>,
+    pub width: Option<&'a str>,
+    pub height: Option<&'a str>,
+    pub start: Option<&'a str>,
+    pub value: Option<&'a str>,
+    pub hidden: Option<&'a str>,
+    /// These say how something looks. Only [`crate::sheet`] asks for them.
+    pub src: Option<&'a str>,
+    pub srcset: Option<&'a str>,
+    pub background: Option<&'a str>,
+    pub bgcolor: Option<&'a str>,
+    pub color: Option<&'a str>,
+    pub size: Option<&'a str>,
 }
 impl<'a> Attrs<'a> {
     fn put(&mut self, name: &str, value: &'a str) {
@@ -81,20 +89,26 @@ impl<'a> Attrs<'a> {
             ("start", &mut self.start),
             ("value", &mut self.value),
             ("hidden", &mut self.hidden),
+            ("src", &mut self.src),
+            ("srcset", &mut self.srcset),
+            ("background", &mut self.background),
+            ("bgcolor", &mut self.bgcolor),
+            ("color", &mut self.color),
+            ("size", &mut self.size),
         ];
         // The first one counts.
         if let Some((_, to)) = all.into_iter().find(|a| a.0.eq_ignore_ascii_case(name)) {
             to.get_or_insert(value);
         }
     }
-    fn has_class(&self, f: impl Fn(&str) -> bool) -> bool {
+    pub fn has_class(&self, f: impl Fn(&str) -> bool) -> bool {
         self.class.is_some_and(|c| c.split_ascii_whitespace().any(f))
     }
 }
 
-struct Reader<'a> {
-    html: &'a str,
-    at: usize,
+pub(crate) struct Reader<'a> {
+    pub html: &'a str,
+    pub at: usize,
 }
 
 fn is_space(b: u8) -> bool {
@@ -109,7 +123,7 @@ impl<'a> Reader<'a> {
     fn find(&self, from: usize, f: impl Fn(u8) -> bool) -> usize {
         self.html.as_bytes()[from..].iter().position(|b| f(*b)).map_or(self.html.len(), |i| from + i)
     }
-    fn next(&mut self) -> Option<Token<'a>> {
+    pub fn next(&mut self) -> Option<Token<'a>> {
         loop {
             let at = self.at;
             if self.byte(at)? == b'<' {
@@ -186,7 +200,7 @@ impl<'a> Reader<'a> {
         }
     }
     /// What is in there is no HTML.
-    fn skip_raw(&mut self, name: &str) {
+    pub fn skip_raw(&mut self, name: &str) {
         let bytes = self.html.as_bytes();
         loop {
             self.at = self.find(self.at, |b| b == b'<');
@@ -201,7 +215,7 @@ impl<'a> Reader<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Paragraph,
     Heading,
     Block,
@@ -237,7 +251,7 @@ impl Kind {
     }
 }
 
-fn kind(name: &str) -> Kind {
+pub(crate) fn kind(name: &str) -> Kind {
     let mut small = [0u8; 12];
     let Some(to) = small.get_mut(..name.len()) else { return Kind::Inline };
     to.copy_from_slice(name.as_bytes());
@@ -297,7 +311,7 @@ struct Css {
 }
 
 /// The number at the front, and its unit.
-fn number(v: &str) -> Option<(f32, &str)> {
+pub(crate) fn number(v: &str) -> Option<(f32, &str)> {
     let end = v.find(|c: char| !matches!(c, '0'..='9' | '.' | '-' | '+')).unwrap_or(v.len());
     Some((v[..end].parse().ok()?, v[end..].trim()))
 }
@@ -1037,8 +1051,7 @@ impl Flow {
     }
 
     fn image(&mut self, a: &Attrs) {
-        let dot = |v: Option<&str>| v.is_some_and(|v| number(v.trim()).is_some_and(|n| n.0 <= 3.0 && matches!(n.1, "" | "px")));
-        if dot(a.width) || dot(a.height) {
+        if dot(a) {
             return;
         }
         let Some(alt) = a.alt.map(decoded).filter(|t| tells(t)) else { return };
@@ -1080,6 +1093,12 @@ impl Flow {
         links.truncate(MAX_PROSE_LINKS);
         Text { text, links, left_out }
     }
+}
+
+/// Whether a picture is too small to be one: something to keep others apart, or to see who opens the mail.
+pub(crate) fn dot(a: &Attrs) -> bool {
+    let low = |v: Option<&str>| v.is_some_and(|v| number(v.trim()).is_some_and(|n| n.0 <= 3.0 && matches!(n.1, "" | "px")));
+    low(a.width) || low(a.height)
 }
 
 /// Whether the text for a picture tells more than that there is one.
@@ -1183,16 +1202,6 @@ fn address(raw: &str) -> Option<String> {
     }
     host(&link).is_some().then_some(link)
 }
-fn site(link: &str) -> &str {
-    let h = host(link).unwrap_or("");
-    h.get(..4).filter(|w| w.eq_ignore_ascii_case("www.") && h[4..].contains('.')).map_or(h, |_| &h[4..])
-}
-
-/// Whether these words look like another website than the one they lead to.
-fn fools(words: &str, site: &str) -> bool {
-    let site = site.to_ascii_lowercase();
-    words.split_whitespace().filter_map(looks_like).any(|w| w != site && !site.strip_suffix(w.as_str()).is_some_and(|s| s.ends_with('.')))
-}
 /// Dots of other scripts, which browsers take for one.
 fn wide_dot(c: char) -> bool {
     matches!(c, '。' | '．' | '｡')
@@ -1274,23 +1283,6 @@ fn with_sites(text: String, links: &mut Vec<ProseLink>) -> String {
     }
     out
 }
-/// The website that somebody reads in this word.
-fn looks_like(word: &str) -> Option<String> {
-    let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
-    let word = word.split_once("://").map_or(word, |w| w.1);
-    let word = &word[..word.find(['/', '\\', '?', '#', ':', '>', ')', ']', ',', ';', '"']).unwrap_or(word.len())];
-    let word = word.rsplit('@').next().unwrap_or("");
-    let name: String = word.chars().map(|c| if wide_dot(c) || c == '․' { '.' } else { c }).flat_map(char::to_lowercase).collect();
-    let name = name.trim_matches(|c: char| !c.is_alphanumeric());
-    let name = name.strip_prefix("www.").filter(|n| n.contains('.')).unwrap_or(name);
-    let parts: Vec<&str> = name.split('.').take(130).collect();
-    let good = |p: &&str| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '-');
-    let last = parts.last()?;
-    let named = last.chars().count() >= 2 && last.chars().all(char::is_alphabetic) || last.starts_with("xn--");
-    let numbers = parts.len() == 4 && parts.iter().all(|p| p.parse::<u8>().is_ok());
-    (parts.len() >= 2 && parts.iter().all(good) && (named || numbers)).then(|| name.to_string())
-}
-
 /// Addresses that stand in a text, in order.
 fn addresses(text: &str) -> Vec<ProseLink> {
     let mut found = vec![];
@@ -1336,7 +1328,7 @@ fn closed(s: &str) -> &str {
 
 // ---- Entities ----
 
-fn decoded(s: &str) -> String {
+pub(crate) fn decoded(s: &str) -> String {
     let mut to = String::with_capacity(s.len());
     decode(s, true, &mut |c| {
         to.push(c);
@@ -1694,17 +1686,6 @@ mod tests {
         );
         assert_eq!(links(&t).iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["www.parcels.example/track", "parcels.example", "shop.example", "https://parcels.example/help"]);
         sound(&t);
-        for (words, fooled) in [
-            ("Read v2.0 now", false),
-            ("BANK.EXAMPLE", false),
-            ("https://bank.example@evil.example", true),
-            ("bаnk.example", true),
-            ("ola@other.example", true),
-            ("10.0.0.1", true),
-            ("bank。other", true),
-        ] {
-            assert_eq!(fools(words, "bank.example"), fooled, "{words}");
-        }
         assert!(html("<a href='https://evil.example'>bank\u{202e}.exa&shy;mple</a>").ends_with("(evil.example)"), "what is hidden in the name does not help");
     }
 

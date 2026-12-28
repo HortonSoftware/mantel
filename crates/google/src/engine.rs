@@ -10,18 +10,24 @@ use crate::letter::{self, Letter};
 use crate::lock;
 use crate::mail::{self, Inbox, Mail};
 use crate::outbox::{self, unclear, Change, Done, Due, Part, Seen, Stage, What, GUESTS, MOST_TRIES, PARTS};
+use crate::pictures::{Picture, Refused};
+use crate::sheet::{self, Place};
 use crate::sign::{self, Account, Allowed, Ask, Cancel, Client, Places, Refusal};
 use crate::tasks::{self, Lists, Task};
 use crate::when::*;
 use crate::{days, show, ID};
+use mantel_protocol::page::PageAsk;
 use mantel_protocol::{names, Hub};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+/// Fetches a picture from the web, on the thread that asks. It ends early once the second one is true.
+type Fetch = Box<dyn Fn(&str, &AtomicBool) -> Result<Picture, Refused> + Send + Sync>;
 type Open = Box<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>;
 
 /// What the engine needs from the world, so that tests can give it another one.
@@ -36,6 +42,7 @@ pub struct World {
     pub chance: Box<dyn Fn() -> f64 + Send + Sync>,
     /// Opens a page for the person.
     pub open: Open,
+    pub picture: Fetch,
     /// There is something to do before the time that the last turn named.
     pub wake: Box<dyn Fn() + Send + Sync>,
     /// The next reminder may be another one now, see [`Engine::tick`].
@@ -149,7 +156,12 @@ pub struct Kept {
     pub dismissed: BTreeMap<String, u64>,
     pub changes: Vec<Change>,
     pub next: u64,
+    /// Whose pictures from the web are shown at once, the last one last. Anybody can write such an address into a mail, so this is for
+    /// comfort and protects nobody.
+    pub senders: Vec<String>,
 }
+/// So many of them.
+const SENDERS: usize = 1000;
 
 pub struct Said {
     pub title: &'static str,
@@ -312,6 +324,12 @@ impl State {
     /// The conversation of a mail. `id` may also be that of the conversation itself.
     pub fn thread_of(&self, id: &str) -> Option<String> {
         self.all_mails().find(|m| m.id == id || m.thread == id).map(|m| m.thread.clone())
+    }
+
+    /// Whether this mail of the open conversation shows its pictures from the web.
+    pub fn pictures_on(&self, id: &str) -> bool {
+        let page = self.letter.as_ref().and_then(|l| l.pages.iter().find(|p| p.mail.id == id));
+        page.is_some_and(|p| p.sheet.as_ref().is_some_and(|s| s.on || letter::sender(&p.mail).is_some_and(|a| self.kept.senders.contains(&a))))
     }
 
     /// Those of the days that are kept in step.
@@ -588,6 +606,10 @@ const NOT_ALLOWED: No = No("not_allowed", "Mantel may not do that. Sign in again
 const NOT_THERE: No = No("not_there", "It is not there any more.");
 const NO_CALENDAR: No = No("no_calendar", "The calendar is not here yet.");
 const NO_ANSWER: No = No("no_answer", "Google does not answer.");
+const NOT_OPEN: No = No("not_open", "The mail is not open.");
+const NO_PLACE: No = No("bad_input", "There is no such place in it.");
+const NO_PICTURE: No = No("no_picture", "The picture could not be read.");
+const PICTURES_OFF: No = No("pictures_off", "Pictures from the web are off for this mail.");
 const NOT_WRITTEN: No = No("disk", "It could not be written to the disk, so nothing was changed.");
 
 pub struct Engine {
@@ -596,6 +618,26 @@ pub struct Engine {
     state: Mutex<State>,
     turn: Mutex<()>,
     looking: Mutex<()>,
+    lines: Lines,
+}
+
+/// A mail can have hundreds of pictures. No more than a few are asked for at once.
+#[derive(Default)]
+struct Lines(Mutex<usize>, Condvar);
+struct Taken<'a>(&'a Lines);
+impl Lines {
+    const MOST: usize = 6;
+    fn take(&self) -> Taken<'_> {
+        let mut n = self.1.wait_while(lock(&self.0), |n| *n >= Self::MOST).unwrap_or_else(|e| e.into_inner());
+        *n += 1;
+        Taken(self)
+    }
+}
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0 .0) -= 1;
+        self.0 .1.notify_one();
+    }
 }
 
 struct Session {
@@ -647,7 +689,7 @@ impl Engine {
             untold: Vec::new(),
             looked: Vec::new(),
         };
-        let engine = Engine { world, folder, state: Mutex::new(state), turn: Mutex::new(()), looking: Mutex::new(()) };
+        let engine = Engine { world, folder, state: Mutex::new(state), turn: Mutex::new(()), looking: Mutex::new(()), lines: Lines::default() };
         engine.publish(&lock(&engine.state));
         engine
     }
@@ -1129,9 +1171,120 @@ impl Engine {
     pub fn unfold(&self, id: &str) -> Result<(), No> {
         let mut s = lock(&self.state);
         let l = s.letter.as_mut().filter(|l| l.pages.iter().any(|p| p.mail.id == id)).ok_or(NOT_THERE)?;
-        if !l.open.remove(id) {
-            l.open.insert(id.into());
+        match l.open.iter().position(|o| o == id) {
+            Some(i) => drop(l.open.remove(i)),
+            None => l.open.push(id.into()),
         }
+        self.publish(&s);
+        Ok(())
+    }
+
+    /// The HTML of an open mail, or a picture in it, in pieces. It may ask Google or the web, so it needs a thread of its own.
+    pub fn read_page(&self, id: &str, ask: &PageAsk) -> Result<Value, No> {
+        let from = usize::try_from(ask.from).map_err(|_| NO_PLACE)?;
+        match &ask.part {
+            None => self.page_text(id, from),
+            Some(part) => self.page_picture(id, part, from),
+        }
+    }
+
+    fn page_text(&self, id: &str, from: usize) -> Result<Value, No> {
+        let piece = |s: &sheet::Sheet| s.piece(from).ok_or(NO_PLACE).and_then(written);
+        let (n, apart) = {
+            let mut s = lock(&self.state);
+            let (n, _, page) = open_page(&mut s, None, id)?;
+            let sheet = page.sheet.as_ref().ok_or(NOT_THERE)?;
+            if sheet.is_whole() {
+                return piece(sheet);
+            }
+            (n, sheet.apart())
+        };
+        let got = self.attachments(id, &apart)?;
+        let mut s = lock(&self.state);
+        open_page(&mut s, Some(n), id)?.2.fill(got);
+        self.publish(&s);
+        piece(open_page(&mut s, Some(n), id)?.2.sheet.as_ref().ok_or(NOT_THERE)?)
+    }
+
+    fn page_picture(&self, id: &str, part: &str, from: usize) -> Result<Value, No> {
+        let answer = |bytes: &[u8]| match crate::pictures::kind(bytes) {
+            Some(_) if bytes.len() <= mantel_protocol::page::MAX_PAGE_PICTURE => sheet::picture(bytes, from).ok_or(NO_PLACE).and_then(written),
+            _ => Err(NO_PICTURE),
+        };
+        let (n, stop, key, place) = {
+            let mut s = lock(&self.state);
+            let on = s.pictures_on(id);
+            let (n, stop, page) = open_page(&mut s, None, id)?;
+            let (key, place) = page.sheet.as_ref().and_then(|s| s.find(part)).ok_or(NOT_THERE)?;
+            if key.starts_with("https:") && !on {
+                return Err(PICTURES_OFF);
+            }
+            (n, stop, key, place)
+        };
+        let bytes = match place {
+            Place::Here(b) => return answer(&b),
+            Place::Apart(a) => self.attachments(id, &[a])?.pop().unwrap_or_default(),
+            Place::Web => {
+                let _line = self.lines.take();
+                (self.world.picture)(&key, &stop).map_err(|_| NO_PICTURE)?.bytes
+            }
+        };
+        let bytes = {
+            let mut s = lock(&self.state);
+            let sheet = open_page(&mut s, Some(n), id)?.2.sheet.as_mut().ok_or(NOT_THERE)?;
+            sheet.keep(key, bytes).ok_or(NO_PICTURE)?
+        };
+        answer(&bytes)
+    }
+
+    /// What Gmail keeps apart from a mail, one after the other.
+    fn attachments(&self, mail: &str, ids: &[String]) -> Result<Vec<Vec<u8>>, No> {
+        let _line = self.lines.take();
+        let session = self.session().filter(|n| self.with(|s| s.pace(Part::Mail).wait) <= n.now).ok_or(NO_ANSWER)?;
+        let api = self.api(&session);
+        let get = |id: &String| {
+            let v = api.get(&mail::attachment_url(&api.places.mail, mail, id))?;
+            v["data"].as_str().map(letter::unbase64).ok_or(Fail::Odd)
+        };
+        ids.iter().map(get).collect::<Result<_, Fail>>().map_err(|f| {
+            if let Some(mut s) = self.still(&session) {
+                if !self.all_over(&mut s, &f) && matches!(f, Fail::Wait(_) | Fail::NotAllowed | Fail::NotOn) {
+                    s.paces[index(Part::Mail)].failed(&f, session.now, (self.world.chance)());
+                }
+                self.publish(&s);
+            }
+            if matches!(f, Fail::Missing | Fail::Gone) {
+                NOT_THERE
+            } else {
+                NO_ANSWER
+            }
+        })
+    }
+
+    /// Shows the pictures from the web in this mail, until it is closed.
+    pub fn show_pictures(&self, id: &str) -> Result<(), No> {
+        let mut s = lock(&self.state);
+        open_page(&mut s, None, id)?.2.sheet.as_mut().filter(|s| s.has_web()).ok_or(NOT_THERE)?.on = true;
+        self.publish(&s);
+        Ok(())
+    }
+    /// The same from now on for all mails of its sender, or no more.
+    pub fn always_pictures(&self, id: &str, yes: bool) -> Result<(), No> {
+        let mut s = lock(&self.state);
+        let page = open_page(&mut s, None, id)?.2;
+        let sender = letter::sender(&page.mail).ok_or(No("no_sender", "The mail does not say who sent it."))?;
+        let before = s.kept.senders.clone();
+        s.kept.senders.retain(|a| *a != sender);
+        if yes {
+            s.kept.senders.push(sender);
+            let more = s.kept.senders.len().saturating_sub(SENDERS);
+            s.kept.senders.drain(..more);
+        }
+        if s.kept.senders != before && self.save(&s).is_err() {
+            s.kept.senders = before;
+            return Err(NOT_WRITTEN);
+        }
+        open_page(&mut s, None, id)?.2.sheet.iter_mut().for_each(|s| s.on = yes);
         self.publish(&s);
         Ok(())
     }
@@ -1528,6 +1681,16 @@ impl Engine {
             }
         }
     }
+}
+
+/// A mail of the open conversation, which one that is, and what stops the pictures on their way. With `n` only if it is still that one.
+fn open_page<'a>(s: &'a mut State, n: Option<u64>, id: &str) -> Result<(u64, Arc<AtomicBool>, &'a mut letter::Page), No> {
+    let l = s.letter.as_mut().filter(|l| n.is_none_or(|n| l.n == n)).ok_or(NOT_OPEN)?;
+    let page = l.pages.iter_mut().find(|p| p.mail.id == id).ok_or(NOT_OPEN)?;
+    Ok((l.n, l.stop.0.clone(), page))
+}
+fn written(v: impl Serialize) -> Result<Value, No> {
+    serde_json::to_value(v).map_err(|_| No("internal", "The page could not be written."))
 }
 
 const READ_ONLY: No = No("read_only", "This calendar cannot be changed from here.");

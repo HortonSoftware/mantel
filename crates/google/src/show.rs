@@ -2,9 +2,10 @@
 
 use crate::api::plain;
 use crate::engine::{event_notice, mail_notice, Ahead, Phase, State, Trouble};
-use crate::letter::{pieces, Letter, Stage, MOST_TEXT};
+use crate::letter::{pieces, sender, Letter, Stage, MOST_TEXT};
 use crate::mail::MOST_SHOWN;
 use crate::outbox::{Part as Of, PARTS};
+use crate::prose::Text;
 use crate::when::*;
 use mantel_protocol::item::*;
 use mantel_protocol::json;
@@ -163,7 +164,7 @@ pub fn items(s: &State, now: u64, zone: Zone) -> Items {
         sections.insert(
             0,
             match &s.letter {
-                Some(l) => letter(l, now, zone, room),
+                Some(l) => letter(s, l, now, zone, room),
                 None => inbox(s, now, zone, room),
             },
         );
@@ -260,8 +261,10 @@ fn inbox(s: &State, now: u64, zone: Zone, room: usize) -> Section {
     Section { id: "inbox".into(), title: "Inbox".into(), parts, ..Section::default() }
 }
 
-fn letter(l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
+fn letter(s: &State, l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
     let which = json!({ "id": l.thread });
+    // One page at a time, for each costs a browser: the last one that was unfolded.
+    let paged = l.open.iter().rev().find_map(|id| l.pages.iter().find(|p| p.mail.id == *id)?.sheet.as_ref().map(|s| (id, s)));
     let gmail = || sign("Open in Gmail", "open", Action::with("open_mail", which.clone()));
     let mut parts = Vec::new();
     match l.stage {
@@ -273,6 +276,15 @@ fn letter(l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
             let newest = l.pages.iter().find(|p| p.mail.inbox).or(l.pages.first());
             parts.extend(newest.map(|p| sign("Mark unread", "mail", Action::with("mark_unread", json!({ "id": p.mail.id })))));
             parts.push(gmail());
+            if let Some((id, _)) = paged.filter(|p| p.1.has_web()) {
+                let which = json!({ "id": id });
+                let sender = l.pages.iter().find(|p| p.mail.id == *id).and_then(|p| sender(&p.mail));
+                if !s.pictures_on(id) {
+                    parts.push(sign("Show pictures", "picture", Action::with("show_pictures", which)));
+                } else if sender.is_some_and(|a| !s.kept.senders.contains(&a)) {
+                    parts.push(sign("Always from this sender", "picture", Action::with("always_pictures", which)));
+                }
+            }
         }
     }
     let mut left = MOST_TEXT;
@@ -294,15 +306,25 @@ fn letter(l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
         if !p.files.is_empty() {
             parts.push(text(format!("Attached: {}", p.files.join(", ")), TextRole::Caption));
         }
-        let (all, used, cut) = pieces(&p.text, left);
+        let sheet = paged.filter(|s| *s.0 == m.id).map(|s| s.1);
+        let (mut all, used, cut) = pieces(sheet.map_or(&p.text, |s| &s.text), left);
         left -= used;
+        if all.is_empty() && sheet.is_some() {
+            // The page needs a text to stand for, also if there are no words in it.
+            all.push(Text { text: if m.text.is_empty() { "No text".into() } else { m.text.clone() }, ..Text::default() });
+        }
         if all.is_empty() && !cut && !p.cut {
             parts.push(text("No text", TextRole::Caption));
         }
-        parts.extend(all.into_iter().map(|t| Part::Prose { text: t.text, links: t.links, page: None }));
+        let mut input = json!({ "id": m.id });
+        if s.pictures_on(&m.id) {
+            input["pictures"] = json!(true);
+        }
+        let mut page = sheet.map(|_| Action::with("read_page", input));
+        parts.extend(all.into_iter().map(|t| Part::Prose { text: t.text, links: t.links, page: page.take() }));
         if cut || p.cut {
             parts.extend([plain_note("The rest is in Gmail."), gmail()]);
-        } else if p.text.left_out {
+        } else if sheet.is_none() && p.text.left_out {
             parts.push(text("Earlier text is in Gmail.", TextRole::Caption));
         }
     }
