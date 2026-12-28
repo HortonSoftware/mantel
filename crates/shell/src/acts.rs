@@ -533,6 +533,7 @@ impl App {
                 self.close(false);
                 crate::pick::colour(&self.link);
             }
+            Act::CheckNow => self.check(true),
             Act::Update => self.update(),
             Act::Quit => self.quit(),
             Act::RestartExplorer => util::thread("explorer", || {

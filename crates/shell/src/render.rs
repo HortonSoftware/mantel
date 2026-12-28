@@ -279,6 +279,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "about" => What::Settings(Page::About),
+        "about-check" | "about-checking" | "about-newest" | "about-failed" => {
+            use crate::versions::Answer;
+            st.installed = true;
+            st.looking_for_newer.answer = match name {
+                "about-checking" => Answer::Looking,
+                "about-newest" => Answer::Newest,
+                "about-failed" => Answer::Failed("GitHub does not answer, or has no version for you.".into()),
+                _ => Answer::Unasked,
+            };
+            What::Settings(Page::About)
+        }
         "about-newer" | "bar-menu-newer" => {
             (st.installed, st.newer) = (true, Some("9.9.9".into()));
             if name == "about-newer" {

@@ -21,6 +21,7 @@ mod surface;
 mod take;
 mod ui;
 mod uia;
+mod versions;
 mod views;
 mod win;
 

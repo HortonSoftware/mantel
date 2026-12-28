@@ -58,8 +58,8 @@ pub enum Msg {
     Recent(Vec<(String, String)>),
     Files(os::files::Answer),
     Module(crate::ext::Told),
-    /// There is a newer version of Mantel.
-    Newer(String),
+    /// The newer version of Mantel, empty if there is none, or why nobody knows.
+    Looked(Result<String, String>),
     /// It could not be installed, and why. If it could, nobody is here to hear it.
     NotUpdated(String),
     Weather(Option<Weather>),

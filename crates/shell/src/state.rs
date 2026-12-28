@@ -275,6 +275,8 @@ pub enum Act {
     Autostart(bool),
     Claude(Claude),
     ColorPicker,
+    /// Look for a newer version now.
+    CheckNow,
     /// Install the newer version.
     Update,
     Quit,
@@ -547,6 +549,7 @@ pub struct State {
     pub installed: bool,
     pub newer: Option<String>,
     pub updating: bool,
+    pub looking_for_newer: crate::versions::Looking,
     /// Core stands beside this program and can be started.
     pub core_beside: bool,
     /// Module and key.
@@ -649,6 +652,7 @@ impl State {
             installed: false,
             newer: None,
             updating: false,
+            looking_for_newer: Default::default(),
             core_beside: false,
             editing: None,
             hearing: None,

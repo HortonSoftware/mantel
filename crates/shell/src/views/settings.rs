@@ -501,6 +501,15 @@ fn rows(l: &mut List, p: Page) {
                     } else {
                         l.button(tr("New version"), v, &tr("Update to {}").replace("{}", v), Act::Update);
                     }
+                } else {
+                    use crate::versions::Answer;
+                    let (title, sub) = match &st.looking_for_newer.answer {
+                        Answer::Unasked => (tr("New versions"), ""),
+                        Answer::Looking => (tr("Checking"), ""),
+                        Answer::Newest => (tr("You have the newest version"), ""),
+                        Answer::Failed(why) => (tr("That did not work"), why.as_str()),
+                    };
+                    l.button(title, sub, tr("Check now"), Act::CheckNow);
                 }
                 l.toggle(tr("Look for new versions"), "", cfg.general.updates, |c| c.general.updates ^= true);
             }

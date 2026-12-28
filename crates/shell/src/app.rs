@@ -706,14 +706,8 @@ impl App {
             }
             Tick::Haul => self.haul(),
             Tick::Versions => {
-                if self.st.cfg.general.updates && !self.st.updating {
-                    let link = self.link.clone();
-                    // Whatever goes wrong is no news: it is asked again tomorrow.
-                    util::thread("versions", move || {
-                        if let Some(v) = crate::install::ask_setup("look").ok().filter(|v| !v.is_empty()) {
-                            link.send(Msg::Newer(v));
-                        }
-                    });
+                if self.st.cfg.general.updates {
+                    self.check(false);
                 }
                 self.after(Tick::Versions, 24 * 3600 * 1000);
             }
@@ -1181,13 +1175,29 @@ impl App {
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
             }
-            Msg::Newer(v) => {
-                let mut m: Memory = store::load(&file("update.json"));
-                if Version::parse(&v).is_some_and(|v| m.tell(v)) {
-                    let _ = store::save(&file("update.json"), &m);
-                    self.say(tr("New version"), &format!("{} {v}", smooth_core::APP));
+            Msg::Looked(found) => {
+                use crate::versions::Answer;
+                let waited = self.st.looking_for_newer.answer == Answer::Looking;
+                if let Some((v, asked)) = self.st.looking_for_newer.done(found) {
+                    let mut m: Memory = store::load(&file("update.json"));
+                    if Version::parse(&v).is_some_and(|v| m.tell(v)) {
+                        let _ = store::save(&file("update.json"), &m);
+                        // Who asked sees it where they did.
+                        if !asked {
+                            self.say(tr("New version"), &format!("{} {v}", smooth_core::APP));
+                        }
+                    }
+                    if asked {
+                        crate::uia::announce(self, &format!("{} {v}", tr("New version")));
+                    }
+                    self.st.newer = Some(v);
+                } else if waited {
+                    let words = match &self.st.looking_for_newer.answer {
+                        Answer::Failed(why) => format!("{} {why}", tr("That did not work")),
+                        _ => tr("You have the newest version").to_string(),
+                    };
+                    crate::uia::announce(self, &words);
                 }
-                self.st.newer = Some(v);
                 self.dirty |= topic::VIEW;
             }
             Msg::NotUpdated(why) => {
@@ -1871,6 +1881,7 @@ impl App {
         self.clear_tray_menu();
         self.close_menu();
         self.cancel(Tick::Unhover);
+        self.st.looking_for_newer.forget();
         // A screen that has just lost its bar cannot show anything.
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).unwrap_or_else(|| match &self.shown.panel {
             Some(p) => p.monitor,
@@ -2196,6 +2207,19 @@ impl App {
         }
         // Not among everything else that happens after signing in.
         self.after(Tick::Versions, 5 * 60 * 1000);
+    }
+    /// Is there a newer version? `asked`: the person wants to know now. By itself, whatever goes wrong is no news: it is asked again tomorrow.
+    pub fn check(&mut self, asked: bool) {
+        if !self.st.installed || self.st.updating {
+            return;
+        }
+        if self.st.looking_for_newer.begin(asked) {
+            let link = self.link.clone();
+            util::thread("versions", move || {
+                link.send(Msg::Looked(crate::install::ask_setup("look")));
+            });
+        }
+        self.dirty |= topic::VIEW;
     }
     /// `mantel-setup` closes this program once the new version lies ready, and starts it again.
     pub fn update(&mut self) {
