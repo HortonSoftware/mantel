@@ -29,6 +29,7 @@ use windows::Win32::System::WinRT::*;
 /// `cards` is the whole screen with a stack: `[cards=long,notice,,own] [with=settings-look] [solid] [open] [edge=top]`.
 /// With `items=<file>` the views `module`, `module-grown`, `modules` and `modules-low` show what a module would send, from a file with its
 /// `id`, `name` and `items`; the panel is the one called `panel`.
+/// `[w=1366] [h=768]` is the size of the screen. `home`, `home-week`, `home-more` and `home-failed` have a module that knows of days.
 /// With an accent the picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -108,7 +109,8 @@ pub fn run(args: &[String]) -> Result<()> {
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let side = |f: &str, usual| val(f).and_then(|v| v.parse().ok()).unwrap_or(usual);
+            let (w, h, px) = paint(&gfx, &st, &list, scale, (side("w", 1920.0), side("h", 1080.0)))?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -135,9 +137,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.app_level = Some(("MSEdge".into(), if name == "bar-volume" { 0.45 } else { 0.0 }, Instant::now()));
             What::Island(Island::Apps)
         }
-        "home" => What::Home,
+        "home" | "home-week" | "home-more" | "home-failed" => {
+            planned(st);
+            match name {
+                "home-week" => st.cfg.home.month = false,
+                "home-more" => (st.day, st.further) = (st.day.add(6), 4),
+                "home-failed" => {
+                    st.drafts.insert(Field::Agenda, TextBox::new("lunch 13:00"));
+                    if let Some(a) = st.send_event() {
+                        st.event_sent(&a, &mantel_protocol::Outcome::unavailable("There is no internet."));
+                    }
+                }
+                _ => {}
+            }
+            What::Home
+        }
         "month" => {
-            st.month = true;
+            planned(st);
             st.tab = Tab::Todo;
             What::Home
         }
@@ -556,6 +572,36 @@ fn copy(st: &mut State) {
 }
 
 /// Two made-up modules, read the way real ones are.
+/// What a module with a calendar would tell.
+fn planned(st: &mut State) {
+    use smooth_core::ext::News;
+    let day = |n: i64| st.day.add(n).key();
+    let mut n = 0;
+    let mut event = |title: &str, start: String, end: String, calendar: &str| {
+        n += 1;
+        serde_json::json!({ "id": n.to_string(), "title": title, "start": start, "end": end, "calendar": calendar, "action": { "command": "open" }, "delete": { "command": "delete" } })
+    };
+    let mut all = vec![
+        event("Harbour days", day(-1), day(2), "Town"),
+        event("Dinner with Ola", format!("{}T19:00", day(0)), format!("{}T20:30", day(0)), "Family"),
+        event("Night train to the coast", format!("{}T22:40", day(8)), format!("{}T06:15", day(9)), "Trips"),
+        event("Sailing", day(9), day(12), "Trips"),
+        event("Rent", day(-15), day(-14), ""),
+        event("Rent", day(18), day(19), ""),
+        event("Regatta", day(20), day(22), "Town"),
+        event("Harbour plan", format!("{}T10:00", day(-10)), format!("{}T11:00", day(-10)), "Work"),
+        event("Harbour plan", format!("{}T10:00", day(-3)), format!("{}T11:00", day(-3)), "Work"),
+        event("Harbour plan", format!("{}T10:00", day(4)), format!("{}T11:00", day(4)), "Work"),
+        event("Lunch with Per", format!("{}T12:30", day(-7)), format!("{}T13:30", day(-7)), "Family"),
+    ];
+    for (h, title) in ["Breakfast", "Harbour plan", "Call with Per", "Lunch", "Tide tables for the whole of next season, first draft", "Tea", "Choir"].iter().enumerate().map(|(i, t)| (8 + 2 * i, t)) {
+        all.push(event(title, format!("{}T{h:02}:00", day(6)), format!("{}T{h:02}:45", day(6)), "Work"));
+    }
+    let days = serde_json::json!({ "from": day(-60), "until": day(100), "events": all, "add": { "command": "add" } });
+    st.ext.hear(News::On([("diary".to_string(), "Diary".to_string())].into()));
+    st.ext.hear(News::Days("diary".into(), smooth_core::days::read(&days)));
+}
+
 fn modules(st: &mut State) {
     use smooth_core::ext::{read, News};
     let now = views::module::now();
@@ -899,11 +945,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, screen: (f32, f32)) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, monitor: 1, w: screen.0, h: screen.1 };
     let (w, h) = match list.first() {
-        None => (1920.0, 130.0),
+        None => (screen.0, 130.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
             (s.0 + 80.0, s.1 + 80.0)

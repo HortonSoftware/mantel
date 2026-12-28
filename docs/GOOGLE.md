@@ -58,7 +58,9 @@ Google has not confirmed. Mails, events and tasks are only in memory. There is n
   otherwise, each time a little earlier or later. Not at all when nobody is signed in or Windows says that there is no internet. When
   Google asks for a pause it gets it, whatever is clicked.
 - **Hearing what is different.** Calendar: `syncToken`; 410 leads to a full look. Tasks: `updatedMin`, with deleted and hidden ones.
-  Gmail: `history.list`; 404 leads to a full look. The next 13 days of the calendar are known, and the 25 newest unread mails.
+  Gmail: `history.list`; 404 leads to a full look. The calendar is known from the first day of last month to about
+  100 days ahead, with a full look once a week. Other months are asked for when somebody looks at them, and forgotten again. Of the
+  unread mails the 25 newest are known.
 - **Changes made here** show at once. Each is written down before it is sent. If the answer is lost, Google is asked whether it was
   done, and only if not it is sent again, five times at most. A new event has an id from here, so it cannot come twice. A new task cannot
   have one; it is found by its name and day among those that were not there before, for which Google is asked just before it is

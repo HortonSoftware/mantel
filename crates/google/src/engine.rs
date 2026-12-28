@@ -12,7 +12,7 @@ use crate::outbox::{self, unclear, Change, Done, Due, Part, Seen, Stage, What, G
 use crate::sign::{self, Account, Allowed, Ask, Cancel, Client, Places, Refusal};
 use crate::tasks::{self, Lists, Task};
 use crate::when::*;
-use crate::{show, ID};
+use crate::{days, show, ID};
 use mantel_protocol::{names, Hub};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -179,6 +179,8 @@ pub struct State {
     outs: u64,
     /// Signed out here, but Google could not be told yet. Only in memory.
     untold: Vec<Secret>,
+    /// Other days that somebody has looked at, the last ones.
+    looked: Vec<Looked>,
 }
 
 /// An event with what is still on its way.
@@ -196,6 +198,19 @@ pub struct Todo {
     pub task: Task,
     pub done: bool,
 }
+
+/// What was on these days at that time.
+struct Looked {
+    from: i64,
+    until: i64,
+    at: u64,
+    found: calendar::Found,
+}
+/// So many of them, and for how long they are answered with.
+const LOOKS: usize = 6;
+const FRESH: u64 = 10 * MINUTE;
+/// As many days as one look may be about.
+const MOST_DAYS: i64 = 62;
 
 fn index(part: Part) -> usize {
     part as usize
@@ -248,12 +263,19 @@ impl State {
         (left, unread)
     }
 
+    /// Those of the days that are kept in step.
     pub fn events(&self, zone: Zone) -> Vec<Ahead> {
+        self.with_changes(self.in_step(), zone)
+    }
+    fn in_step(&self) -> Vec<Ahead> {
         let mut all = Vec::new();
         for (id, c) in &self.calendars {
             let ahead = |event: Event| Ahead { calendar: id.clone(), writable: c.writable, event, usual: c.reminders.clone() };
             all.extend(c.events.values().cloned().map(ahead));
         }
+        all
+    }
+    fn with_changes(&self, mut all: Vec<Ahead>, zone: Zone) -> Vec<Ahead> {
         for c in self.changes() {
             match c {
                 What::AddEvent { calendar, id, title, start, end } if !all.iter().any(|a: &Ahead| a.event.id == *id) => {
@@ -274,6 +296,55 @@ impl State {
         // Whole days first, as in a calendar on paper.
         all.sort_by_key(|a| (a.event.start.begins(zone), matches!(a.event.start, Moment::At(_)), a.event.id.clone()));
         all
+    }
+
+    // --- other days ---
+
+    /// Together with those of the days that were only looked at.
+    pub fn everything(&self, zone: Zone) -> Vec<Ahead> {
+        let mut all = self.in_step();
+        let mut met = std::collections::HashSet::new();
+        for l in self.looked.iter().rev() {
+            for (id, events) in &l.found {
+                let Some(c) = self.calendars.get(id) else { continue };
+                // On the days that are kept in step, what is not there has gone.
+                for e in events.values().filter(|e| !calendar::within(e, c.from, c.until, zone) && met.insert((id, &e.id))) {
+                    all.push(Ahead { calendar: id.clone(), writable: c.writable, event: e.clone(), usual: c.reminders.clone() });
+                }
+            }
+        }
+        self.with_changes(all, zone)
+    }
+    pub fn event(&self, calendar: &str, id: &str) -> Option<&Event> {
+        let far = || self.looked.iter().rev().find_map(|l| l.found.get(calendar)?.get(id));
+        self.calendars.get(calendar)?.events.get(id).or_else(far)
+    }
+    /// The days that are kept in step in every calendar.
+    pub fn window(&self) -> Option<(i64, i64)> {
+        let all = || self.calendars.values().filter(|c| c.until > 0);
+        Some((all().map(|c| c.from).max()?, all().map(|c| c.until).min()?)).filter(|(a, b)| a < b && self.pace(Part::Calendar).ok > 0)
+    }
+    fn knows(&self, from: i64, until: i64, now: u64) -> bool {
+        let fresh = |l: &Looked| l.from <= from && until <= l.until && l.at <= now && now - l.at < FRESH;
+        self.window().is_some_and(|(a, b)| a <= from && until <= b) || self.looked.iter().any(fresh)
+    }
+    fn keep_look(&mut self, new: Looked, zone: Zone) {
+        // On these days it is the only one that counts now.
+        self.looked.iter_mut().flat_map(|l| l.found.values_mut()).for_each(|events| events.retain(|_, e| !calendar::within(e, new.from, new.until, zone)));
+        self.looked.retain(|l| (l.from, l.until) != (new.from, new.until));
+        self.looked.push(new);
+        self.looked.drain(..self.looked.len().saturating_sub(LOOKS));
+    }
+    /// Google has just said what this event is now. A null: it has gone.
+    fn put_looked(&mut self, calendar: &str, id: &str, v: &Value, zone: Zone) {
+        let new = calendar::read(v);
+        for l in &mut self.looked {
+            let Some(events) = l.found.get_mut(calendar) else { continue };
+            events.remove(id);
+            if let Some(e) = new.iter().find(|e| calendar::within(e, l.from, l.until, zone)) {
+                events.insert(e.id.clone(), e.clone());
+            }
+        }
     }
 
     /// The open tasks, and those that were just ticked. First what is due, then in the order of the lists.
@@ -338,6 +409,7 @@ impl State {
         self.ticked.clear();
         self.cards.clear();
         self.met.clear();
+        self.looked.clear();
     }
 
     /// Notices follow what is there.
@@ -424,6 +496,9 @@ pub struct No(pub &'static str, pub &'static str);
 
 const NOT_IN: No = No("signed_out", "Nobody is signed in to Google.");
 const NOT_THERE: No = No("not_there", "It is not there any more.");
+const NOT_ALLOWED: No = No("not_allowed", "Mantel may not do that. Sign in again to allow it.");
+const NO_CALENDAR: No = No("no_calendar", "The calendar is not here yet.");
+const NO_ANSWER: No = No("no_answer", "Google does not answer.");
 const NOT_WRITTEN: No = No("disk", "It could not be written to the disk, so nothing was changed.");
 
 pub struct Engine {
@@ -431,6 +506,7 @@ pub struct Engine {
     folder: Folder,
     state: Mutex<State>,
     turn: Mutex<()>,
+    looking: Mutex<()>,
 }
 
 struct Session {
@@ -475,8 +551,9 @@ impl Engine {
             age: 0,
             outs: 0,
             untold: Vec::new(),
+            looked: Vec::new(),
         };
-        let engine = Engine { world, folder, state: Mutex::new(state), turn: Mutex::new(()) };
+        let engine = Engine { world, folder, state: Mutex::new(state), turn: Mutex::new(()), looking: Mutex::new(()) };
         engine.publish(&lock(&engine.state));
         engine
     }
@@ -492,6 +569,9 @@ impl Engine {
         let items = show::items(s, self.now(), self.world.zone);
         if let Ok(v) = serde_json::to_value(items) {
             let _ = self.world.hub.set(&names::topic(ID, names::ITEMS), v);
+        }
+        if let Ok(v) = serde_json::to_value(days::known(s, self.now(), self.world.zone)) {
+            let _ = self.world.hub.set(&names::topic(ID, mantel_protocol::days::DAYS), v);
         }
     }
     fn save(&self, s: &State) -> std::io::Result<()> {
@@ -658,7 +738,7 @@ impl Engine {
         for what in make(&mut s)? {
             if !s.allows(what.part()) {
                 s.kept = before;
-                return Err(No("not_allowed", "Mantel may not do that. Sign in again to allow it."));
+                return Err(NOT_ALLOWED);
             }
             let last = s.kept.changes.iter_mut().rev().find(|c| (c.what.part(), c.what.id()) == (what.part(), what.id()));
             if last.filter(|c| c.stage == Stage::Waiting).is_some_and(|c| c.what.merge(&what)) {
@@ -728,7 +808,7 @@ impl Engine {
                 Some(c) => s.calendars.get_key_value(c),
                 None => s.calendars.iter().find(|c| c.1.primary),
             };
-            let (calendar, c) = found.ok_or(No("no_calendar", "The calendar is not here yet."))?;
+            let (calendar, c) = found.ok_or(NO_CALENDAR)?;
             if !c.writable {
                 return Err(READ_ONLY);
             }
@@ -772,6 +852,53 @@ impl Engine {
             let seen = Seen { title: e.title, start: e.start, end: e.end };
             Ok(vec![What::DeleteEvent { calendar: calendar.into(), id: id.into(), etag: e.etag, seen }])
         })
+    }
+
+    // --- other days ---
+
+    /// What is on these days, which begin with `from` and end before `until`. It may ask Google, so it needs a thread of its own.
+    pub fn look_days(&self, from: &str, until: &str) -> Result<Value, No> {
+        let zone = self.world.zone;
+        let range = read_day(from).zip(read_day(until)).filter(|(a, b)| (1..=MOST_DAYS).contains(&(b - a)));
+        let (from, until) = range.ok_or(No("bad_input", "It needs two days like 2026-12-27, the second later, by 62 days at most."))?;
+        let answer = |s: &State| serde_json::to_value(days::days(s, from, until, zone)).map_err(|_| No("internal", "The days could not be written."));
+        // One after the other, so that the same days are not asked for twice.
+        let _one = lock(&self.looking);
+        let calendars = {
+            let s = lock(&self.state);
+            if s.phase != Phase::In {
+                return Err(NOT_IN);
+            }
+            if !s.allows(Part::Calendar) {
+                return Err(NOT_ALLOWED);
+            }
+            if s.knows(from, until, self.now()) {
+                return answer(&s);
+            }
+            if s.pace(Part::Calendar).hold > self.now() {
+                return Err(NO_ANSWER);
+            }
+            if s.calendars.is_empty() {
+                return Err(NO_CALENDAR);
+            }
+            s.calendars.clone()
+        };
+        let session = self.session().ok_or(NO_ANSWER)?;
+        let found = calendar::look(&self.api(&session), &calendars, from, until, zone);
+        let mut s = self.still(&session).ok_or(NOT_IN)?;
+        match found {
+            Ok(found) => {
+                s.keep_look(Looked { from, until, at: session.now, found }, zone);
+                answer(&s)
+            }
+            Err(f) => {
+                if !self.all_over(&mut s, &f) && matches!(f, Fail::Wait(_)) {
+                    s.paces[index(Part::Calendar)].failed(&f, session.now, (self.world.chance)());
+                }
+                self.publish(&s);
+                Err(NO_ANSWER)
+            }
+        }
     }
 
     /// Takes a notice away and changes nothing at Google.
@@ -1120,6 +1247,9 @@ impl Engine {
                 s.calendars.get_mut(calendar).map(|c| c.events.remove(id));
             }
         }
+        if let What::AddEvent { calendar, id, .. } | What::SetEvent { calendar, id, .. } | What::DeleteEvent { calendar, id, .. } = &what {
+            s.put_looked(calendar, id, v, zone);
+        }
         let (new, version) = (v["id"].as_str().unwrap_or(&old), v["etag"].as_str());
         if let Some(t) = s.ticked.remove(&old) {
             s.ticked.insert(new.into(), t);
@@ -1158,7 +1288,7 @@ fn ends(start: Moment, end: Moment) -> Result<Moment, No> {
 }
 /// One that can be changed without anybody else hearing of it.
 fn own_event(s: &State, calendar: &str, id: &str, zone: Zone) -> Result<Event, No> {
-    let a = s.events(zone).into_iter().find(|a| (a.calendar.as_str(), a.event.id.as_str()) == (calendar, id)).ok_or(NOT_THERE)?;
+    let a = s.everything(zone).into_iter().find(|a| (a.calendar.as_str(), a.event.id.as_str()) == (calendar, id)).ok_or(NOT_THERE)?;
     if !a.writable {
         return Err(READ_ONLY);
     }

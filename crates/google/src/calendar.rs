@@ -1,4 +1,4 @@
-//! The calendars, as Google has them, for the days just ahead. After <https://developers.google.com/workspace/calendar/api/guides/sync>.
+//! The calendars, as Google has them, for the last weeks and the months ahead. After <https://developers.google.com/workspace/calendar/api/guides/sync>.
 
 use crate::api::{plain, Api, Fail};
 use crate::http::{escape, query};
@@ -6,8 +6,8 @@ use crate::when::*;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-/// So many days ahead are known. A new look at everything is due while there is still a week of them.
-const AHEAD: i64 = 14;
+/// So many days ahead are known, and about a hundred of them always: after a week there is a new look at everything.
+const AHEAD: i64 = 107;
 const RENEW: i64 = 7;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -29,14 +29,17 @@ pub struct Event {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Calendar {
+    /// For people.
+    pub name: String,
     pub primary: bool,
     pub writable: bool,
     pub reminders: Vec<u64>,
     pub events: BTreeMap<String, Event>,
     /// How to hear what is different. None: everything has to be looked at.
     token: Option<String>,
-    /// The first day that is known.
-    from: i64,
+    /// The first day that is known, and the one after the last. Both are 0 before the first look.
+    pub from: i64,
+    pub until: i64,
 }
 
 pub type Calendars = BTreeMap<String, Calendar>;
@@ -96,13 +99,23 @@ pub fn read(v: &Value) -> Option<Event> {
     })
 }
 
+/// Whether some of it is on the days from `from` to before `until`. One without any length is there all the same.
+pub fn within(e: &Event, from: i64, until: i64, zone: Zone) -> bool {
+    let start = e.start.begins(zone);
+    e.end.begins(zone).max(start + 1) > zone.midnight(from) && start < zone.midnight(until)
+}
+
+/// Where the known days begin: with last month, and the end of the month before that stands in the same weeks.
+fn first(today: i64) -> i64 {
+    let (y, m, _) = date_of(today);
+    let (y, m) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+    day_of(y, m, 1) - 7
+}
+
 impl Calendar {
-    fn near(&self, e: &Event, zone: Zone) -> bool {
-        e.end.begins(zone) > zone.midnight(self.from) && e.start.begins(zone) < zone.midnight(self.from + AHEAD)
-    }
     /// Takes an event as Google has it now.
     pub fn put(&mut self, v: &Value, zone: Zone) {
-        match read(v).filter(|e| self.near(e, zone)) {
+        match read(v).filter(|e| within(e, self.from, self.until, zone)) {
             Some(e) => drop(self.events.insert(e.id.clone(), e)),
             None => drop(v["id"].as_str().and_then(|id| self.events.remove(id))),
         }
@@ -119,8 +132,9 @@ pub fn sync(api: &Api, all: &mut Calendars, relist: bool, many: bool, zone: Zone
     let today = zone.day(api.now);
     let mut gone = Vec::new();
     for (id, c) in all.iter_mut() {
-        // Tomorrow comes, and with it a day that nobody has asked about.
-        if c.token.is_some() && !(c.from..c.from + AHEAD - RENEW).contains(&today) {
+        // Days come that nobody has asked about, and months pass.
+        let looked = c.until - AHEAD;
+        if c.token.is_some() && (c.from != first(today) || !(looked..looked + RENEW).contains(&today)) {
             c.token = None;
         }
         let one = match changes(api, id, c, today, zone) {
@@ -150,6 +164,7 @@ fn list(api: &Api, all: &mut Calendars) -> Result<(), Fail> {
             let readable = c["accessRole"] != "freeBusyReader";
             let (Some(id), true) = (c["id"].as_str(), shown && readable && c["deleted"] != true && c["hidden"] != true) else { continue };
             let mut calendar = all.get(id).cloned().unwrap_or_default();
+            calendar.name = plain(c["summaryOverride"].as_str().or(c["summary"].as_str()).unwrap_or(""), 100);
             calendar.primary = c["primary"] == true;
             calendar.writable = matches!(c["accessRole"].as_str(), Some("owner" | "writer" | "writerWithoutPrivateAccess"));
             calendar.reminders = popups(&c["defaultReminders"]);
@@ -162,19 +177,43 @@ fn list(api: &Api, all: &mut Calendars) -> Result<(), Fail> {
 
 const FIELDS: &str = "nextPageToken,nextSyncToken,defaultReminders,items(id,status,summary,start,end,htmlLink,etag,eventType,attendees(self,responseStatus),reminders)";
 
+fn days_url(api: &Api, id: &str, same: &str, from: i64, until: i64, zone: Zone) -> String {
+    let (from, until) = (write_time(zone.midnight(from)), write_time(zone.midnight(until)));
+    format!("{}?{same}&{}", events_url(&api.places.calendar, id), query(&[("timeMin", &from), ("timeMax", &until)]))
+}
+
+/// By calendar and id.
+pub type Found = BTreeMap<String, BTreeMap<String, Event>>;
+
+/// What is on other days than those that are kept in step.
+pub fn look(api: &Api, all: &Calendars, from: i64, until: i64, zone: Zone) -> Result<Found, Fail> {
+    let same = query(&[("singleEvents", "true"), ("maxResults", "250"), ("fields", FIELDS)]);
+    let mut found = Found::new();
+    for id in all.keys() {
+        let mut events = BTreeMap::new();
+        let one = api.pages(&days_url(api, id, &same, from, until, zone), |v| {
+            let good = v["items"].as_array().into_iter().flatten().filter_map(read).filter(|e| within(e, from, until, zone));
+            events.extend(good.map(|e| (e.id.clone(), e)));
+        });
+        match one {
+            Ok(()) => drop(found.insert(id.clone(), events)),
+            // As when they are kept in step: one that is closed to us does not hide the others.
+            Err(Fail::Missing | Fail::Refused(403, _)) if all.len() > 1 => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(found)
+}
+
 /// Nothing is taken over before all pages are here.
 fn changes(api: &Api, id: &str, c: &mut Calendar, today: i64, zone: Zone) -> Result<(), Fail> {
     // The parameters that stay the same have to be the same in every request of a chain.
     let same = query(&[("singleEvents", "true"), ("maxResults", "250"), ("fields", FIELDS)]);
     let url = match &c.token {
         Some(t) => format!("{}?{same}&syncToken={}", events_url(&api.places.calendar, id), escape(t)),
-        // A day more at the beginning, for what goes on past midnight and for people who travel.
-        None => {
-            let (from, to) = (write_time(zone.midnight(today - 1)), write_time(zone.midnight(today - 1 + AHEAD)));
-            format!("{}?{same}&{}", events_url(&api.places.calendar, id), query(&[("timeMin", &from), ("timeMax", &to)]))
-        }
+        None => days_url(api, id, &same, first(today), today + AHEAD, zone),
     };
-    let mut new = if c.token.is_some() { c.clone() } else { Calendar { events: BTreeMap::new(), from: today - 1, ..c.clone() } };
+    let mut new = if c.token.is_some() { c.clone() } else { Calendar { events: BTreeMap::new(), from: first(today), until: today + AHEAD, ..c.clone() } };
     let mut token = None;
     api.pages(&url, |v| {
         if let Some(t) = v["nextSyncToken"].as_str() {
@@ -211,6 +250,12 @@ pub fn reminds(e: &Event, usual: &[u64], now: u64, zone: Zone) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_known_days_begin_with_last_month() {
+        let of = |d: &str| write_day(first(read_day(d).unwrap()));
+        assert_eq!((of("2026-12-27"), of("2027-01-01"), of("2028-03-31")), ("2026-10-25".into(), "2026-11-24".into(), "2028-01-25".into()));
+    }
 
     #[test]
     fn reminders_are_those_of_the_event_or_the_calendar() {

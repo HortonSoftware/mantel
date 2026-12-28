@@ -45,6 +45,7 @@ stash = true
 todo = true
 notifications = true
 calendar = true
+month = true
 focus_minutes = 25
 
 [weather]

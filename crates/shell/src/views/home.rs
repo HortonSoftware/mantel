@@ -6,7 +6,7 @@ use mantel_protocol::glyph::find;
 use mantel_protocol::item::{Mark, NoticeButton};
 use smooth_compose::painter::Shared;
 use smooth_compose::Align;
-use smooth_core::date::{clock, countdown, minutes};
+use smooth_core::date::{countdown, minutes};
 use smooth_core::ext::Ask;
 use smooth_core::i18n::{capital, long_date, tr, weekday_short};
 use smooth_core::notices::Entry;
@@ -16,6 +16,24 @@ use smooth_core::{rect, Rect};
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+/// The least of a list that is still of use.
+const LEAST: f32 = 96.0;
+/// With the calendar beside the rest, and the gap between the two.
+const WIDE: f32 = 2.0 * W - 2.0 * PAD + GAP;
+const GAP: f32 = 24.0;
+/// The parts of the panel, each with the gap below it.
+const HEAD: f32 = PAD + 50.0 + 12.0;
+const MEDIA: f32 = 116.0 + 10.0;
+const TIMER: f32 = 52.0 + 10.0;
+const TABS: f32 = 36.0 + 10.0 + 10.0;
+const WEEK: f32 = 40.0;
+/// One event, and so many of a day at once.
+const LINE: f32 = 40.0;
+const LINES: usize = 4;
+/// The most dots below a day.
+const DOTS: usize = 3;
+/// Below the field, if something did not work.
+const WHY: f32 = 20.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -27,39 +45,72 @@ fn tab(st: &State) -> Option<Tab> {
     let t = tabs(st);
     t.iter().find(|x| **x == st.tab).or(t.first()).cloned()
 }
-fn weeks(st: &State) -> usize {
-    if !st.month {
-        return 1;
-    }
-    let first = smooth_core::date::Date::new(st.day.y, st.day.m, 1);
-    let start = first.week_start(st.cfg.general.week_starts_monday);
-    ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
+/// The shape of the panel: with the calendar below everything else, or beside it where the screen is too low for that.
+/// It goes by what may be in the panel, so that nothing moves to another place when music begins.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shape {
+    wide: bool,
+    month: bool,
+    /// The height of what is in a tab, and the lines of a day.
+    list: f32,
+    lines: usize,
 }
-fn agenda_height(st: &State) -> f32 {
-    let n = st.agenda(st.day).len();
-    if n == 0 {
-        40.0
+fn shape(st: &State, ctx: Ctx) -> Shape {
+    let h = &st.cfg.home;
+    let room = ctx.h - 24.0;
+    let tabs = tab(st).is_some();
+    let above = if h.media { MEDIA } else { 0.0 } + if h.timer { TIMER } else { 0.0 } + if tabs { TABS } else { 0.0 };
+    let list = if tabs { LIST } else { 0.0 };
+    let below = |month, lines| if h.calendar { calendar_height(if month { 6 } else { 1 }, lines) } else { 0.0 };
+    let as_ever = Shape { wide: false, month: h.month, list: LIST, lines: LINES };
+    if !h.calendar || HEAD + above + list + below(h.month, LINES) <= room {
+        return as_ever;
+    }
+    let lines = |left: f32| ((left / LINE) as usize).clamp(1, LINES);
+    if above > 0.0 && WIDE <= ctx.w - 24.0 {
+        let month = h.month && HEAD + below(true, 1) <= room;
+        return Shape { wide: true, month, lines: lines(room - HEAD - below(month, 0)), ..as_ever };
+    }
+    let least = list.min(LEAST);
+    let month = h.month && HEAD + above + least + below(true, 1) <= room;
+    let left = room - HEAD - above - below(month, 0);
+    let lines = lines(left - list);
+    Shape { month, lines, list: (left - lines as f32 * LINE).clamp(LEAST, LIST), ..as_ever }
+}
+fn calendar_height(weeks: i64, lines: usize) -> f32 {
+    34.0 + 22.0 + weeks as f32 * WEEK + 8.0 + lines as f32 * LINE + 8.0 + 40.0 + PAD - 4.0
+}
+/// Room for so many lines of the day. Beside the rest the calendar stays as high as it is.
+fn lines(st: &State, s: &Shape) -> usize {
+    if s.wide {
+        s.lines
     } else {
-        n.min(4) as f32 * 40.0
+        st.agenda(st.day).len().clamp(1, s.lines)
     }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
-    let mut y = PAD + 50.0 + 12.0;
+    let s = shape(st, ctx);
+    let mut y = 0.0;
     if h.media && st.track.is_some() {
-        y += 116.0 + 10.0;
+        y += MEDIA;
     }
     if h.timer {
-        y += 52.0 + 10.0;
+        y += TIMER;
     }
     if tab(st).is_some() {
-        y += 36.0 + 10.0 + LIST + 10.0;
+        y += TABS + s.list;
     }
+    let mut below = 0.0;
     if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
+        below = calendar_height(if s.month { st.weeks().1 } else { 1 }, lines(st, &s));
+        if st.not_added().is_some() {
+            below += WHY;
+        }
     }
-    (W, y.min(ctx.h - 24.0))
+    let (w, y) = if s.wide { (WIDE, below.max(y + PAD - 10.0)) } else { (W, y + below) };
+    (w, (HEAD + y).min(ctx.h - 24.0))
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -77,6 +128,12 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
+    let shape = shape(st, ui.ctx);
+    let mut beside = a;
+    if shape.wide {
+        a = beside.cut_left(W - 2.0 * PAD);
+        beside.cut_left(GAP);
+    }
     if h.media && st.track.is_some() {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
@@ -100,7 +157,7 @@ pub fn draw(ui: &mut Ui) {
             .collect();
         ui.segments(a.cut_top(36.0), &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
+        let mut list = a.cut_top(if shape.wide { a.h } else { shape.list });
         a.cut_top(10.0);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
@@ -127,7 +184,7 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     if h.calendar {
-        calendar(ui, a);
+        calendar(ui, if shape.wide { beside } else { a }, &shape);
     }
 }
 
@@ -504,12 +561,23 @@ pub fn body(ui: &mut Ui) {
     }
 }
 
-fn calendar(ui: &mut Ui, mut a: Rect) {
+/// When it is, as it looks from this day.
+fn when(st: &State, p: &Planned) -> String {
+    if p.all_day {
+        tr("All day").to_string()
+    } else if p.start < st.day.at(0) {
+        format!("– {}", st.clock(minutes(p.end)))
+    } else {
+        st.clock(minutes(p.start))
+    }
+}
+
+fn calendar(ui: &mut Ui, mut a: Rect, shape: &Shape) {
     let (st, c) = (ui.st, ui.c);
-    let monday = st.cfg.general.week_starts_monday;
+    let month = shape.month;
     let today = st.today();
     let mut head = a.cut_top(34.0);
-    let step = |n: i64| Act::Day(if st.month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
+    let step = |n: i64| Act::Day(if month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Later"), step(1));
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), step(-1));
     if st.day != today {
@@ -518,19 +586,23 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     let title = smooth_core::i18n::month_year(st.day);
     let w = ui.p.measure(&title, 14.0, 600) + 34.0;
     let mut t = head.cut_left(w);
-    ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(st.month);
-    ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
+    // Without the room for a month there is nothing to choose.
+    if month == st.cfg.home.month {
+        ui.spot(t.inset(-4.0, 3.0), tr("Whole month"), 9.0, Act::Month).role = Role::Toggle(month);
+        ui.p.icon(g::DOWN, t.cut_right(20.0), 10.0, c.dim);
+    }
     ui.text(&title, t, 14.0, 600, c.text);
 
-    let first = if st.month { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
+    let (first, weeks) = if month { st.weeks() } else { (st.day.week_start(st.cfg.general.week_starts_monday), 1) };
     let names = a.cut_top(22.0).columns(7, 4.0);
     for (i, r) in names.into_iter().enumerate() {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
     }
-    for week in 0..weeks(st) {
-        for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
-            let d = first.add((week * 7 + i) as i64);
+    for week in 0..weeks {
+        for (i, r) in a.cut_top(WEEK).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
+            let d = first.add(week * 7 + i as i64);
             let on = d == st.day;
+            let other = month && d.m != st.day.m;
             let q = r.center(36.0, 36.0);
             if on {
                 ui.p.fill(q, 12.0, c.accent);
@@ -539,46 +611,189 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
             }
             let col = if on {
                 c.on_accent
-            } else if st.month && d.m != st.day.m {
+            } else if other {
                 c.faint
             } else {
                 c.text
             };
             ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
-            for k in 0..st.agenda(d).len().min(3) {
-                let n = st.agenda(d).len().min(3) as f32;
-                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
+            let plans = st.agenda(d);
+            let n = plans.len().min(DOTS);
+            let dot = if on { c.on_accent } else { c.accent.alpha(if other { 0.45 } else { 1.0 }) };
+            for k in 0..n {
+                ui.p.circle(q.cx() + (k as f32 - (n as f32 - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, dot);
             }
-            ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
+            let s = ui.spot(q, &long_date(d), 12.0, Act::Day(d));
+            s.role = Role::Radio(on);
+            s.detail = plans.iter().take(DOTS).map(|p| p.title.as_str()).collect::<Vec<_>>().join(", ");
         }
     }
     a.cut_top(8.0);
     let list = st.agenda(st.day);
+    let mut b = a.cut_top(lines(st, shape) as f32 * LINE);
     if list.is_empty() {
-        ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
+        ui.text(tr("Nothing planned"), b.cut_top(LINE).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
-    for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
-        let mut r = a.cut_top(40.0).inset(0.0, 2.0);
+    // One of them may have gone since somebody turned to these.
+    let from = if st.further < list.len() { st.further } else { 0 };
+    let page = &list[from..list.len().min(from + shape.lines)];
+    let time = page.iter().map(|p| ui.p.measure(&when(st, p), 12.5, 600).ceil() + 10.0).fold(62.0, f32::max);
+    for (i, p) in page.iter().enumerate() {
+        let mut r = b.cut_top(LINE).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
-        let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
-        let past = if all_day { st.day < today } else { *end.max(start) < st.now };
+        let past = if p.all_day { st.day < today } else { p.end.max(p.start) < st.now };
+        let when = when(st, p);
+        let s = ui.spot(r, &format!("{when}. {}", p.title), 11.0, p.open.clone().map_or(Act::None, Act::Ask));
+        s.detail = p.place.clone();
+        if p.open.is_none() {
+            (s.role, s.glow) = (Role::Text, None);
+        }
         ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
         r.cut_left(18.0);
-        let when = if all_day { tr("All day").to_string() } else { clock(minutes(*start), st.h24()) };
-        ui.text(&when, r.cut_left(62.0), 12.5, 600, c.dim);
-        if let Some(k) = own {
-            ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
+        ui.text(&when, r.cut_left(time), 12.5, 600, c.dim);
+        let delete = p.own.map(Act::EventDelete).or_else(|| p.delete.clone().map(Act::Ask));
+        if let Some(act) = delete {
+            ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), act).detail = p.title.clone();
         }
-        if i == 3 && list.len() > 4 {
-            ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
+        // The way to the others stands in the last line.
+        if i + 1 == page.len() && list.len() > shape.lines {
+            let next = from + page.len();
+            let q = r.cut_right(44.0).center(38.0, 26.0);
+            if next < list.len() {
+                let more = format!("+{}", list.len() - next);
+                ui.button(q, None, &more, Kind::Normal, Act::Further(next)).label = format!("{more} {}", tr("more"));
+            } else {
+                ui.icon_button(q.center(26.0, 26.0), g::BACK, tr("Back"), Act::Further(0));
+            }
         }
-        let w = ui.p.measure(title, 13.0, 400).min(r.w);
-        ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
-        if !place.is_empty() && r.w - w > 60.0 {
-            ui.text(place, rect(r.x + w + 10.0, r.y, r.w - w - 18.0, r.h), 12.0, 400, c.faint);
+        let r = rect(r.x, r.y, r.w - 8.0, r.h);
+        let w = ui.p.measure(&p.title, 13.0, 400).min(r.w);
+        ui.text(&p.title, r, 13.0, 400, if past { c.dim } else { c.text });
+        if !p.place.is_empty() && r.w - w > 60.0 {
+            ui.text(&p.place, rect(r.x + w + 10.0, r.y, r.w - w - 10.0, r.h), 12.0, 400, c.faint);
         }
     }
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
-    ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+    let field = a.cut_top(40.0);
+    ui.field(field, Field::Agenda, &hint.replace("13:00", &st.clock(13 * 60)), Some(g::ADD), 13.0);
+    if let Some(why) = st.not_added() {
+        ui.text(why, rect(field.x + 14.0, field.bottom() + 2.0, field.w - 14.0, 16.0), 11.5, 400, c.bad);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mantel_protocol::json;
+    use smooth_core::config::Config;
+    use smooth_core::date::Date;
+    use smooth_core::ext::News;
+
+    fn state(events: usize) -> State {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Config::default(), look);
+        // Six weeks, from Monday on.
+        st.day = Date::new(2026, 8, 31);
+        st.now = st.day.at(600);
+        st.track = Some(smooth_platform::media::Track {
+            app: String::new(),
+            title: "Northern Lights".into(),
+            artist: String::new(),
+            cover: None,
+            playing: false,
+            position: 0.0,
+            duration: 0.0,
+            at: std::time::Instant::now(),
+            can_next: false,
+            can_prev: false,
+            can_seek: false,
+            sources: 1,
+        });
+        st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+        let all: Vec<_> = (0..events).map(|i| json!({ "id": i.to_string(), "title": format!("Event {i}"), "start": format!("2026-08-31T1{i}:00"), "end": format!("2026-08-31T1{i}:30"), "action": { "command": "open" }, "delete": { "command": "delete" } })).collect();
+        st.ext.hear(News::Days("demo".into(), smooth_core::days::read(&json!({ "from": "2026-08-01", "until": "2026-10-01", "events": all }))));
+        st
+    }
+    fn on(w: f32, h: f32) -> Ctx {
+        Ctx { apps: 4, monitor: 0, w, h }
+    }
+
+    #[test]
+    fn everything_fits_on_the_screen() {
+        for (w, h, wide, month) in
+            [(1920.0, 1080.0, false, true), (1366.0, 768.0, true, true), (1536.0, 864.0, true, true), (900.0, 1000.0, false, true), (800.0, 768.0, false, false), (1280.0, 500.0, true, false)]
+        {
+            for (events, media) in [(0, true), (2, false), (9, true)] {
+                let mut st = state(events);
+                st.track.take_if(|_| !media);
+                let s = shape(&st, on(w, h));
+                assert_eq!((s.wide, s.month), (wide, month), "{w} {h}");
+                let full = calendar_height(if s.month { 6 } else { 1 }, lines(&st, &s));
+                let (sw, sh) = size(&st, on(w, h));
+                assert!(sw <= w - 24.0 && sh <= h - 24.0, "{w} {h}: {sw} {sh}");
+                let music = if media { MEDIA } else { 0.0 };
+                let above = if s.wide { 0.0 } else { music + TIMER + TABS + s.list };
+                assert!(sh + 0.1 >= HEAD + above + full, "{w} {h}, {events} events: something is cut off");
+            }
+        }
+        // A week is as low as it was before, and without the calendar nothing is beside anything.
+        let mut st = state(0);
+        st.cfg.home.month = false;
+        assert_eq!(size(&st, on(1920.0, 1080.0)), (W, HEAD + MEDIA + TIMER + TABS + LIST + calendar_height(1, 1)));
+        st.cfg.home.calendar = false;
+        assert_eq!(size(&st, on(1366.0, 768.0)).0, W);
+        // Room for why an event could not be added.
+        let mut st = state(9);
+        let high = size(&st, on(1920.0, 1080.0)).1;
+        st.ext.hear(News::Days("demo".into(), smooth_core::days::read(&json!({ "from": "2026-08-01", "until": "2026-10-01", "events": [], "add": { "command": "add" } }))));
+        let low = size(&st, on(1920.0, 1080.0)).1;
+        assert_eq!(high - low, (LINES - 1) as f32 * LINE);
+        st.drafts.insert(Field::Agenda, smooth_core::edit::TextBox::new("lunch 13:00"));
+        let ask = st.send_event().unwrap();
+        st.event_sent(&ask, &mantel_protocol::Outcome::unavailable("There is no internet."));
+        assert_eq!(size(&st, on(1920.0, 1080.0)).1 - low, WHY);
+    }
+
+    #[test]
+    fn all_events_of_a_day_can_be_reached_opened_and_deleted() {
+        use smooth_compose::Gfx;
+        use windows::Win32::System::WinRT::*;
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let mut st = state(9);
+        let out = |st: &State| {
+            let ctx = on(1366.0, 768.0);
+            let (w, h) = size(st, ctx);
+            let mut out = Out::default();
+            gfx.offscreen(w as u32, h as u32, 1.0, |p| {
+                let mut ui = Ui::new(p, st, ctx);
+                draw(&mut ui);
+                out = ui.out;
+            })
+            .unwrap();
+            out
+        };
+        let mut met = vec![];
+        for left in [Some("+5 more"), Some("+1 more"), None] {
+            let o = out(&st);
+            let asks = |c: &str| o.spots.iter().filter_map(|s| if let Act::Ask(a) = &s.act { (a.command == c).then(|| a.label.clone()) } else { None }).collect::<Vec<_>>();
+            assert_eq!(asks("delete"), asks("open").iter().map(|t| format!("Delete: {t}")).collect::<Vec<_>>());
+            met.extend(asks("open"));
+            let further = o.spots.iter().find(|s| matches!(s.act, Act::Further(_))).unwrap();
+            assert_eq!(further.label, left.unwrap_or("Back"));
+            let Act::Further(n) = further.act else { panic!() };
+            st.further = n;
+        }
+        assert_eq!((met, st.further), ((0..9).map(|i| format!("Event {i}")).collect(), 0));
+
+        // Dots can be heard, too, and every day of the six weeks is there.
+        let o = out(&st);
+        let days: Vec<_> = o.spots.iter().filter(|s| matches!(s.role, Role::Radio(_)) && matches!(s.act, Act::Day(_))).collect();
+        assert_eq!((days.len(), days.iter().filter(|d| !d.detail.is_empty()).count()), (42, 1));
+        assert!(o.spots.iter().all(|s| !s.label.is_empty()));
+    }
 }

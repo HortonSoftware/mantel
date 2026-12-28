@@ -72,8 +72,14 @@
       "input": { "type": "object", "required": ["calendar", "id"], "additionalProperties": false, "properties": { "calendar": { "type": "string" }, "id": { "type": "string" } } },
       "destructive": true,
       "sensitive": true
+    },
+    {
+      "name": "look_days",
+      "about": "Tells what is in the calendars from one day to before another, such as 2026-12-01 and 2027-01-01.",
+      "input": { "type": "object", "required": ["from", "until"], "additionalProperties": false, "properties": { "from": { "type": "string", "maxLength": 10 }, "until": { "type": "string", "maxLength": 10 } } },
+      "sensitive": true
     }
   ],
-  "events": [{ "name": "items", "about": "What it shows in the bar." }],
+  "events": [{ "name": "items", "about": "What it shows in the bar." }, { "name": "days", "about": "What is in the calendars, for the calendar of the bar." }],
   "needs": [{ "what": "network", "why": "To talk to Google." }]
 }

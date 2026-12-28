@@ -64,7 +64,7 @@ pub fn command(e: &Engine, name: &str, input: &Value) -> Option<Outcome> {
         "mark_unread" => done(e.read_mail(id, false)),
         "archive" => done(e.archive(id)),
         "open_mail" => done(e.open(e.with(|s| s.inbox.mails.iter().find(|m| m.id == id).map(|m| mail_page(s.kept.owner.as_deref(), &m.thread))))),
-        "open_event" => done(e.open(e.with(|s| s.calendars.get(must("calendar"))?.events.get(id)?.link.clone()))),
+        "open_event" => done(e.open(e.with(|s| s.event(must("calendar"), id)?.link.clone()))),
         "open_task" => done(e.open(e.with(|s| s.lists.get(must("list"))?.tasks.get(id)?.link.clone()))),
         "tick_task" => done(e.set_task(must("list"), id, Some(input["value"] == true), None, None)),
         "add_task" => text("due").map(day).transpose().and_then(|due| e.add_task(text("list"), must("title"), due)).map(|id| json!({ "id": id })),
@@ -83,6 +83,8 @@ pub fn command(e: &Engine, name: &str, input: &Value) -> Option<Outcome> {
         }),
         "change_event" => done(moment("start").and_then(|start| e.set_event(must("calendar"), id, text("title"), start, moment("end")?))),
         "delete_event" => done(e.delete_event(must("calendar"), id)),
+        // This one may ask Google, see `call`.
+        "look_days" => e.look_days(must("from"), must("until")),
         _ => return None,
     }))
 }
@@ -131,6 +133,15 @@ impl Handler for Side {
                         Ok(false) => Outcome::failed("not_withdrawn", "Signed out here, but Google could not be told. Remove Mantel at myaccount.google.com/connections."),
                         Err(No(code, text)) => Outcome::failed(code, text),
                     });
+                });
+            }
+            // This one, too.
+            "look_days" => {
+                let engine = self.engine.clone();
+                std::thread::spawn(move || {
+                    if let Some(o) = command(&engine, "look_days", &call.input) {
+                        reply.finish(o);
+                    }
                 });
             }
             name => reply.finish(command(&self.engine, name, &call.input).unwrap_or_else(|| Outcome::failed(code::UNKNOWN_COMMAND, "Google has no such command."))),

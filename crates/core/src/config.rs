@@ -243,6 +243,8 @@ pub struct Home {
     pub todo: bool,
     pub notifications: bool,
     pub calendar: bool,
+    /// All of the month, or only a week of it.
+    pub month: bool,
     pub focus_minutes: i64,
 }
 
@@ -372,7 +374,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, month: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {
@@ -542,6 +544,16 @@ mod tests {
         c.alerts.cards = false;
         let text = toml::to_string_pretty(&c).unwrap();
         assert!(!text.contains("in_pill") && !Config::parse(&text).alerts.cards);
+    }
+
+    #[test]
+    fn the_calendar_shows_the_month_unless_the_week_was_chosen() {
+        let old = "[home]\nmedia = false\nfocus_minutes = 40\n";
+        let mut c = Config::parse(old);
+        assert!(c.home.month && Config::default().home.month && !c.home.media && c.home.focus_minutes == 40);
+        assert!(Config::parse(include_str!("../defaults.toml")).home.month);
+        c.home.month = false;
+        assert!(!Config::parse(&toml::to_string_pretty(&c).unwrap()).home.month);
     }
 
     #[test]
