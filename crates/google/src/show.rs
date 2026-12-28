@@ -1,6 +1,8 @@
-//! What the bar gets: one island, one panel, and notices.
+//! What the bar gets: one island, one panel with the mail and the day side by side, and notices.
 
-use crate::engine::{mail_notice, Phase, State, Trouble};
+use crate::engine::{event_notice, mail_notice, Ahead, Phase, State, Trouble};
+use crate::letter::{pieces, Letter, Stage, MOST_TEXT};
+use crate::mail::MOST_SHOWN;
 use crate::outbox::{Part as Of, PARTS};
 use crate::when::*;
 use mantel_protocol::item::*;
@@ -9,6 +11,10 @@ use mantel_protocol::json;
 pub const ISLAND: &str = "island";
 pub const PANEL: &str = "panel";
 const MOST_ROWS: usize = 30;
+const MOST_TASKS: usize = 100;
+/// In bytes: what events and tasks may take of the items, and what is left free for what stands around the lists.
+const DAY_ROOM: usize = 70 * 1024;
+const SPARE: usize = 8 * 1024;
 
 fn text(text: impl Into<String>, role: TextRole) -> Part {
     Part::Text { text: text.into(), role }
@@ -18,6 +24,31 @@ fn glyph(name: &str) -> Option<Mark> {
 }
 fn button(label: &str, role: ButtonRole, action: Action) -> Part {
     Part::Button { label: label.into(), icon: None, role, press: Press::Action(action) }
+}
+fn sign(label: &str, icon: &str, action: Action) -> Part {
+    Part::Button { label: label.into(), icon: glyph(icon), role: ButtonRole::Normal, press: Press::Action(action) }
+}
+fn plain_note(text: &str) -> Part {
+    Part::Note { text: text.into(), role: Tone::Neutral }
+}
+fn loading() -> Part {
+    Part::Progress { level: Level::Unknown, label: "Loading".into() }
+}
+fn size<T: serde::Serialize>(v: &T) -> usize {
+    serde_json::to_vec(v).map_or(0, |v| v.len())
+}
+/// Leaves out what does not fit into so many bytes, and all that comes after it. True if there was such.
+fn fit(parts: &mut Vec<Part>, mut room: usize) -> bool {
+    let fits = |p: &&Part| {
+        let long = size(*p) + 1;
+        let yes = long <= room;
+        room = room.saturating_sub(long);
+        yes
+    };
+    let keep = parts.iter().take_while(fits).count();
+    let cut = keep < parts.len();
+    parts.truncate(keep);
+    cut
 }
 fn note(text: impl Into<String>) -> Part {
     Part::Note { text: text.into(), role: Tone::Warning }
@@ -79,8 +110,8 @@ pub fn items(s: &State, now: u64, zone: Zone) -> Items {
             }
             parts.push(button("Set up", if known { ButtonRole::Normal } else { ButtonRole::Primary }, Action::new("set_up")));
         }
-        let sign = if matches!(s.phase, Phase::Expired | Phase::BadClient) { "warning" } else { "calendar" };
-        all.insert(ISLAND.into(), island(vec![mark(sign, Some("Google, not signed in"))]));
+        let glyph = if matches!(s.phase, Phase::Expired | Phase::BadClient) { "warning" } else { "calendar" };
+        all.insert(ISLAND.into(), island(vec![mark(glyph, Some("Google, not signed in"))]));
         all.insert(PANEL.into(), panel(parts));
         return all;
     }
@@ -88,7 +119,6 @@ pub fn items(s: &State, now: u64, zone: Zone) -> Items {
     let today = zone.day(now);
     let events = s.events(zone);
     let (mails, unread) = s.mails();
-    let tasks = s.tasks();
 
     // The island: how many unread, and what comes next today.
     let mut parts = Vec::new();
@@ -109,7 +139,42 @@ pub fn items(s: &State, now: u64, zone: Zone) -> Items {
     }
     all.insert(ISLAND.into(), island(parts));
 
-    // The panel.
+    // The panel comes last: with a long mail it takes all the room that is left.
+    notices(s, &mut all, &mails, now, zone);
+    let on = |of: Of| s.allows(of) && !matches!(s.pace(of).trouble, Some(Trouble::NotAllowed | Trouble::NotOn));
+    let (mail, dated) = (on(Of::Mail), on(Of::Calendar) || on(Of::Tasks));
+    let mut sections = Vec::new();
+    if dated || !mail {
+        sections.push(day(s, on(Of::Calendar), on(Of::Tasks), now, zone));
+    }
+    if mail {
+        let used = size(&all) + sections.iter().map(size).sum::<usize>();
+        let room = MAX_ITEMS_BYTES.saturating_sub(used + SPARE);
+        sections.insert(
+            0,
+            match &s.letter {
+                Some(l) => letter(l, now, zone, room),
+                None => inbox(s, now, zone, room),
+            },
+        );
+    }
+    let who = s.kept.owner.clone().unwrap_or_else(|| "Google".into());
+    let account = Part::Row(Row { id: "account".into(), title: who, icon: glyph("person"), parts: vec![button("Sign out", ButtonRole::Normal, Action::new("sign_out"))], ..Row::default() });
+    if let Some(last) = sections.last_mut().filter(|l| l.id == "day" || s.letter.is_none()) {
+        last.parts.push(account);
+    }
+    let main = &mut sections[0];
+    main.main = true;
+    // An open mail is not the place for what is wrong elsewhere.
+    if !mail || s.letter.is_none() {
+        main.parts.splice(0..0, troubles(s, zone));
+    }
+    all.insert(PANEL.into(), panel(sections.into_iter().map(Part::Section).collect()));
+    all
+}
+
+/// What is wrong, and what the person can do about it.
+fn troubles(s: &State, zone: Zone) -> Vec<Part> {
     let mut parts = Vec::new();
     if !s.line || s.unreachable > 0 {
         parts.push(note("Offline"));
@@ -126,66 +191,179 @@ pub fn items(s: &State, now: u64, zone: Zone) -> Items {
             None => {}
         }
     }
+    if PARTS.iter().any(|p| s.allows(*p) && s.pace(*p).trouble == Some(Trouble::NotOn)) {
+        parts.push(button("Switch on", ButtonRole::Primary, Action::new("switch_on")));
+    }
     if PARTS.iter().any(|p| !s.allows(*p) || s.pace(*p).trouble == Some(Trouble::NotAllowed)) && s.asking.is_none() {
         parts.push(button("Sign in again", ButtonRole::Normal, Action::new("sign_in")));
     }
+    parts
+}
 
+/// The time of today, or a day.
+fn short(at: u64, now: u64, zone: Zone) -> String {
+    if zone.day(at) == zone.day(now) {
+        zone.clock(at)
+    } else {
+        day_name(zone.day(at), zone.day(now))
+    }
+}
+
+fn inbox(s: &State, now: u64, zone: Zone, room: usize) -> Section {
+    let mut parts = Vec::new();
+    for t in s.talks() {
+        let (m, which) = (t.mail, json!({ "id": t.id }));
+        let read = if t.unread {
+            sign("Mark read", "mail-open", Action::with("mark_read", json!({ "id": t.id, "conversation": true })))
+        } else {
+            sign("Mark unread", "mail", Action::with("mark_unread", json!({ "id": m.id })))
+        };
+        parts.push(Part::Row(Row {
+            id: format!("talk-{}", t.id),
+            title: if t.count > 1 { format!("{} ({})", m.from, t.count) } else { m.from.clone() },
+            detail: Some(m.subject.clone()),
+            text: (!m.text.is_empty()).then(|| m.text.clone()),
+            aside: Some(short(m.time, now, zone)),
+            strong: t.unread,
+            parts: vec![read, sign("Archive", "archive", Action::with("archive", which.clone()))],
+            action: Some(Action::with("open_letter", which)),
+            ..Row::default()
+        }));
+    }
+    let nothing = parts.is_empty();
+    let full = fit(&mut parts, room);
+    let coming = s.line && s.unreachable == 0 && s.pace(Of::Mail).trouble.is_none();
+    if !s.inbox.looked {
+        parts.extend(coming.then(loading));
+    } else if s.inbox.asked < s.want && coming {
+        parts.push(loading());
+    } else if !full && s.want < MOST_SHOWN && (s.inbox.more || s.inbox.talks.len() > s.want) {
+        parts.push(button("Older", ButtonRole::Normal, Action::new("older")));
+    } else if nothing {
+        parts.push(text("No mail", TextRole::Caption));
+    }
+    Section { id: "inbox".into(), title: "Inbox".into(), parts, ..Section::default() }
+}
+
+fn letter(l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
+    let which = json!({ "id": l.thread });
+    let gmail = || sign("Open in Gmail", "open", Action::with("open_mail", which.clone()));
+    let mut parts = Vec::new();
+    match l.stage {
+        Stage::Loading => parts.extend([loading(), gmail()]),
+        Stage::Failed(why) => parts.extend([note(why), button("Try again", ButtonRole::Primary, Action::with("open_letter", which.clone())), gmail()]),
+        Stage::Here => {
+            parts.push(sign("Archive", "archive", Action::with("archive", which.clone())));
+            parts.extend(l.pages.first().map(|p| sign("Mark unread", "mail", Action::with("mark_unread", json!({ "id": p.mail.id })))));
+            parts.push(gmail());
+        }
+    }
+    let mut left = MOST_TEXT;
+    for p in &l.pages {
+        let (m, open) = (&p.mail, l.open.contains(&p.mail.id));
+        let today = zone.day(m.time) == zone.day(now);
+        parts.push(Part::Row(Row {
+            id: format!("letter-{}", m.id),
+            title: m.from.clone(),
+            detail: (!m.address.is_empty() && m.address != m.from).then(|| m.address.clone()),
+            text: (!open && !m.text.is_empty()).then(|| m.text.clone()),
+            aside: Some(if today { zone.clock(m.time) } else { format!("{}, {}", short(m.time, now, zone), zone.clock(m.time)) }),
+            action: (l.pages.len() > 1).then(|| Action::with("unfold", json!({ "id": m.id }))),
+            ..Row::default()
+        }));
+        if !open {
+            continue;
+        }
+        if !p.files.is_empty() {
+            parts.push(text(format!("Attached: {}", p.files.join(", ")), TextRole::Caption));
+        }
+        let (all, used, cut) = pieces(&p.text, left);
+        left -= used;
+        if all.is_empty() && !cut && !p.cut {
+            parts.push(text("No text", TextRole::Caption));
+        }
+        parts.extend(all.into_iter().map(|t| Part::Prose { text: t.text, links: t.links }));
+        if cut || p.cut {
+            parts.extend([plain_note("The rest is in Gmail."), gmail()]);
+        }
+    }
+    if fit(&mut parts, room) {
+        parts.extend([plain_note("The rest is in Gmail."), gmail()]);
+    } else if l.more {
+        parts.extend([plain_note("Earlier mails are in Gmail."), gmail()]);
+    }
+    Section { id: format!("mail-{}", l.thread), title: l.title.clone(), back: Some(Action::new("close_letter")), parts, ..Section::default() }
+}
+
+/// What is on today, and the tasks.
+fn day(s: &State, calendar: bool, tasks: bool, now: u64, zone: Zone) -> Section {
+    let today = zone.day(now);
+    let mut parts = Vec::new();
     let (from, to) = (zone.midnight(today), zone.midnight(today + 1));
-    let still = |a: &&crate::engine::Ahead| {
+    let still = |a: &Ahead| {
         let (start, end) = (a.event.start.begins(zone), a.event.end.begins(zone));
         // An event without length is over once it has begun.
         !a.event.declined && start < to && end > from && end.max(start + 1) > now
     };
-    let ahead: Vec<_> = events.iter().filter(still).take(MOST_ROWS).collect();
-    if !ahead.is_empty() {
-        parts.push(text("Today", TextRole::Heading));
-    }
-    for a in ahead {
+    for a in s.events(zone).into_iter().filter(still).take(MOST_ROWS) {
         let e = &a.event;
         parts.push(Part::Row(Row {
-            id: crate::engine::event_notice(&a.calendar, &e.id),
+            id: event_notice(&a.calendar, &e.id),
             title: e.title.clone(),
             detail: Some(span(e.start, e.end, today, zone)),
             icon: glyph("calendar"),
-            parts: Vec::new(),
             action: e.link.is_some().then(|| Action::with("open_event", json!({ "calendar": a.calendar, "id": e.id }))),
+            ..Row::default()
         }));
     }
-    if !tasks.is_empty() {
-        parts.push(text("Tasks", TextRole::Heading));
+    let title = if calendar || !tasks { "Today" } else { "Tasks" };
+    if tasks {
+        if calendar {
+            parts.push(text("Tasks", TextRole::Heading));
+        }
+        // Before the lists are here, there is nowhere to add it to.
+        if !s.lists.is_empty() {
+            parts.push(Part::Field { id: "new-task".into(), label: "Add a task".into(), action: Action::new("add_task") });
+        }
+        let mut all = s.tasks();
+        all.truncate(MOST_TASKS);
+        let mut lists: Vec<_> = s.lists.iter().collect();
+        lists.sort_by_key(|l| l.1.place);
+        for (id, list) in &lists {
+            let mut own = all.iter().filter(|t| t.list == **id).map(|t| task(t, today)).peekable();
+            if lists.len() > 1 && own.peek().is_some() && !list.name.is_empty() {
+                parts.push(text(list.name.clone(), TextRole::Heading));
+            }
+            parts.extend(own);
+        }
+        // Their list is gone, or not here yet.
+        parts.extend(all.iter().filter(|t| !s.lists.contains_key(&t.list)).map(|t| task(t, today)));
     }
-    for t in tasks.iter().take(MOST_ROWS) {
-        let which = json!({ "list": t.list, "id": t.id });
-        parts.push(Part::Row(Row {
-            id: format!("task-{}", t.id),
-            title: t.task.title.clone(),
-            detail: t.task.due.map(|d| day_name(d, today)),
-            icon: None,
-            parts: vec![Part::Switch { label: format!("{} done", t.task.title), on: t.done, action: Action::with("tick_task", which.clone()) }],
-            action: t.task.link.is_some().then(|| Action::with("open_task", which)),
-        }));
-    }
-    if !mails.is_empty() {
-        parts.push(text("Unread", TextRole::Heading));
-    }
-    for m in &mails {
-        let which = json!({ "id": m.id });
-        let small = |label: &str, g: &str, command: &str| Part::Button { label: label.into(), icon: glyph(g), role: ButtonRole::Normal, press: Press::Action(Action::with(command, which.clone())) };
-        parts.push(Part::Row(Row {
-            id: mail_notice(&m.id),
-            title: m.from.clone(),
-            detail: Some(m.subject.clone()),
-            icon: None,
-            parts: vec![small("Mark read", "mail-open", "mark_read"), small("Archive", "archive", "archive")],
-            action: Some(Action::with("open_mail", which.clone())),
-        }));
-    }
-    let who = s.kept.owner.clone().unwrap_or_else(|| "Google".into());
-    parts.push(Part::Row(Row { id: "account".into(), title: who, icon: glyph("person"), parts: vec![button("Sign out", ButtonRole::Normal, Action::new("sign_out"))], ..Row::default() }));
-    all.insert(PANEL.into(), panel(parts));
+    fit(&mut parts, DAY_ROOM);
+    Section { id: "day".into(), title: title.into(), parts, ..Section::default() }
+}
 
-    notices(s, &mut all, &mails, now, zone);
-    all
+fn task(t: &crate::engine::Todo, today: i64) -> Part {
+    let which = json!({ "list": t.list, "id": t.id });
+    let edit = Edit {
+        id: format!("task-{}", t.id),
+        label: "Task".into(),
+        text: t.task.title.clone(),
+        action: Action::with("change_task", which.clone()),
+        parts: vec![
+            Part::Day { label: "Day".into(), day: t.task.due.map(write_day), action: Action::with("set_task_day", which.clone()) },
+            button("Delete", ButtonRole::Danger, Action::with("delete_task", which.clone())),
+        ],
+    };
+    Part::Row(Row {
+        id: format!("task-{}", t.id),
+        title: t.task.title.clone(),
+        detail: t.task.due.map(|d| day_name(d, today)),
+        check: Some(Check { on: t.done, action: Action::with("tick_task", which) }),
+        // What is done is only there to take the tick back.
+        edit: (!t.done).then_some(edit),
+        ..Row::default()
+    })
 }
 
 fn notices(s: &State, all: &mut Items, mails: &[&crate::mail::Mail], now: u64, zone: Zone) {
@@ -249,5 +427,19 @@ fn notices(s: &State, all: &mut Items, mails: &[&crate::mail::Mail], now: u64, z
             dismiss: hide(id),
         };
         all.insert(id.clone(), Item::Notice(notice));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_does_not_fit_is_left_out_from_there_on() {
+        let all = ["short", &"long".repeat(100), "short"].map(plain_note).to_vec();
+        let mut parts = all.clone();
+        assert!(!fit(&mut parts, 1000) && parts == all);
+        assert!(fit(&mut parts, 300));
+        assert_eq!(parts, all[..1]);
     }
 }

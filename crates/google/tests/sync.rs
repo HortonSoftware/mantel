@@ -76,7 +76,8 @@ fn a_forgotten_past_leads_to_a_full_look() {
     }
     t.later(900);
     // 410 for the calendar and 404 for the mail. What is gone is gone, and what has come is still told.
-    assert_eq!(t.titles(), ["Tea", "Sam Reed"]);
+    assert_eq!(t.titles(), ["Tea", "Sam Reed", "Sam Reed"]);
+    assert_eq!(t.rows().iter().map(|r| r.strong).collect::<Vec<_>>(), [false, true, false]);
     assert_eq!(t.notices().into_keys().collect::<Vec<_>>(), ["mail-m2"]);
 }
 

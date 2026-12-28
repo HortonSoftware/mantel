@@ -44,6 +44,15 @@ fn day(text: &str) -> Result<i64, No> {
     read_day(text).ok_or(No(code::BAD_INPUT, "A day is written like 2026-12-27."))
 }
 
+/// The same for one that can be taken away.
+fn due(text: &str) -> Result<Due, No> {
+    if text.is_empty() {
+        Ok(Due::Never)
+    } else {
+        day(text).map(Due::On)
+    }
+}
+
 /// All that is done at once. None: there is no such command.
 pub fn command(e: &Engine, name: &str, input: &Value) -> Option<Outcome> {
     let text = |key: &str| input[key].as_str();
@@ -60,22 +69,26 @@ pub fn command(e: &Engine, name: &str, input: &Value) -> Option<Outcome> {
         }
         "refresh" => done(e.refresh()),
         "hide" => done(e.hide(id)),
+        "mark_read" if input["conversation"] == true => done(e.read_talk(id)),
         "mark_read" => done(e.read_mail(id, true)),
-        "mark_unread" => done(e.read_mail(id, false)),
+        "mark_unread" => done(e.mark_unread(id)),
         "archive" => done(e.archive(id)),
-        "open_mail" => done(e.open(e.with(|s| s.inbox.mails.iter().find(|m| m.id == id).map(|m| mail_page(s.kept.owner.as_deref(), &m.thread))))),
+        "open_mail" => done(e.open(e.with(|s| s.thread_of(id).map(|t| mail_page(s.kept.owner.as_deref(), &t))))),
+        // The text comes later, see [`Side::call`].
+        "open_letter" => done(e.open_letter(id)),
+        "close_letter" => {
+            e.close_letter();
+            Ok(Value::Null)
+        }
+        "unfold" => done(e.unfold(id)),
+        "older" => done(e.older()),
+        "switch_on" => done(e.switch_on()),
         "open_event" => done(e.open(e.with(|s| s.calendars.get(must("calendar"))?.events.get(id)?.link.clone()))),
         "open_task" => done(e.open(e.with(|s| s.lists.get(must("list"))?.tasks.get(id)?.link.clone()))),
         "tick_task" => done(e.set_task(must("list"), id, Some(input["value"] == true), None, None)),
-        "add_task" => text("due").map(day).transpose().and_then(|due| e.add_task(text("list"), must("title"), due)).map(|id| json!({ "id": id })),
-        "change_task" => {
-            let due = match text("due") {
-                None => Ok(None),
-                Some("") => Ok(Some(Due::Never)),
-                Some(d) => day(d).map(|d| Some(Due::On(d))),
-            };
-            done(due.and_then(|due| e.set_task(must("list"), id, None, text("title"), due)))
-        }
+        "add_task" => text("due").map(day).transpose().and_then(|due| e.add_task(text("list"), text("title").unwrap_or(must("value")), due)).map(|id| json!({ "id": id })),
+        "change_task" => done(text("due").map(due).transpose().and_then(|due| e.set_task(must("list"), id, None, text("title").or(text("value")), due))),
+        "set_task_day" => done(due(must("value")).and_then(|due| e.set_task(must("list"), id, None, None, Some(due)))),
         "delete_task" => done(e.delete_task(must("list"), id)),
         "add_event" => moment("start").and_then(|start| {
             let start = start.ok_or(No(code::BAD_INPUT, "It needs a start."))?;
@@ -132,6 +145,12 @@ impl Handler for Side {
                         Err(No(code, text)) => Outcome::failed(code, text),
                     });
                 });
+            }
+            // Gmail is asked on a thread of its own: neither the next click nor a turn that is under way has to be waited for.
+            "open_letter" => {
+                reply.finish(command(&self.engine, "open_letter", &call.input).unwrap_or(Outcome::Cancelled));
+                let engine = self.engine.clone();
+                std::thread::spawn(move || engine.read_letter());
             }
             name => reply.finish(command(&self.engine, name, &call.input).unwrap_or_else(|| Outcome::failed(code::UNKNOWN_COMMAND, "Google has no such command."))),
         }

@@ -8,7 +8,7 @@ use mantel_google::http::{read_query, Method, Request, Web, WinHttp};
 use mantel_google::module::run_by;
 use mantel_google::sign::{challenge, Places};
 use mantel_google::when::{now, read_time, write_time, Zone};
-use mantel_protocol::item::{self, Item, Items, Notice, Part, Row};
+use mantel_protocol::item::{self, Item, Items, Notice, Part, Row, Section};
 use mantel_protocol::{json, Hub, Manifest, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{Read, Write};
@@ -45,6 +45,19 @@ pub struct Mail {
     pub labels: BTreeSet<String>,
     pub subject: String,
     pub time: u64,
+    pub from: String,
+    /// What is in it: a part with parts.
+    pub payload: Value,
+}
+
+/// A part of a mail with this in it.
+pub fn part(kind: &str, text: &str) -> Value {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let sign = |c: &[u8]| {
+        let n = c.iter().enumerate().fold(0u32, |n, (i, b)| n | (*b as u32) << (16 - 8 * i));
+        (0..=c.len()).map(move |i| SIGNS[(n >> (18 - 6 * i) & 63) as usize] as char).collect::<String>()
+    };
+    json!({ "mimeType": kind, "filename": "", "headers": [], "body": { "data": text.as_bytes().chunks(3).map(sign).collect::<String>() } })
 }
 
 pub struct Google {
@@ -112,8 +125,17 @@ impl Google {
     pub fn reply(&mut self, id: &str, thread: &str, subject: &str) {
         let v = self.next();
         let labels = ["INBOX", "UNREAD"].map(String::from).into();
-        self.mails.insert(id.into(), Mail { thread: thread.into(), labels, subject: subject.into(), time: self.now.load(Ordering::SeqCst) });
+        self.mails.insert(
+            id.into(),
+            Mail { thread: thread.into(), labels, subject: subject.into(), time: self.now.load(Ordering::SeqCst), from: "\"Sam Reed\" <sam@example.com>".into(), payload: Value::Null },
+        );
         self.history.push((v, json!({ "id": v.to_string(), "messagesAdded": [{ "message": { "id": id, "threadId": thread } }] })));
+    }
+    /// The same, with something in it.
+    pub fn write(&mut self, id: &str, thread: &str, from: &str, payload: Value) {
+        self.reply(id, thread, "Harbour plan");
+        let m = self.mails.get_mut(id).unwrap();
+        (m.from, m.payload) = (from.into(), payload);
     }
     pub fn label(&mut self, id: &str, add: &[&str], remove: &[&str]) {
         let v = self.next();
@@ -135,6 +157,19 @@ impl Google {
     /// How often something was asked since the last time.
     pub fn count(&self, start: &str) -> usize {
         self.log.iter().filter(|l| l.starts_with(start)).count()
+    }
+
+    fn message(&self, id: &str, format: Option<&str>) -> Value {
+        let m = &self.mails[id];
+        let mut v = json!({ "id": id, "threadId": m.thread, "labelIds": m.labels, "internalDate": m.time.to_string(), "snippet": "Tides &amp; boats" });
+        if format != Some("minimal") {
+            v["payload"] = json!({ "headers": [{ "name": "From", "value": m.from }, { "name": "Subject", "value": m.subject }] });
+        }
+        if format == Some("full") {
+            mantel_protocol::events::apply(&mut v["payload"], &m.payload);
+            v["payload"]["headers"] = json!([{ "name": "From", "value": m.from }, { "name": "Subject", "value": m.subject }]);
+        }
+        v
     }
 
     // --- the interface ---
@@ -184,18 +219,12 @@ impl Google {
                 let most: usize = get("maxResults").unwrap().parse().unwrap();
                 (200, json!({ "messages": all.iter().take(most).map(|m| json!({ "id": m.0, "threadId": m.1.thread })).collect::<Vec<_>>() }))
             }
-            ("GET", ["gmail", "v1", "users", "me", "messages", id]) => match self.mails.get(*id) {
-                None => error(404, "notFound"),
-                Some(m) => {
-                    let mut v = json!({ "id": id, "threadId": m.thread, "labelIds": m.labels, "internalDate": m.time.to_string(), "snippet": "Tides &amp; boats" });
-                    if get("format") == Some("metadata") {
-                        v["payload"] = json!({ "headers": [{ "name": "From", "value": "\"Sam Reed\" <sam@example.com>" }, { "name": "Subject", "value": m.subject }] });
-                    }
-                    (200, v)
-                }
+            ("GET", ["gmail", "v1", "users", "me", "messages", id]) => match self.mails.contains_key(*id) {
+                false => error(404, "notFound"),
+                true => (200, self.message(id, get("format"))),
             },
             ("GET", ["gmail", "v1", "users", "me", "threads", id]) => {
-                let all: Vec<Value> = self.mails.iter().filter(|m| m.1.thread == *id).map(|m| json!({ "id": m.0, "labelIds": m.1.labels, "internalDate": m.1.time.to_string() })).collect();
+                let all: Vec<Value> = self.mails.iter().filter(|m| m.1.thread == *id).map(|m| self.message(m.0, get("format"))).collect();
                 if all.is_empty() {
                     return error(404, "notFound");
                 }
@@ -556,11 +585,37 @@ impl Test {
         assert!(found.is_empty(), "{found:?}");
         items
     }
-    pub fn panel(&self) -> Vec<Part> {
+    fn whole_panel(&self) -> Vec<Part> {
         match self.items().remove("panel") {
             Some(Item::Panel(p)) => p.parts,
             _ => panic!("no panel"),
         }
+    }
+    pub fn sections(&self) -> Vec<Section> {
+        self.whole_panel().into_iter().filter_map(|p| if let Part::Section(s) = p { Some(s) } else { None }).collect()
+    }
+    /// The one that the panel is for.
+    pub fn main(&self) -> Section {
+        self.sections().into_iter().find(|s| s.main).expect("no main section")
+    }
+    /// What is in the panel, without the sections: first the day, then the mail.
+    pub fn panel(&self) -> Vec<Part> {
+        self.whole_panel().into_iter().rev().flat_map(|p| if let Part::Section(s) = p { s.parts } else { vec![p] }).collect()
+    }
+    /// The button with this label in the main section is clicked.
+    pub fn click(&self, label: &str) -> Value {
+        let press = self.main().parts.into_iter().find_map(|p| if let Part::Button { label: l, press, .. } = p { (l == label).then_some(press) } else { None });
+        let Some(item::Press::Action(a)) = press else { panic!("no button {label}") };
+        self.ok(&a.command, a.input)
+    }
+    /// The conversation is clicked, and its text is there when this returns.
+    pub fn open(&self, id: &str) {
+        self.ok("open_letter", json!({ "id": id }));
+        self.engine.read_letter();
+    }
+    /// All that can be read of the open mails.
+    pub fn text(&self) -> String {
+        self.main().parts.into_iter().filter_map(|p| if let Part::Prose { text, .. } = p { Some(text) } else { None }).collect()
     }
     pub fn rows(&self) -> Vec<Row> {
         self.panel().into_iter().filter_map(|p| if let Part::Row(r) = p { Some(r) } else { None }).filter(|r| r.id != "account").collect()
