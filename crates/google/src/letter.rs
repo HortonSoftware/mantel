@@ -103,15 +103,28 @@ struct Found {
     cut: bool,
 }
 
+/// Whether the subject says that somebody hands a mail on. Then that mail is what it is about, and Outlook marks it like one that is
+/// answered. Some of these mean an answer elsewhere, which then shows more than it has to.
+fn forwarded(subject: &str) -> bool {
+    const WORDS: &[&str] = &["fw", "fwd", "wg", "tr", "vs", "vb", "vl", "rv", "enc", "i", "pd", "doorst", "tov", "i\u{307}lt", "ilt", "fs", "пересл", "転送", "转发", "轉寄", "轉發", "전달"];
+    let mut s = subject.trim_start();
+    // What companies and lists put before it.
+    while let Some((_, rest)) = s.strip_prefix('[').and_then(|s| s.split_once(']')) {
+        s = rest.trim_start();
+    }
+    s.split_once([':', '：']).is_some_and(|(w, _)| WORDS.contains(&w.trim().to_lowercase().as_str()))
+}
+
 fn page(v: &Value, reply: bool) -> Option<Page> {
+    let mail = mail::read(v)?;
     let mut found = Found::default();
-    let texts = texts(&v["payload"], reply, 0, &mut found);
+    let texts = texts(&v["payload"], reply && !forwarded(&mail.subject), 0, &mut found);
     let more = found.files.len().saturating_sub(MOST_FILES);
     found.files.truncate(MOST_FILES);
     if more > 0 {
         found.files.push(format!("{more} more"));
     }
-    Some(Page { mail: mail::read(v)?, text: join(texts), files: found.files, cut: found.cut })
+    Some(Page { mail, text: join(texts), files: found.files, cut: found.cut })
 }
 
 fn blank(t: &Text) -> bool {
@@ -157,11 +170,11 @@ fn texts(p: &Value, reply: bool, deep: usize, found: &mut Found) -> Vec<(bool, T
     };
     let bytes = unbase64(data);
     let text = String::from_utf8_lossy(&bytes);
-    vec![(html, if html { prose::from_html(&text) } else { prose::from_plain(if reply { unquoted(&text) } else { &text }) })]
+    vec![(html, if html { prose::from_html(&text, reply) } else { prose::from_plain(&text, reply) })]
 }
 
 fn join(all: Vec<(bool, Text)>) -> Text {
-    let mut out = Text { text: String::new(), links: Vec::new() };
+    let mut out = Text::default();
     let mut long = 0;
     for (_, t) in all {
         if long > 0 {
@@ -170,36 +183,10 @@ fn join(all: Vec<(bool, Text)>) -> Text {
         }
         out.links.extend(t.links.into_iter().map(|l| ProseLink { from: l.from + long, to: l.to + long, link: l.link }));
         long += t.text.chars().count();
+        out.left_out |= t.left_out;
         out.text.push_str(&t.text);
     }
     out
-}
-
-/// Without the lines at the end that begin with ">", and the one above them that says who wrote them.
-fn unquoted(text: &str) -> &str {
-    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let whole = lines.len();
-    let quote = |l: &&str| l.starts_with('>') || l.trim().is_empty();
-    while lines.last().is_some_and(quote) {
-        lines.pop();
-    }
-    let end = |l: &[&str]| l.iter().map(|l| l.len()).sum::<usize>();
-    if !text[end(&lines)..].lines().any(|l| l.starts_with('>')) || lines.is_empty() {
-        return text;
-    }
-    // "On Dec 27, Ola wrote:". Long ones are broken into two lines.
-    if lines.len() < whole && lines.last().is_some_and(|l| l.trim_end().ends_with(':')) {
-        lines.pop();
-        if lines.last().is_some_and(|l| l.starts_with("On ")) {
-            lines.pop();
-        }
-    }
-    let kept = &text[..end(&lines)];
-    if kept.trim().is_empty() {
-        text
-    } else {
-        kept
-    }
 }
 
 /// The alphabet for addresses, and the usual one as well.
@@ -246,7 +233,7 @@ pub fn pieces(t: &Text, most: usize) -> (Vec<Text>, usize, bool) {
         }
         here.retain(|l| l.from < to);
         let links = here.into_iter().map(|l| ProseLink { from: l.from - at, to: l.to.min(to) - at, link: l.link.clone() }).collect();
-        let piece = Text { text: chars[at..to].iter().collect(), links };
+        let piece = Text { text: chars[at..to].iter().collect(), links, left_out: false };
         if !blank(&piece) {
             out.push(piece);
         }
@@ -288,10 +275,12 @@ mod tests {
     }
 
     #[test]
-    fn a_quote_at_the_end_is_left_out() {
-        assert_eq!(unquoted("Yes.\r\n\r\nOn Sunday, Ola\r\n<ola@example.com> wrote:\r\n> Noon?\r\n>\r\n> Ola\r\n"), "Yes.\r\n\r\n");
-        for text in ["Yes.\n> Noon?\nNo.\n", "Yes.\n", "", "> Noon?\n", "On Sunday Ola wrote:\n> Noon?\n"] {
-            assert_eq!(unquoted(text), text);
+    fn a_mail_that_is_handed_on_is_known_by_its_subject() {
+        for s in ["Fwd: Plan", "FW: Plan", "WG: Plan", "TR : Plan", "RV: Plan", "[External] Fw: Plan", "转发：Plan"] {
+            assert!(forwarded(s), "{s}");
+        }
+        for s in ["Re: Fwd: Plan", "AW: Plan", "Plan", "Forward: the plan", "Harbour plan: Fwd", "[Harbour] Plan", ""] {
+            assert!(!forwarded(s), "{s}");
         }
     }
 
@@ -299,17 +288,17 @@ mod tests {
     fn a_long_text_comes_in_pieces_with_its_links() {
         let link = |from: usize, to: usize| ProseLink { from, to, link: "https://harbour.example/".into() };
         let line = format!("{}\n", "\u{e9}".repeat(99));
-        let t = Text { text: line.repeat(450), links: vec![link(100, 105), link(25_000, 25_005), link(44_990, 44_999)] };
+        let t = Text { text: line.repeat(450), links: vec![link(100, 105), link(25_000, 25_005), link(44_990, 44_999)], left_out: false };
         let (p, used, cut) = pieces(&t, MOST_TEXT);
         assert_eq!((p.len(), used, cut), (3, 45_000, false));
         assert_eq!(p.iter().map(|p| p.text.as_str()).collect::<String>(), t.text);
         assert_eq!((p[1].links[0].from, p[2].links[0].to), (5000, 4999));
         // Without lines, a link moves on as a whole, and the end tears it.
-        let t = Text { text: "a".repeat(30_000), links: vec![link(19_995, 20_005), link(20_995, 21_005)] };
+        let t = Text { text: "a".repeat(30_000), links: vec![link(19_995, 20_005), link(20_995, 21_005)], left_out: false };
         let (p, used, cut) = pieces(&t, 21_000);
         assert_eq!((p.len(), p[0].text.len(), used, cut), (2, 19_995, 21_000, true));
         assert_eq!(p[1].links, [link(0, 10), link(1000, 1005)]);
-        let t = Text { text: "a ".repeat(500), links: (0..500).map(|i| link(2 * i, 2 * i + 1)).collect() };
+        let t = Text { text: "a ".repeat(500), links: (0..500).map(|i| link(2 * i, 2 * i + 1)).collect(), left_out: false };
         assert_eq!(pieces(&t, 1000).0.iter().map(|p| p.links.len()).collect::<Vec<_>>(), [200, 200, 100]);
     }
 }

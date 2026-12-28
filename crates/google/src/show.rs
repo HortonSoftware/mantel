@@ -285,6 +285,8 @@ fn letter(l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
         parts.extend(all.into_iter().map(|t| Part::Prose { text: t.text, links: t.links }));
         if cut || p.cut {
             parts.extend([plain_note("The rest is in Gmail."), gmail()]);
+        } else if p.text.left_out {
+            parts.push(text("Earlier text is in Gmail.", TextRole::Caption));
         }
     }
     if fit(&mut parts, room) {
