@@ -2,7 +2,8 @@
 //! page says is believed. `smooth-platform`'s `webview` shows it.
 use crate::{rect, Rect};
 use mantel_protocol::item::{host, MAX_LINK};
-use mantel_protocol::page::{PagePicture, PageText, MAX_PAGE, MAX_PAGE_PICTURE, MAX_PAGE_PICTURES, MAX_PAGE_TAGS};
+use mantel_protocol::page::{PagePicture, PageText, MAX_PAGE_PICTURE, MAX_PAGE_PICTURES};
+pub use mantel_protocol::page::{MAX_PAGE, MAX_PAGE_TAGS};
 use mantel_protocol::site::{fools, site};
 use serde::Deserialize;
 
