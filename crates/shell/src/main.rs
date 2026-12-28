@@ -86,7 +86,11 @@ fn main() {
             }
         }
         "--adopt" => end(install::adopt(std::path::Path::new(arg(1))).map(|said| said.iter().for_each(|s| println!("{s}")))),
-        "--forget" => end(install::forget(arg(1) == "all")),
+        "--forget" => {
+            // What it goes by is in the folder that may be deleted now.
+            smooth_platform::banners::restore();
+            end(install::forget(arg(1) == "all"))
+        }
         "--mantel-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),

@@ -69,7 +69,11 @@ pub fn draw(ui: &mut Ui) {
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
-        if i < 9 {
+        if on {
+            // The one that the pointer is on, or the keys. In the place of the number, which it does not need.
+            let x = t.cut_right(24.0).center(24.0, 24.0);
+            ui.icon_button(x, g::CLOSE, &format!("{} {}", tr("Close"), win.title), Act::CloseWindow(*hwnd));
+        } else if i < 9 {
             ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
         }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
@@ -100,17 +104,20 @@ mod tests {
         }
         let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
         let (w, h) = size(&st, ctx);
-        let mut shown = vec![];
+        let (mut shown, mut acts) = (vec![], vec![]);
         let gfx = smooth_compose::Gfx::new().unwrap();
         gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
             p.inner(rect(0.0, 0.0, w, h), |p| {
                 let mut ui = Ui::new(p, &st, ctx);
                 draw(&mut ui);
                 shown = ui.out.thumbs.iter().map(|t| t.0).collect();
+                acts = ui.out.spots.iter().map(|s| s.act.clone()).collect();
             })
         })
         .unwrap();
         assert_eq!(shown, [1, 2]);
+        // The chosen one can be closed, and the button lies over its tile.
+        assert!(matches!(acts[..], [Act::Window(1), Act::CloseWindow(1), Act::Window(2)]));
     }
 
     #[test]

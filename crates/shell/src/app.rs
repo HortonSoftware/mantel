@@ -33,7 +33,7 @@ use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
 use smooth_platform::webview::Web;
-use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
+use smooth_platform::{audio, banners, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -1634,6 +1634,7 @@ impl App {
                 // Nothing to show, so nobody should have to do without the real one.
                 keys::stop();
                 tray::stop();
+                banners::restore();
                 guard::give_back(Duration::ZERO);
             }
         }
@@ -1670,7 +1671,20 @@ impl App {
             self.say(win::smooth_has_it(), "");
         }
         self.take_over();
+        self.popups();
         self.dirty |= topic::ALL;
+    }
+    /// Windows shows no popups for what comes out as a card here, and shows them again when it does not.
+    fn popups(&self) {
+        if self.run.trial || self.run.hands_off {
+            return;
+        }
+        let a = &self.st.cfg.alerts;
+        if a.cards && a.only_ours && self.st.cfg.reads_notifications() && !self.st.notes_denied && !self.only_looks() {
+            banners::hide(self.st.notes.iter().map(|n| n.aumid.as_str()));
+        } else {
+            banners::restore();
+        }
     }
     fn take_keys(&self) {
         let g = &self.st.cfg.general;
@@ -2330,6 +2344,7 @@ impl App {
                 }
             }
         }
+        self.popups();
         self.dirty |= topic::NOTES;
     }
     /// The same for what modules tell. `from`: whose items came.
@@ -2655,6 +2670,10 @@ impl App {
             self.take_over();
             self.look_around();
         }
+        let p = |c: &Config| (c.alerts.cards, c.alerts.only_ours, c.reads_notifications());
+        if p(&was) != p(&now) {
+            self.popups();
+        }
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
@@ -2742,6 +2761,7 @@ impl App {
         self.pages.end(&mut self.st.paper, &self.modules);
         self.screens.clear();
         if !self.run.trial {
+            banners::restore();
             guard::give_back(Duration::from_secs(2));
             // Only here: this is the person quitting, not a crash and not the end of the session.
             self.core.quit(&self.modules);

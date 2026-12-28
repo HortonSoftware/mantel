@@ -165,6 +165,7 @@ impl App {
                 self.switch_all.retain(|x| *x != h);
                 self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
                 self.dirty |= topic::ALL;
+                // One that asks something first is still there.
                 self.after(Tick::Windows, 200);
             }
 

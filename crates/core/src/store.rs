@@ -126,7 +126,7 @@ pub fn forget(dir: &Path) {
 
 /// Mantel is removed with its settings. Core and the modules keep theirs in the same folder; those are not the bar's to delete.
 pub fn erase(dir: &Path) {
-    for f in ["config", "todos", "events", "stash", "screen", "claude", "claude-line", "taskbar", "crash", "update", "timer", "cards", "met"] {
+    for f in ["config", "todos", "events", "stash", "screen", "claude", "claude-line", "taskbar", "banners", "crash", "update", "timer", "cards", "met"] {
         // With the copies of what could not be read, and what a power cut left half written.
         for end in ["toml", "json", "txt", "broken.toml", "bad", "tmp"] {
             let _ = std::fs::remove_file(dir.join(format!("{f}.{end}")));
@@ -151,6 +151,7 @@ mod tests {
             "stash.json",
             "screen.tmp",
             "taskbar.txt",
+            "banners.txt",
             "claude-line.txt",
             "crash.txt",
             "cards.json",
