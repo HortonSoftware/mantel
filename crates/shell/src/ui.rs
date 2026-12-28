@@ -132,6 +132,8 @@ pub struct Spot {
     pub row: u64,
     /// The rest of the place before it, such as the second line of a link. The keyboard passes over it.
     pub rest: bool,
+    /// It lies on a page, which is white.
+    pub paper: bool,
     /// Not drawn at the moment. The pointer goes through it; the keyboard and screen readers find it.
     pub unseen: bool,
 }
@@ -204,6 +206,8 @@ pub struct Out {
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+    /// The page of a mail that goes here.
+    pub page: Option<crate::paper::Sheet>,
     /// Items of modules that can be seen here.
     pub items: Vec<mantel_protocol::message::ItemRef>,
 }
@@ -283,6 +287,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             pic: None,
             row: 0,
             rest: false,
+            paper: false,
             unseen: false,
         });
         self.out.spots.last_mut().unwrap()

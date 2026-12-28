@@ -2,6 +2,7 @@
 //! `inline` lays parts out in a line, for islands, the pill and the ends of rows; `tall` below each other, for panels,
 //! tabs and the grown pill.
 use super::bar::{percent, Flow};
+use crate::paper::{Key, Sheet, Stage, ROOM};
 use crate::state::*;
 use crate::ui::*;
 use mantel_protocol::glyph::find as glyph;
@@ -618,6 +619,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
                 self.chips(&parts[..1]);
                 1
             }
+            Part::Prose { page: Some(page), .. } if self.shows(page) => self.page(parts, page),
             Part::Prose { text, links, .. } => {
                 self.prose(text, links);
                 1
@@ -801,6 +803,59 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
                 ui.button(a.cut_top(30.0), None, tr("No day"), Kind::Quiet, act(String::new()));
             }
         });
+    }
+    /// Whether this is the page to show. There is one at a time, the first that is found.
+    fn shows(&self, page: &Action) -> bool {
+        fn first(parts: &[Part]) -> Option<&Action> {
+            parts.iter().find_map(|p| match p {
+                Part::Prose { page, .. } => page.as_ref(),
+                Part::Section(s) => first(&s.parts),
+                _ => None,
+            })
+        }
+        let (e, at) = (&self.st.ext, self.at);
+        let more = || e.activity().filter(|a| a.0 == *at).map(|a| &a.1.more);
+        let parts = e.panel(at).map(|p| &p.parts).or_else(|| e.tab(at).map(|t| &t.parts)).or_else(more);
+        parts.and_then(|p| first(p)).is_some_and(|p| std::ptr::eq(p, page))
+    }
+    /// The page in place of its text, and of the texts right after it, which are the rest of the same. Returns how many parts that were.
+    fn page(&mut self, parts: &[Part], page: &Action) -> usize {
+        let text = |p: &Part| if let Part::Prose { text, .. } = p { text.clone() } else { String::new() };
+        let n = 1 + parts[1..].iter().take_while(|p| matches!(p, Part::Prose { page: None, .. })).count();
+        let paper = self.st.paper.as_ref().filter(|p| p.key.is(self.module, page));
+        let r = rect(self.x, self.y, self.w, paper.map_or(ROOM, |p| p.high()));
+        let key = Key { module: self.module.into(), page: page.clone() };
+        self.draw(|ui| ui.out.page = Some(Sheet { key, r }));
+        match paper.map(|p| &p.stage) {
+            Some(Stage::Failed) => {
+                if let Part::Prose { text, links, .. } = &parts[0] {
+                    self.prose(text, links);
+                }
+                return 1;
+            }
+            Some(Stage::There(look)) => {
+                self.take(r.h);
+                self.say(r, &parts[..n].iter().map(text).collect::<Vec<_>>().join("\n"));
+                self.draw(|ui| {
+                    for l in &look.links {
+                        for (i, s) in l.spots.iter().enumerate() {
+                            let s = ui.spot(s.offset(r.x, r.y), &l.label, 5.0, Act::Url(l.link.clone()));
+                            s.tip = Some(l.site.clone());
+                            (s.rest, s.paper) = (i > 0, true);
+                        }
+                    }
+                });
+                if look.cut {
+                    self.y += GAP + 3.0;
+                    self.next(&[Part::Note { text: tr("The rest is not shown here.").into(), role: Tone::Neutral }]);
+                }
+            }
+            Some(Stage::Loading(_)) | None => {
+                self.next(&[Part::Progress { level: Level::Unknown, label: tr("Loading").into() }]);
+                self.y = self.y.max(r.bottom());
+            }
+        }
+        n
     }
     /// Text to read. Only the lines in sight are drawn.
     fn prose(&mut self, text: &str, links: &[ProseLink]) {
@@ -1721,6 +1776,74 @@ mod tests {
         assert!(lines.between(2000.0, 2480.0).len() <= 25 && lines.between(-500.0, -10.0).len() <= 1 && lines.between(1e6, 2e6).is_empty());
         let empty = gfx.shared.lines("a\n\n\nb", PROSE, 528.0, PROSE_LINE, &[]);
         assert_eq!(empty.height(), PROSE_LINE * 4.0);
+    }
+
+    /// A mail with a page: its text in two parts, and something below.
+    fn paged(gfx: &Gfx, stage: Option<Stage>) -> (State, What) {
+        let page = json!({ "command": "read_page", "input": { "id": "a" } });
+        let row = |id: &str| json!({ "part": "row", "id": id, "title": id, "aside": "4:00 PM" });
+        let parts = json!([row("a"), { "part": "prose", "text": "The first words", "page": page }, { "part": "prose", "text": "and the rest" }, row("b"), { "part": "prose", "text": "Another mail", "page": { "command": "read_page", "input": { "id": "b" } } }]);
+        let mut one = section("mail:1", true, parts);
+        one["back"] = json!({ "command": "inbox" });
+        let (mut st, w) = panel(json!([one, section("tasks", false, json!([]))]));
+        let key = Key { module: "demo".into(), page: Action::with("read_page", json!({ "id": "a" })) };
+        st.paper = stage.map(|s| crate::paper::Paper::made(gfx, key, s));
+        (st, w)
+    }
+
+    #[test]
+    fn a_page_that_fails_leaves_the_text() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let look = |stage: Option<Stage>| {
+            let (st, w) = paged(&gfx, stage);
+            let (p, o) = whole(&gfx, &st, &w, (1920.0, 1080.0)).2.remove(0);
+            let sheet = o.page.clone().unwrap();
+            assert!(sheet.r.w == 528.0 && sheet.key.page.input["id"] == "a", "one page at a time, the first");
+            (p.total, o.spots.iter().map(|s| s.label.clone()).collect::<Vec<_>>())
+        };
+        let other = ["b", "Another mail"];
+        // Nobody has asked yet, or it is on its way: no text that goes away again.
+        let (low, said) = look(None);
+        assert_eq!(said, ["a", "Loading", other[0], other[1]]);
+        assert_eq!(look(Some(Stage::Loading(0.0))), (low, said.clone()));
+        assert_eq!(look(Some(Stage::Loading(900.0))), (low + 900.0 - ROOM, said), "its room is kept");
+        let (_, said) = look(Some(Stage::Failed));
+        assert_eq!(said, ["a", "The first words", "and the rest", other[0], other[1]]);
+        // One that is cut says so, and a screen reader has all of the text.
+        let page = |cut| Some(Stage::There(smooth_core::page::Look { high: 1000.0, cut, links: vec![] }));
+        assert_eq!(look(page(false)), (low + 1000.0 - ROOM, ["a", "The first words\nand the rest", other[0], other[1]].map(String::from).to_vec()));
+        assert_eq!(look(page(true)).1[2], "The rest is not shown here.");
+    }
+
+    #[test]
+    fn links_of_a_page_are_spots() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let link = |label: &str, spots: Vec<Rect>| smooth_core::page::Link { link: format!("https://harbour.example/{label}"), site: "harbour.example".into(), label: label.into(), spots };
+        let two = vec![rect(400.0, 300.0, 120.0, 20.0), rect(0.0, 320.0, 80.0, 20.0)];
+        let look = smooth_core::page::Look { high: 1000.0, cut: false, links: vec![link("plan", vec![rect(20.0, 40.0, 60.0, 18.0)]), link("two", two)] };
+        let (st, w) = paged(&gfx, Some(Stage::There(look)));
+        let (p, o) = whole(&gfx, &st, &w, (1920.0, 1080.0)).2.remove(0);
+        let at = o.page.clone().unwrap().r;
+        let links: Vec<_> = o.spots.iter().filter(|s| s.paper).collect();
+        assert_eq!(links.iter().map(|s| (s.label.as_str(), s.rest)).collect::<Vec<_>>(), [("plan", false), ("two", false), ("two", true)]);
+        assert_eq!(links[0].r, rect(at.x + 20.0, at.y + 40.0, 60.0, 18.0));
+        for s in &links {
+            assert!(matches!(&s.act, Act::Url(l) if *l == format!("https://harbour.example/{}", s.label)) && s.tip.as_deref() == Some("harbour.example") && s.role == Role::Button);
+            assert!(s.r.right() <= p.area.w && s.r.bottom() <= at.bottom());
+            // What is on the text is the link, not the page around it.
+            let hit = crate::surface::on(&o.spots, s.r.cx(), s.r.cy()).unwrap();
+            assert_eq!(o.spots[hit].label, s.label);
+        }
+        assert!(crate::surface::on(&o.spots, at.x + 300.0, at.y + 600.0).is_none(), "the rest of the page does nothing");
+        assert!(o.spots.iter().filter(|s| !s.paper).all(|s| s.r.y < at.y + 1.0 || s.r.y > at.bottom()));
     }
 
     #[test]

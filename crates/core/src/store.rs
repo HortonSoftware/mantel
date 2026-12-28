@@ -119,6 +119,7 @@ pub fn forget(dir: &Path) {
         let _ = std::fs::remove_file(dir.join(f));
     }
     let _ = std::fs::remove_dir_all(dir.join("calendars"));
+    let _ = std::fs::remove_dir_all(dir.join("web"));
     // Only goes if nothing is left in it.
     let _ = std::fs::remove_dir(dir);
 }
@@ -155,6 +156,7 @@ mod tests {
             "cards.json",
             "stash/a1/Picture.png",
             "calendars/a.ics",
+            "web/a/b.dat",
         ];
         let write = |f: &&str| {
             std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();

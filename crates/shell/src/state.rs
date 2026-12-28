@@ -618,6 +618,7 @@ pub struct State {
     pub picking: Option<Picking>,
     /// The rows of modules where the pointer and the keyboard are, or 0.
     pub over: [u64; 2],
+    pub paper: Option<crate::paper::Paper>,
     pub results: Vec<Hit>,
     pub looking: smooth_core::looking::Looking,
     /// The last files that came: with words that begin so, and with those letters somewhere else. The next letter chooses among them.
@@ -734,6 +735,7 @@ impl State {
             sent: Default::default(),
             picking: None,
             over: [0; 2],
+            paper: None,
             results: vec![],
             looking: Default::default(),
             near: vec![],

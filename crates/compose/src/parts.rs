@@ -221,6 +221,80 @@ impl Marquee {
 /// `scroller` moves the strips, `y` is the strip's place on it, `view` and `total` are heights.
 pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32, total: f32, soft: f32) -> Result<()> {
     let c = &gfx.compositor;
+    let g = fading(c, scroller, view, total, soft)?;
+    let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector2(0, -s.Offset.Y - {y})")))?;
+    e.SetReferenceParameter(h!("s"), scroller)?;
+    g.StartAnimation(h!("Offset"), &e)?;
+    let b = c.CreateMaskBrush()?;
+    b.SetSource(strip.brush())?;
+    b.SetMask(&g)?;
+    strip.visual.SetBrush(&b)
+}
+/// The same for something that is no picture of ours, with round corners. It stays out of the tree, in a visual as large as the view, and
+/// this shows it. Clips and shapes have steps in their corners there, so the corners are a small picture in the mask.
+pub struct SoftView {
+    pub visual: SpriteVisual,
+    scroller: Visual,
+    paper: SpriteVisual,
+    corners: CompositionNineGridBrush,
+    ink: Layer,
+}
+impl SoftView {
+    /// `size` of the view. Everything is in pixels.
+    pub fn new(gfx: &Rc<Gfx>, inside: &ContainerVisual, scroller: &Visual, size: (f32, f32), total: f32, soft: f32) -> Result<SoftView> {
+        let c = &gfx.compositor;
+        let size = v2(size.0, size.1);
+        let seen = |v: &Visual| -> Result<CompositionSurfaceBrush> {
+            v.SetSize(size)?;
+            let s = c.CreateVisualSurface()?;
+            s.SetSourceVisual(v)?;
+            s.SetSourceSize(size)?;
+            let b = c.CreateSurfaceBrushWithSurface(&s)?;
+            // Dot by dot, or text gets blurred.
+            b.SetStretch(CompositionStretch::None)?;
+            b.SetHorizontalAlignmentRatio(0.0)?;
+            b.SetVerticalAlignmentRatio(0.0)?;
+            Ok(b)
+        };
+        let (corners, fade) = (c.CreateNineGridBrush()?, c.CreateMaskBrush()?);
+        let (paper, mask) = (c.CreateSpriteVisual()?, c.CreateContainerVisual()?);
+        let g = fading(c, scroller, size.Y, total, soft)?;
+        fade.SetSource(&corners)?;
+        fade.SetMask(&g)?;
+        paper.SetBrush(&fade)?;
+        mask.Children()?.InsertAtTop(&paper)?;
+        // The gradient stands still in the view while the paper moves.
+        let e = c.CreateExpressionAnimationWithExpression(h!("Vector2(0, -p.Offset.Y)"))?;
+        e.SetReferenceParameter(h!("p"), &paper)?;
+        g.StartAnimation(h!("Offset"), &e)?;
+        let b = c.CreateMaskBrush()?;
+        b.SetSource(&seen(&inside.cast()?)?)?;
+        b.SetMask(&seen(&mask.cast()?)?)?;
+        let visual = c.CreateSpriteVisual()?;
+        visual.SetSize(size)?;
+        visual.SetBrush(&b)?;
+        Ok(SoftView { visual, scroller: scroller.clone(), paper, corners, ink: gfx.layer()? })
+    }
+    /// `v` goes there on the scroller, and only what is on it can be seen.
+    pub fn place(&self, v: &Visual, r: Rect, radius: f32) -> Result<()> {
+        let c = v.Compositor()?;
+        let q = radius.ceil();
+        let side = 2.0 * q + 2.0;
+        self.ink.paint(side, side, 1.0, |p| p.fill(p.area(), radius, Color::WHITE))?;
+        self.ink.stretch()?;
+        self.corners.SetSource(self.ink.brush())?;
+        self.corners.SetInsets(q)?;
+        for v in [v, &self.paper.cast::<Visual>()?] {
+            let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({}, {} + s.Offset.Y, 0)", r.x, r.y)))?;
+            e.SetReferenceParameter(h!("s"), &self.scroller)?;
+            v.SetSize(v2(r.w, r.h))?;
+            v.StartAnimation(h!("Offset"), &e)?;
+        }
+        Ok(())
+    }
+}
+/// Clear at the ends of the view behind which there is more.
+fn fading(c: &Compositor, scroller: &Visual, view: f32, total: f32, soft: f32) -> Result<CompositionLinearGradientBrush> {
     let g = c.CreateLinearGradientBrush()?;
     g.SetMappingMode(CompositionMappingMode::Absolute)?;
     g.SetStartPoint(v2(0.0, 0.0))?;
@@ -241,11 +315,7 @@ pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32
         }
         g.ColorStops()?.Append(&s)?;
     }
-    g.StartAnimation(h!("Offset"), &expr(format!("Vector2(0, -s.Offset.Y - {y})"))?)?;
-    let b = c.CreateMaskBrush()?;
-    b.SetSource(strip.brush())?;
-    b.SetMask(&g)?;
-    strip.visual.SetBrush(&b)
+    Ok(g)
 }
 
 /// The blinking line in a text field.

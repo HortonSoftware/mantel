@@ -24,8 +24,8 @@ windows-core.workspace = true
 windows-numerics.workspace = true
 
 [dev-dependencies]
-# A job around the bar, to see that Core is not in it.
-windows = { workspace = true, features = ["Win32_System_JobObjects"] }
+# A job around the bar, to see that Core is not in it, and pictures of windows on a hidden desktop.
+windows = { workspace = true, features = ["Win32_Storage_Xps", "Win32_System_JobObjects", "Win32_System_StationsAndDesktops"] }
 
 [build-dependencies]
 winresource = "0.1"

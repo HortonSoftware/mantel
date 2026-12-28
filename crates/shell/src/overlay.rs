@@ -844,6 +844,12 @@ impl Overlay {
         let bar = self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1);
         bar.chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()).flat_map(|s| s.page.out.items.iter().cloned()).collect()
     }
+    /// The page of a mail that belongs on this screen now.
+    pub fn page(&self) -> Option<crate::paper::Wanted> {
+        let bar = self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1);
+        let s = bar.chain([&self.pop, &self.sheet].into_iter().flatten()).find_map(|s| s.page.sheet())?;
+        Some(crate::paper::Wanted { key: s.key.clone(), window: self.input, scale: self.scale, wide: px(s.r, self.scale).w as i32 })
+    }
     pub fn island(&self, i: Island) -> Option<Rect> {
         self.bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)
     }
