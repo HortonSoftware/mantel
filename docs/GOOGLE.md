@@ -24,6 +24,12 @@ Calendar, Tasks and Gmail through your own Google project. Only the Google accou
 - **A mail** opens in the place of the inbox when you click it, and is marked as read. The newest mail of the conversation is unfolded;
   a click unfolds the others. Of a long one the 20 newest are there, and 60,000 characters at once; the rest, attachments and answering
   are in Gmail. A notice about a mail opens Gmail.
+  - Plain writing is shown as text of the bar. A mail with looks of its own (tables, pictures, colours, sizes) is a page as its sender
+    made it, up to 8 MB. That is one at a time, the last one that you unfolded; the others are text.
+  - Pictures inside a mail are there at once. Pictures from the web are off, because the sender learns from them when you read the mail
+    and your internet address. *Show pictures* fetches them for this mail until it is closed. *Always from this sender* does the same for later mails
+    with that address. Anybody can write a false sender into a mail, so this is for comfort and protects nobody.
+    `always_pictures` with `{"id": …, "value": false}` for an open mail takes it back.
 - **Today.** What is still on today or *Nothing planned*, and the tasks, by list if there are several. Tick them in the box, click one to write its title
   anew, to give it a day or to delete it. What you ticked stays until the panel is closed, so a wrong click can be taken back.
 
@@ -62,7 +68,8 @@ If Google could not be told, `sign_out` once more tries it again until Mantel en
 
 On the disk, each protected by Windows for your user: `client.dat` (client ID and secret), `account.dat` (the sign-in), and `state.dat`:
 the address of the account, how far the mail was heard, the ids of mails with a notice and of dismissed reminders, and changes that
-Google has not confirmed. Mails, events and tasks are only in memory, and the text of a mail only while it is open in the panel. There is
+Google has not confirmed. The addresses of senders whose pictures are always shown are in there as well, the last 1,000.
+Mails, events and tasks are only in memory, and the text, page and pictures of a mail only while it is open in the panel. There is
 no log.
 
 ## How it works
@@ -77,6 +84,10 @@ no log.
   sender, subject and first words cost 20 and are fetched once, for the newest mail of each conversation. The number beside a sender
   counts the mails that are in the inbox, without your own answers. Opening a conversation costs 120.
 - **Opening a mail** has a thread of its own, so it does not wait for a look that is under way.
+- **A page** goes to the bar in pieces when the bar asks for it, only for the conversation that is open. What Gmail keeps apart from the mail
+  is fetched then, up to six things at a time. A picture has at most 8 MB and all of a mail 25 MB; its first bytes have to be those of a PNG, JPEG, GIF or WebP.
+- **Pictures from the web** are fetched by the module and never by the page. It only asks for addresses that the HTML of the open mail has for
+  a picture. Links, fonts and pictures of one point are not among them.
 - **Changes made here** show at once. Each is written down before it is sent. If the answer is lost, Google is asked whether it was
   done, and only if not it is sent again, five times at most. A new event has an id from here, so it cannot come twice. A new task cannot
   have one; it is found by its name and day among those that were not there before, for which Google is asked just before it is

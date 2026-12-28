@@ -4,8 +4,9 @@ mod common;
 
 use common::*;
 use mantel_google::engine::Sight;
-use mantel_protocol::item::{Item, Part, Press, Row, MAX_ITEMS_BYTES};
-use mantel_protocol::{json, Value};
+use mantel_protocol::item::{Action, Item, Part, Press, Row, MAX_ITEMS_BYTES};
+use mantel_protocol::page::{PageAsk, PagePicture, PageText, MAX_PAGE, MAX_PAGE_PIECE};
+use mantel_protocol::{json, Outcome, Value};
 
 const OLA: &str = "Ola <ola@example.com>";
 const PER: &str = "Per <per@example.com>";
@@ -608,4 +609,266 @@ fn an_empty_day_says_so_and_a_new_one_loads() {
     t.g().event("tea22", "Tea", "19:00", "20:00");
     t.later(60);
     assert!(!says(&t, "day", "Nothing planned") && t.titles() == ["Tea"]);
+}
+
+const LETTER: &str = "<table><tr><td><h1>Harbour news</h1><p>Boats at noon</p></td></tr></table>";
+const GIF: &[u8] = b"GIF89a-made-up";
+
+/// What the bar would call for a page. There is never more than one.
+fn page_of(t: &Test) -> Option<Action> {
+    let mut all: Vec<Action> = t.main().parts.into_iter().filter_map(|p| if let Part::Prose { page, .. } = p { page } else { None }).collect();
+    assert!(all.len() <= 1, "{all:?}");
+    all.pop()
+}
+fn ask(t: &Test, page: &Action, part: Option<&str>, from: u64) -> Outcome {
+    t.command(&page.command, PageAsk { part: part.map(Into::into), from }.input(page).unwrap())
+}
+fn failed(o: Outcome) -> String {
+    match o {
+        Outcome::Failed { code, .. } => code,
+        o => panic!("{o:?}"),
+    }
+}
+/// All pieces of the page, and how many those were.
+fn whole_page(t: &Test, page: &Action) -> (String, usize) {
+    let (mut html, mut from, mut count) = (String::new(), 0, 0);
+    loop {
+        let Outcome::Ok { value } = ask(t, page, None, from) else { panic!("piece {count}") };
+        assert!(serde_json::to_vec(&value).unwrap().len() <= MAX_PAGE_PIECE);
+        let p: PageText = serde_json::from_value(value).unwrap();
+        html.push_str(&p.html);
+        count += 1;
+        match p.next {
+            Some(n) => {
+                assert!(n > from);
+                from = n;
+            }
+            None => return (html, count),
+        }
+    }
+}
+fn picture_of(t: &Test, page: &Action, part: &str) -> PagePicture {
+    match ask(t, page, Some(part), 0) {
+        Outcome::Ok { value } => serde_json::from_value(value).unwrap(),
+        o => panic!("{part}: {o:?}"),
+    }
+}
+fn inside(id: &str, body: Value) -> Value {
+    json!({ "mimeType": "image/gif", "filename": "map.gif", "headers": [{ "name": "Content-ID", "value": format!("<{id}>") }, { "name": "Content-Disposition", "value": "inline" }], "body": body })
+}
+
+#[test]
+fn a_made_up_mail_is_offered_as_a_page() {
+    let html = format!("{LETTER}<img src='cid:map@harbour'><img src='cid:far'><img src='cid:text'>");
+    let t = seen("page", |g| {
+        g.apart.insert("a1".into(), GIF.into());
+        let parts = json!([
+            part("text/html", &html),
+            inside("Map@Harbour", json!({ "data": encoded(GIF) })),
+            inside("far", json!({ "attachmentId": "a1", "size": 9 })),
+            inside("text", json!({ "data": encoded(b"<svg></svg>") }))
+        ]);
+        g.write("m1", "t-1", OLA, json!({ "mimeType": "multipart/related", "parts": parts }));
+    });
+    t.open("t-1");
+    let page = page_of(&t).unwrap();
+    assert_eq!(page, Action::with("read_page", json!({ "id": "m1" })));
+    assert!(t.text().contains("Boats at noon"), "the text is there for whoever cannot show it");
+    assert_eq!(whole_page(&t, &page), (html, 1));
+    let p = picture_of(&t, &page, "cid:map%40harbour");
+    assert_eq!((p.kind.as_str(), p.data.as_str(), p.next), ("image/gif", "R0lGODlhLW1hZGUtdXA=", None));
+    for _ in 0..2 {
+        assert_eq!(picture_of(&t, &page, "cid:far"), p);
+    }
+    assert_eq!(t.count("GET /gmail/v1/users/me/messages/m1/attachments/a1"), 1);
+    // Only what is in the mail, and only if it is what it says.
+    assert_eq!(["cid:text", "cid:none", "map.gif"].map(|n| failed(ask(&t, &page, Some(n), 0))), ["no_picture", "not_there", "not_there"]);
+    assert_eq!(failed(ask(&t, &page, None, 1 << 40)), "bad_input");
+    // Without pictures from the web there is nothing to ask about.
+    assert_eq!(labels(&t.main().parts), ["Archive", "Mark unread", "Open in Gmail"]);
+    assert_eq!(failed(t.command("show_pictures", json!({ "id": "m1" }))), "not_there");
+}
+
+#[test]
+fn a_plain_mail_stays_text() {
+    let t = seen("no-page", |g| {
+        g.write("m1", "t-1", OLA, part("text/html", "<div dir=\"ltr\" style=\"font-size:small\">Boats at <b>noon</b></div>"));
+        g.write("m2", "t-2", OLA, part("text/plain", "<table>Boats at noon</table>"));
+        g.write("m3", "t-3", OLA, part("text/html", &format!("{LETTER}{}", " ".repeat(MAX_PAGE))));
+    });
+    for id in ["t-1", "t-2", "t-3"] {
+        t.open(id);
+        assert!(page_of(&t).is_none() && t.text().contains("Boats at noon"), "{id}");
+    }
+    assert_eq!(failed(t.command("read_page", json!({ "id": "m3" }))), "not_there");
+}
+
+#[test]
+fn only_the_last_unfolded_mail_is_a_page() {
+    let t = seen("one-page", |g| {
+        for (id, html) in [("m1", LETTER), ("m2", "<p>Fine.</p>"), ("m3", LETTER)] {
+            g.now.fetch_add(1000, std::sync::atomic::Ordering::SeqCst);
+            g.write(id, "t-1", OLA, part("text/html", html));
+        }
+    });
+    t.open("t-1");
+    let which = || page_of(&t).map(|p| p.input["id"].as_str().unwrap().to_string());
+    assert_eq!(which().as_deref(), Some("m3"));
+    for (id, page) in [("m1", Some("m1")), ("m2", Some("m1")), ("m1", Some("m3")), ("m3", None)] {
+        t.ok("unfold", json!({ "id": id }));
+        assert_eq!(which().as_deref(), page, "after a click on {id}");
+    }
+}
+
+#[test]
+fn a_page_comes_in_pieces() {
+    let html = format!("{LETTER}<p title=\"{}\">", "\u{6e2f}\"\n".repeat(400_000));
+    let mut large = GIF.to_vec();
+    large.resize(2_000_000, 7);
+    let t = seen("pieces", |g| {
+        g.write("m1", "t-1", OLA, json!({ "mimeType": "multipart/related", "parts": [part("text/html", &html), inside("map", json!({ "data": encoded(&large) }))] }));
+    });
+    t.open("t-1");
+    let page = page_of(&t).unwrap();
+    let (all, count) = whole_page(&t, &page);
+    assert!(all == html && count > 2);
+    let (mut data, mut from) = (String::new(), 0);
+    loop {
+        let Outcome::Ok { value } = ask(&t, &page, Some("cid:map"), from) else { panic!("{from}") };
+        assert!(serde_json::to_vec(&value).unwrap().len() <= MAX_PAGE_PIECE);
+        let p: PagePicture = serde_json::from_value(value).unwrap();
+        assert!(p.next.is_none() || !p.data.ends_with('='), "put together they are one text");
+        data.push_str(&p.data);
+        let Some(n) = p.next.inspect(|n| assert!(*n > from)) else { break };
+        from = n;
+    }
+    assert!(mantel_google::letter::unbase64(&data) == large);
+}
+
+#[test]
+fn a_body_kept_apart_is_fetched() {
+    let apart =
+        |id: &str| json!({ "mimeType": "text/html", "filename": "", "headers": [{ "name": "Content-Type", "value": "text/html; charset=\"iso-8859-1\"" }], "body": { "attachmentId": id, "size": 9 } });
+    let html = format!("{LETTER}<p>Bl\u{e5}</p><img src='https://pics.example/a.gif'>");
+    let t = seen("apart", |g| {
+        g.apart.insert("a1".into(), html.chars().map(|c| c as u8).collect());
+        g.write("m1", "t-1", OLA, apart("a1"));
+        g.write("m2", "t-2", OLA, json!({ "mimeType": "multipart/alternative", "parts": [part("text/plain", "Only words"), apart("gone")] }));
+    });
+    t.open("t-1");
+    let page = page_of(&t).unwrap();
+    assert_eq!((t.text().as_str(), t.notes()), ("Tides & boats", vec!["The rest is in Gmail.".to_string()]), "the first words, until it is asked for");
+    assert_eq!(t.count("GET /gmail/v1/users/me/messages/m1/attachments"), 0);
+    assert_eq!(whole_page(&t, &page).0, html);
+    assert_eq!(whole_page(&t, &page).0, html);
+    assert_eq!(t.count("GET /gmail/v1/users/me/messages/m1/attachments"), 1);
+    assert!(t.text().contains("Bl\u{e5}") && t.notes().is_empty() && page_of(&t) == Some(page));
+    assert!(labels(&t.main().parts).contains(&"Show pictures"), "now it is known that there are some");
+    t.open("t-2");
+    let page = page_of(&t).unwrap();
+    assert_eq!((failed(ask(&t, &page, None, 0)).as_str(), t.text().as_str()), ("not_there", "Only words"));
+    // When Google asks for a pause it gets it.
+    t.g().fault("GET", "/attachments/gone", How::Say(429, vec![("Retry-After", "600".into())], json!({})));
+    let codes = [0; 2].map(|_| failed(ask(&t, &page, None, 0)));
+    assert_eq!((codes, t.count("GET /gmail/v1/users/me/messages/m2/attachments")), (["no_answer".to_string(), "no_answer".into()], 2));
+}
+
+#[test]
+fn closing_the_panel_forgets_the_page() {
+    let t = seen("forget-page", |g| {
+        g.web.insert("https://pics.example/a.gif".into(), GIF.into());
+        g.write("m1", "t-1", OLA, part("text/html", &format!("{LETTER}<img src='https://pics.example/a.gif'>")));
+        g.write("m2", "t-2", OLA, Value::Null);
+    });
+    t.open("t-1");
+    t.click("Show pictures");
+    let page = page_of(&t).unwrap();
+    assert!(whole_page(&t, &page).0.contains("Boats") && picture_of(&t, &page, "https://pics.example/a.gif").next.is_none());
+    let stop = t.engine.with(|s| s.letter.as_ref().unwrap().stop.0.clone());
+    assert!(!stop.load(std::sync::atomic::Ordering::SeqCst));
+    t.engine.sight(Sight::Something);
+    assert!(stop.load(std::sync::atomic::Ordering::SeqCst), "nothing more has to come");
+    t.engine.sight(Sight::Panel);
+    let codes = || [None, Some("https://pics.example/a.gif")].map(|p| failed(ask(&t, &page, p, 0)));
+    assert_eq!(codes(), ["not_open", "not_open"]);
+    t.open("t-2");
+    assert_eq!(codes(), ["not_open", "not_open"], "another one is open");
+    // Opened again it is a new one, with its pictures off.
+    t.open("t-1");
+    assert!(page_of(&t).unwrap().input.get("pictures").is_none());
+    let files: Vec<Vec<u8>> = std::fs::read_dir(&t.folder).unwrap().map(|f| std::fs::read(f.unwrap().path()).unwrap()).collect();
+    assert!(!files.iter().any(|b| b.windows(5).any(|w| w == b"Boats" || w == b"GIF89")));
+    let kept = t.engine.with(|s| serde_json::to_string(&s.kept).unwrap());
+    assert!(!kept.contains("Boats") && !kept.contains("pics.example") && !kept.contains("ola@"));
+}
+
+#[test]
+fn web_pictures_wait_for_the_person() {
+    const A: &str = "https://pics.example/a%20b.gif";
+    let html = format!("{LETTER}<a href='https://pics.example/leave'><img src='http://PICS.example/a b.gif#x'></a><img src='https://pics.example/none.gif'>");
+    let t = seen("web-pictures", |g| {
+        for a in [A, "https://pics.example/leave", "https://pics.example/other.gif"] {
+            g.web.insert(a.into(), GIF.into());
+        }
+        g.write("m1", "t-1", OLA, part("text/html", &html));
+    });
+    t.open("t-1");
+    let page = page_of(&t).unwrap();
+    whole_page(&t, &page);
+    assert_eq!((failed(ask(&t, &page, Some(A), 0)).as_str(), t.count("WEB")), ("pictures_off", 0));
+    assert_eq!(labels(&t.main().parts), ["Archive", "Mark unread", "Open in Gmail", "Show pictures"]);
+    // Whoever calls it with the word for it has not asked the person.
+    assert_eq!(failed(t.command("read_page", json!({ "id": "m1", "pictures": true, "part": A }))), "pictures_off");
+    t.click("Show pictures");
+    let page = page_of(&t).unwrap();
+    assert_eq!(page.input, json!({ "id": "m1", "pictures": true }), "another input, so the bar loads it anew");
+    for part in [A, "http://pics.example/a b.gif"] {
+        assert_eq!(picture_of(&t, &page, part).data, "R0lGODlhLW1hZGUtdXA=");
+    }
+    assert_eq!(failed(ask(&t, &page, Some("https://pics.example/none.gif"), 0)), "no_picture");
+    // A link is no picture, and what is not in the mail is not asked for at all.
+    for part in ["https://pics.example/leave", "https://pics.example/other.gif", "https://127.0.0.1/a.gif"] {
+        assert_eq!(failed(ask(&t, &page, Some(part), 0)), "not_there", "{part}");
+    }
+    let asked: Vec<String> = t.g().log.iter().filter(|l| l.starts_with("WEB")).cloned().collect();
+    assert_eq!(asked, [format!("WEB {A}"), "WEB https://pics.example/none.gif".into()]);
+}
+
+#[test]
+fn a_sender_can_be_remembered_for_pictures() {
+    let html = format!("{LETTER}<img src='https://pics.example/a.gif'>");
+    let mut t = seen("always", |g| {
+        g.write("m1", "t-1", "Ola <Ola@Example.com>", part("text/html", &html));
+        g.write("m2", "t-2", OLA, part("text/html", &html));
+        g.write("m3", "t-3", PER, part("text/html", &html));
+        g.write("m4", "t-4", "Nobody", part("text/html", &html));
+    });
+    let buttons = |t: &Test| labels(&t.main().parts)[3..].iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    t.open("t-1");
+    assert_eq!(buttons(&t), ["Show pictures"]);
+    t.click("Show pictures");
+    assert_eq!(buttons(&t), ["Always from this sender"]);
+    t.click("Always from this sender");
+    assert!(buttons(&t).is_empty() && page_of(&t).unwrap().input["pictures"] == true);
+    // On the disk it is protected like the rest, and it is there after a restart.
+    for f in std::fs::read_dir(&t.folder).unwrap() {
+        assert!(!std::fs::read(f.unwrap().path()).unwrap().to_ascii_lowercase().windows(4).any(|w| w == b"ola@"));
+    }
+    t.restart();
+    t.engine.sight(Sight::Panel);
+    t.engine.turn();
+    for (id, on, left) in [("t-2", true, None), ("t-3", false, Some("Show pictures")), ("t-4", false, Some("Show pictures"))] {
+        t.open(id);
+        assert_eq!((page_of(&t).unwrap().input["pictures"] == true, buttons(&t)), (on, left.into_iter().map(String::from).collect()), "{id}");
+    }
+    t.click("Show pictures");
+    assert!(buttons(&t).is_empty(), "without an address there is nothing to remember");
+    t.open("t-2");
+    t.ok("always_pictures", json!({ "id": "m2", "value": false }));
+    assert_eq!((buttons(&t), t.engine.with(|s| s.kept.senders.len())), (vec!["Show pictures".to_string()], 0));
+    // It goes with the sign-in.
+    t.ok("always_pictures", json!({ "id": "m2" }));
+    assert_eq!(t.engine.with(|s| s.kept.senders.clone()), ["ola@example.com"]);
+    t.engine.sign_out(false).unwrap();
+    assert!(t.engine.with(|s| s.kept.senders.is_empty()));
 }

@@ -6,8 +6,9 @@ use crate::http::WinHttp;
 use crate::outbox::Due;
 use crate::sign::{mail_page, Places};
 use crate::when::{now, read_day, Moment, Zone};
-use crate::{lock, show, window};
+use crate::{lock, pictures, show, window};
 use mantel_protocol::message::{code, ItemRef, Stop};
+use mantel_protocol::page::PageAsk;
 use mantel_protocol::*;
 use std::error::Error;
 use std::os::windows::process::CommandExt;
@@ -81,6 +82,10 @@ pub fn command(e: &Engine, name: &str, input: &Value) -> Option<Outcome> {
             Ok(Value::Null)
         }
         "unfold" => done(e.unfold(id)),
+        // This one may ask Google or the web, see `call`.
+        "read_page" => serde_json::from_value::<PageAsk>(input.clone()).map_err(|_| No(code::BAD_INPUT, "It needs a mail and a place in it.")).and_then(|ask| e.read_page(id, &ask)),
+        "show_pictures" => done(e.show_pictures(id)),
+        "always_pictures" => done(e.always_pictures(id, input["value"] != false)),
         "older" => done(e.older()),
         "switch_on" => done(e.switch_on()),
         "open_event" => done(e.open(e.with(|s| s.event(must("calendar"), id)?.link.clone()))),
@@ -154,11 +159,12 @@ impl Handler for Side {
                 let engine = self.engine.clone();
                 std::thread::spawn(move || engine.read_letter());
             }
-            // This one, too.
-            "look_days" => {
+            // These, too.
+            "look_days" | "read_page" => {
                 let engine = self.engine.clone();
                 std::thread::spawn(move || {
-                    if let Some(o) = command(&engine, "look_days", &call.input) {
+                    if let Some(o) = command(&engine, &call.command, &call.input) {
+                        let o = if reply.is_cancelled() { Outcome::Cancelled } else { o };
                         reply.finish(o);
                     }
                 });
@@ -218,6 +224,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         now: Box::new(now),
         chance: Box::new(chance),
         open: Box::new(browse),
+        picture: Box::new(pictures::fetch),
         wake: Box::new(move || {
             bell.ring();
             both.ring();

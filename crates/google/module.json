@@ -2,7 +2,7 @@
   "id": "google",
   "name": "Google",
   "version": "0.1.0",
-  "protocol": { "major": 1, "minor": 2 },
+  "protocol": { "major": 1, "minor": 3 },
   "program": "mantel-google.exe",
   "data_version": 1,
   "commands": [
@@ -30,6 +30,19 @@
     { "name": "open_letter", "about": "Shows a conversation in the panel, by its id or that of a mail, and marks it as read.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 } } }, "sensitive": true },
     { "name": "close_letter", "about": "Goes back to the inbox.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "unfold", "about": "Unfolds a mail of the conversation that is open, or folds it.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }, "sensitive": true },
+    {
+      "name": "read_page",
+      "about": "Hands out an open mail as a page, or a picture in it, in pieces.",
+      "input": { "type": "object", "required": ["id"], "additionalProperties": false, "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 }, "pictures": { "type": "boolean" }, "part": { "type": "string", "maxLength": 8192 }, "from": { "type": "integer", "minimum": 0 } } },
+      "sensitive": true
+    },
+    { "name": "show_pictures", "about": "Shows the pictures from the web in an open mail. Its sender can then tell when it was read.", "input": { "type": "object", "required": ["id"], "additionalProperties": false, "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 } } }, "sensitive": true },
+    {
+      "name": "always_pictures",
+      "about": "Shows them from now on in all mails with the sender of this open one, or with value false no more.",
+      "input": { "type": "object", "required": ["id"], "additionalProperties": false, "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 }, "value": { "type": "boolean", "default": true } } },
+      "sensitive": true
+    },
     { "name": "older", "about": "Shows more of the inbox, until the panel is closed.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "switch_on", "about": "Opens the page of Google where the missing parts are switched on in your project.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "open_event", "about": "Opens an event in the browser.", "input": { "type": "object", "required": ["calendar", "id"], "properties": { "calendar": { "type": "string" }, "id": { "type": "string" } } }, "sensitive": true },
@@ -92,5 +105,5 @@
     }
   ],
   "events": [{ "name": "items", "about": "What it shows in the bar." }, { "name": "days", "about": "What is in the calendars, for the calendar of the bar." }],
-  "needs": [{ "what": "network", "why": "To talk to Google." }]
+  "needs": [{ "what": "network", "why": "To talk to Google, and to fetch the pictures of a mail when you want to see them." }]
 }

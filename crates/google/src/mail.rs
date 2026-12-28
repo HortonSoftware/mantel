@@ -106,6 +106,10 @@ pub fn message_url(base: &str, id: &str) -> String {
     format!("{base}/users/me/messages/{}", escape(id))
 }
 
+pub fn attachment_url(base: &str, mail: &str, id: &str) -> String {
+    format!("{}/attachments/{}", message_url(base, mail), escape(id))
+}
+
 pub fn thread_url(base: &str, id: &str) -> String {
     format!("{base}/users/me/threads/{}", escape(id))
 }

@@ -2,10 +2,14 @@
 
 use crate::api::{plain, Api, Fail};
 use crate::mail::{self, message_url, thread_url, Mail};
-use crate::prose::{self, Text};
+use crate::prose::Text;
+use crate::sheet::{self, cid, join, Body, Place, Sheet};
 use mantel_protocol::item::{host, ProseLink, MAX_PROSE, MAX_PROSE_LINKS};
+use mantel_protocol::page::MAX_PAGE_PICTURE;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Of a conversation, the newest ones.
 pub const MOST_MAILS: usize = 20;
@@ -33,10 +37,20 @@ pub struct Letter {
     pub stage: Stage,
     /// Newest first.
     pub pages: Vec<Page>,
-    /// Those that are unfolded.
-    pub open: BTreeSet<String>,
+    /// Those that are unfolded, the last one last.
+    pub open: Vec<String>,
     /// There are older ones.
     pub more: bool,
+    /// Pictures that are on their way need not come any more once this has gone.
+    pub stop: Stop,
+}
+
+#[derive(Default)]
+pub struct Stop(pub Arc<AtomicBool>);
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 pub struct Page {
@@ -46,6 +60,9 @@ pub struct Page {
     pub files: Vec<String>,
     /// Gmail has not handed out all of the text.
     pub cut: bool,
+    reply: bool,
+    /// None: the text says it all.
+    pub sheet: Option<Sheet>,
 }
 
 /// The conversation as Gmail has it. If it is not sure that `id` is one, it may be a mail in one.
@@ -58,6 +75,11 @@ pub fn fetch(api: &Api, id: &str, sure: bool) -> Result<Value, Fail> {
         }
         r => r,
     }
+}
+
+/// The sender as an address to remember, if there is a whole one.
+pub fn sender(m: &Mail) -> Option<String> {
+    Some(m.address.to_lowercase()).filter(|a| a.contains('@') && !a.contains('\u{2026}'))
 }
 
 /// What the person hears about it.
@@ -74,7 +96,7 @@ pub fn why(f: &Fail) -> &'static str {
 
 impl Letter {
     pub fn new(n: u64, thread: String, sure: bool, title: Option<String>) -> Letter {
-        Letter { n, thread, sure, taken: false, title: title.unwrap_or_else(|| "Mail".into()), stage: Stage::Loading, pages: Vec::new(), open: BTreeSet::new(), more: false }
+        Letter { n, thread, sure, taken: false, title: title.unwrap_or_else(|| "Mail".into()), stage: Stage::Loading, pages: Vec::new(), open: Vec::new(), more: false, stop: Stop::default() }
     }
 
     /// False: there is nothing in it.
@@ -89,7 +111,7 @@ impl Letter {
         // What a reply quotes is only left out if it is there to be read.
         self.pages = all.iter().rev().take(MOST_MAILS).filter_map(|v| page(v, v["id"] != first.as_str())).collect();
         let Some(newest) = self.pages.first() else { return false };
-        self.open = BTreeSet::from([newest.mail.id.clone()]);
+        self.open = vec![newest.mail.id.clone()];
         self.title = newest.mail.subject.clone();
         self.thread = newest.mail.thread.clone();
         (self.sure, self.stage) = (true, Stage::Here);
@@ -100,7 +122,8 @@ impl Letter {
 #[derive(Default)]
 struct Found {
     files: Vec<String>,
-    cut: bool,
+    /// Those with a name that the HTML can use.
+    pictures: BTreeMap<String, Place>,
 }
 
 /// Whether the subject says that somebody hands a mail on. Then that mail is what it is about, and Outlook marks it like one that is
@@ -118,43 +141,67 @@ fn forwarded(subject: &str) -> bool {
 fn page(v: &Value, reply: bool) -> Option<Page> {
     let mail = mail::read(v)?;
     let mut found = Found::default();
-    let texts = texts(&v["payload"], reply && !forwarded(&mail.subject), 0, &mut found);
+    let reply = reply && !forwarded(&mail.subject);
+    let bodies = bodies(&v["payload"], reply, 0, &mut found);
     let more = found.files.len().saturating_sub(MOST_FILES);
     found.files.truncate(MOST_FILES);
     if more > 0 {
         found.files.push(format!("{more} more"));
     }
-    Some(Page { mail, text: join(texts), files: found.files, cut: found.cut })
+    let (text, cut) = (join(bodies.iter().map(|b| &b.text)), bodies.iter().any(Body::is_apart));
+    Some(Page { mail, text, files: found.files, cut, reply, sheet: Sheet::new(bodies, found.pictures) })
 }
 
-fn blank(t: &Text) -> bool {
-    t.text.trim().is_empty()
+impl Page {
+    /// What Gmail kept apart has come, in the order in which it was asked for.
+    pub fn fill(&mut self, got: Vec<Vec<u8>>) {
+        let Some(sheet) = self.sheet.as_mut().filter(|s| !s.is_whole()) else { return };
+        let (text, good) = sheet.fill(got, self.reply);
+        (self.text, self.cut) = (text, false);
+        if !good {
+            self.sheet = None;
+        }
+    }
 }
 
-/// The texts of a part of a mail and of those in it, one below the other. With each whether it was a web page.
-fn texts(p: &Value, reply: bool, deep: usize, found: &mut Found) -> Vec<(bool, Text)> {
+fn header<'a>(p: &'a Value, name: &str) -> Option<&'a str> {
+    p["headers"].as_array()?.iter().find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?["value"].as_str()
+}
+
+/// What there is to read in a part of a mail and in those in it.
+fn bodies(p: &Value, reply: bool, deep: usize, found: &mut Found) -> Vec<Body> {
     if deep > 20 {
         return Vec::new();
     }
     let kind = p["mimeType"].as_str().unwrap_or("").to_ascii_lowercase();
-    let within = |found: &mut Found| p["parts"].as_array().into_iter().flatten().map(|p| texts(p, reply, deep + 1, found)).collect::<Vec<_>>();
+    let within = |found: &mut Found| p["parts"].as_array().into_iter().flatten().map(|p| bodies(p, reply, deep + 1, found)).collect::<Vec<_>>();
     if kind == "multipart/alternative" {
         // The same in several forms, the best one last. A web page keeps its links, so it goes before the others.
         let mut all = within(found);
-        all.retain(|t| t.iter().any(|t| !blank(&t.1)));
-        let best = all.iter().rposition(|t| t.iter().any(|t| t.0 && !blank(&t.1))).or(all.len().checked_sub(1));
-        return best.map(|i| all.swap_remove(i)).unwrap_or_default();
+        all.retain(|b| b.iter().any(|b| !b.blank()));
+        let Some(i) = all.iter().rposition(|b| b.iter().any(|b| b.html && !b.blank())).or(all.len().checked_sub(1)) else { return Vec::new() };
+        let mut best = all.swap_remove(i);
+        // One of pictures only, or one that is not here yet, has no words of its own.
+        if best.iter().all(|b| b.text.text.trim().is_empty()) {
+            let words = join(all.iter().flatten().map(|b| &b.text));
+            if let Some(b) = best.first_mut() {
+                b.text = words;
+            }
+        }
+        return best;
     }
     if kind.starts_with("multipart/") {
-        return within(found).into_iter().flatten().filter(|t| !blank(&t.1)).collect();
+        return within(found).into_iter().flatten().filter(|b| !b.blank()).collect();
     }
     let name = plain(p["filename"].as_str().unwrap_or(""), 80);
     let html = kind == "text/html";
+    let (data, apart) = (p["body"]["data"].as_str(), p["body"]["attachmentId"].as_str());
     if !name.is_empty() || !(html || kind == "text/plain") {
-        let headers = p["headers"].as_array().into_iter().flatten();
-        let inline = headers
-            .filter(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("Content-Disposition")))
-            .any(|h| h["value"].as_str().is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("inline")));
+        if let Some(id) = header(p, "Content-ID").filter(|_| !kind.starts_with("text/") && p["body"]["size"].as_u64().unwrap_or(0) <= MAX_PAGE_PICTURE as u64) {
+            let place = data.map(|d| Place::Here(unbase64(d).into())).or(apart.map(|a| Place::Apart(a.into())));
+            found.pictures.extend(place.map(|p| (cid(id), p)));
+        }
+        let inline = header(p, "Content-Disposition").is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("inline"));
         match () {
             // It belongs to the web page and not to the person.
             _ if inline && kind.starts_with("image/") => {}
@@ -164,33 +211,16 @@ fn texts(p: &Value, reply: bool, deep: usize, found: &mut Found) -> Vec<(bool, T
         }
         return Vec::new();
     }
-    let Some(data) = p["body"]["data"].as_str() else {
-        found.cut |= p["body"]["attachmentId"].is_string();
-        return Vec::new();
-    };
-    let bytes = unbase64(data);
-    let text = String::from_utf8_lossy(&bytes);
-    vec![(html, if html { prose::from_html(&text, reply) } else { prose::from_plain(&text, reply) })]
-}
-
-fn join(all: Vec<(bool, Text)>) -> Text {
-    let mut out = Text::default();
-    let mut long = 0;
-    for (_, t) in all {
-        if long > 0 {
-            out.text.push_str("\n\n");
-            long += 2;
-        }
-        out.links.extend(t.links.into_iter().map(|l| ProseLink { from: l.from + long, to: l.to + long, link: l.link }));
-        long += t.text.chars().count();
-        out.left_out |= t.left_out;
-        out.text.push_str(&t.text);
+    let charset = header(p, "Content-Type").and_then(sheet::charset);
+    match (data, apart) {
+        (Some(d), _) => vec![Body::read(html, unbase64(d), charset.as_deref(), reply)],
+        (_, Some(id)) => vec![Body::apart(html, id.into(), charset)],
+        _ => Vec::new(),
     }
-    out
 }
 
 /// The alphabet for addresses, and the usual one as well.
-fn unbase64(text: &str) -> Vec<u8> {
+pub fn unbase64(text: &str) -> Vec<u8> {
     let (mut out, mut bits, mut n) = (Vec::with_capacity(text.len() / 4 * 3), 0u32, 0);
     for b in text.bytes() {
         let v = match b {
@@ -234,7 +264,7 @@ pub fn pieces(t: &Text, most: usize) -> (Vec<Text>, usize, bool) {
         here.retain(|l| l.from < to);
         let links = here.into_iter().map(|l| ProseLink { from: l.from - at, to: l.to.min(to) - at, link: l.link.clone() }).collect();
         let piece = Text { text: chars[at..to].iter().collect(), links, left_out: false };
-        if !blank(&piece) {
+        if !piece.text.trim().is_empty() {
             out.push(piece);
         }
         at = to;
@@ -252,8 +282,8 @@ mod tests {
     }
     fn body(p: Value) -> (String, Found) {
         let mut found = Found::default();
-        let t = join(texts(&p, false, 0, &mut found));
-        (t.text, found)
+        let all = bodies(&p, false, 0, &mut found);
+        (join(all.iter().map(|b| &b.text)).text, found)
     }
 
     #[test]
@@ -267,11 +297,34 @@ mod tests {
         let file = json!({ "mimeType": "text/plain", "filename": "tides.txt", "body": { "attachmentId": "x" } });
         let sign = json!({ "mimeType": "image/png", "filename": "logo.png", "headers": [{ "name": "Content-Disposition", "value": "inline; filename=logo.png" }], "body": {} });
         let (text, found) = body(json!({ "mimeType": "multipart/mixed", "parts": [both, file, sign, c] }));
-        assert_eq!((text.as_str(), found.files, found.cut), ("Page\n\nMore", vec!["tides.txt".to_string()], false));
+        assert_eq!((text.as_str(), found.files), ("Page\n\nMore", vec!["tides.txt".to_string()]));
         let empty = json!({ "mimeType": "multipart/alternative", "parts": [a, part("text/html", "PGI-PC9iPg")] });
         assert_eq!(body(empty).0, "Plain", "a page with nothing on it");
-        assert!(body(json!({ "mimeType": "text/plain", "body": { "attachmentId": "x" } })).1.cut);
+        assert!(bodies(&json!({ "mimeType": "text/plain", "body": { "attachmentId": "x" } }), false, 0, &mut Found::default())[0].is_apart());
         assert_eq!(body(Value::Null).0, "");
+    }
+
+    #[test]
+    fn pictures_inside_a_mail_are_found() {
+        let picture = |id: &str, place: Value| json!({ "mimeType": "image/gif", "filename": "map.gif", "headers": [{ "name": "Content-ID", "value": id }, { "name": "Content-Disposition", "value": "inline" }], "body": place });
+        // "GIF89a", and "<img src=cid:map>".
+        let html = part("text/html", "PGltZyBzcmM9Y2lkOm1hcD4");
+        let all = json!([
+            html,
+            picture("<Map@Harbour>", json!({ "data": "R0lGODlh" })),
+            picture("<far%1>", json!({ "attachmentId": "a1", "size": 9 })),
+            picture("<huge>", json!({ "attachmentId": "a2", "size": 9 << 20 }))
+        ]);
+        let v =
+            json!({ "id": "m1", "threadId": "t-1", "payload": { "mimeType": "multipart/alternative", "parts": [part("text/plain", "UGxhaW4"), { "mimeType": "multipart/related", "parts": all }] } });
+        let p = page(&v, false).unwrap();
+        assert!(p.text.text == "Plain" && p.files.is_empty(), "the words are those of the other form");
+        let s = p.sheet.unwrap();
+        for name in ["cid:map@harbour", "CID:Map%40Harbour"] {
+            assert!(matches!(s.find(name), Some((k, Place::Here(b))) if k == "cid:map@harbour" && *b == *b"GIF89a"), "{name}");
+        }
+        assert!(matches!(s.find("cid:far%1"), Some((_, Place::Apart(a))) if a == "a1"));
+        assert!(["cid:huge", "cid:other", "map@harbour", "https://harbour.example/map.gif"].iter().all(|n| s.find(n).is_none()));
     }
 
     #[test]
