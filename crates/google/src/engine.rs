@@ -22,12 +22,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-/// Fetches a picture from the web, on the thread that asks. It ends early once the second one is true.
-type Fetch = Box<dyn Fn(&str, &AtomicBool) -> Result<Picture, Refused> + Send + Sync>;
+/// Fetches a picture from the web, on the thread that asks. It ends early once the second one says so.
+type Fetch = Box<dyn Fn(&str, &dyn Fn() -> bool) -> Result<Picture, Refused> + Send + Sync>;
 type Open = Box<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>;
 
 /// What the engine needs from the world, so that tests can give it another one.
@@ -618,25 +618,38 @@ pub struct Engine {
     state: Mutex<State>,
     turn: Mutex<()>,
     looking: Mutex<()>,
+    /// For what Gmail keeps apart, and for the web. The one does not wait for the other: a server there may never answer.
     lines: Lines,
+    web_lines: Lines,
 }
 
-/// A mail can have hundreds of pictures. No more than a few are asked for at once.
+/// A mail can have hundreds of pictures. No more than a few are asked for at once, and none twice at the same time. Here is which.
 #[derive(Default)]
-struct Lines(Mutex<usize>, Condvar);
-struct Taken<'a>(&'a Lines);
+struct Lines(Mutex<Vec<String>>, Condvar);
+struct Taken<'a>(&'a Lines, String);
 impl Lines {
     const MOST: usize = 6;
-    fn take(&self) -> Taken<'_> {
-        let mut n = self.1.wait_while(lock(&self.0), |n| *n >= Self::MOST).unwrap_or_else(|e| e.into_inner());
-        *n += 1;
-        Taken(self)
+    /// How soon somebody who waits sees that it is over.
+    const LOOK: Duration = Duration::from_millis(50);
+    /// None: it was over before it was its turn.
+    fn take(&self, what: String, over: &dyn Fn() -> bool) -> Option<Taken<'_>> {
+        let mut all = lock(&self.0);
+        loop {
+            if over() {
+                return None;
+            }
+            if all.len() < Self::MOST && !all.contains(&what) {
+                all.push(what.clone());
+                return Some(Taken(self, what));
+            }
+            all = self.1.wait_timeout(all, Self::LOOK).unwrap_or_else(|e| e.into_inner()).0;
+        }
     }
 }
 impl Drop for Taken<'_> {
     fn drop(&mut self) {
-        *lock(&self.0 .0) -= 1;
-        self.0 .1.notify_one();
+        lock(&self.0 .0).retain(|w| *w != self.1);
+        self.0 .1.notify_all();
     }
 }
 
@@ -689,7 +702,7 @@ impl Engine {
             untold: Vec::new(),
             looked: Vec::new(),
         };
-        let engine = Engine { world, folder, state: Mutex::new(state), turn: Mutex::new(()), looking: Mutex::new(()), lines: Lines::default() };
+        let engine = Engine { world, folder, state: Mutex::new(state), turn: Mutex::new(()), looking: Mutex::new(()), lines: Lines::default(), web_lines: Lines::default() };
         engine.publish(&lock(&engine.state));
         engine
     }
@@ -1180,54 +1193,71 @@ impl Engine {
     }
 
     /// The HTML of an open mail, or a picture in it, in pieces. It may ask Google or the web, so it needs a thread of its own.
-    pub fn read_page(&self, id: &str, ask: &PageAsk) -> Result<Value, No> {
+    /// Once `gone` says that nobody wants it any more, nothing else is asked for.
+    pub fn read_page(&self, id: &str, ask: &PageAsk, gone: &dyn Fn() -> bool) -> Result<Value, No> {
         let from = usize::try_from(ask.from).map_err(|_| NO_PLACE)?;
         match &ask.part {
-            None => self.page_text(id, from),
-            Some(part) => self.page_picture(id, part, from),
+            None => self.page_text(id, from, gone),
+            Some(part) => self.page_picture(id, part, from, gone),
         }
     }
 
-    fn page_text(&self, id: &str, from: usize) -> Result<Value, No> {
+    fn page_text(&self, id: &str, from: usize, gone: &dyn Fn() -> bool) -> Result<Value, No> {
         let piece = |s: &sheet::Sheet| s.piece(from).ok_or(NO_PLACE).and_then(written);
-        let (n, apart) = {
+        // The piece, or the names of what is still missing for it.
+        type Found = (u64, Arc<AtomicBool>, Result<Value, Vec<String>>);
+        let look = |n: Option<u64>| -> Result<Found, No> {
             let mut s = lock(&self.state);
-            let (n, _, page) = open_page(&mut s, None, id)?;
+            let (n, stop, page) = open_page(&mut s, n, id)?;
             let sheet = page.sheet.as_ref().ok_or(NOT_THERE)?;
-            if sheet.is_whole() {
-                return piece(sheet);
-            }
-            (n, sheet.apart())
+            Ok((n, stop, if sheet.is_whole() { Ok(piece(sheet)?) } else { Err(sheet.apart()) }))
         };
-        let got = self.attachments(id, &apart)?;
+        let (n, stop, found) = look(None)?;
+        if let Ok(v) = found {
+            return Ok(v);
+        }
+        let over = || gone() || stop.load(Ordering::SeqCst);
+        let _line = self.lines.take(format!("{n} {id}"), &over).ok_or(NOT_OPEN)?;
+        // Somebody else may have brought it in the meantime.
+        let apart = match look(Some(n))?.2 {
+            Ok(v) => return Ok(v),
+            Err(apart) => apart,
+        };
+        let got = self.attachments(id, &apart, &over)?;
         let mut s = lock(&self.state);
         open_page(&mut s, Some(n), id)?.2.fill(got);
         self.publish(&s);
         piece(open_page(&mut s, Some(n), id)?.2.sheet.as_ref().ok_or(NOT_THERE)?)
     }
 
-    fn page_picture(&self, id: &str, part: &str, from: usize) -> Result<Value, No> {
+    fn page_picture(&self, id: &str, part: &str, from: usize, gone: &dyn Fn() -> bool) -> Result<Value, No> {
         let answer = |bytes: &[u8]| match crate::pictures::kind(bytes) {
             Some(_) if bytes.len() <= mantel_protocol::page::MAX_PAGE_PICTURE => sheet::picture(bytes, from).ok_or(NO_PLACE).and_then(written),
             _ => Err(NO_PICTURE),
         };
-        let (n, stop, key, place) = {
+        let look = |n: Option<u64>| -> Result<(u64, Arc<AtomicBool>, String, Place), No> {
             let mut s = lock(&self.state);
             let on = s.pictures_on(id);
-            let (n, stop, page) = open_page(&mut s, None, id)?;
+            let (n, stop, page) = open_page(&mut s, n, id)?;
             let (key, place) = page.sheet.as_ref().and_then(|s| s.find(part)).ok_or(NOT_THERE)?;
             if key.starts_with("https:") && !on {
                 return Err(PICTURES_OFF);
             }
-            (n, stop, key, place)
+            Ok((n, stop, key, place))
         };
-        let bytes = match place {
+        let (n, stop, key, place) = look(None)?;
+        let lines = match place {
             Place::Here(b) => return answer(&b),
-            Place::Apart(a) => self.attachments(id, &[a])?.pop().unwrap_or_default(),
-            Place::Web => {
-                let _line = self.lines.take();
-                (self.world.picture)(&key, &stop).map_err(|_| NO_PICTURE)?.bytes
-            }
+            Place::Apart(_) => &self.lines,
+            Place::Web => &self.web_lines,
+        };
+        let over = || gone() || stop.load(Ordering::SeqCst);
+        let _line = lines.take(format!("{n} {id} {key}"), &over).ok_or(NOT_OPEN)?;
+        // Somebody else may have brought it in the meantime.
+        let bytes = match look(Some(n))?.3 {
+            Place::Here(b) => return answer(&b),
+            Place::Apart(a) => self.attachments(id, &[a], &over)?.pop().unwrap_or_default(),
+            Place::Web => (self.world.picture)(&key, &over).map_err(|_| NO_PICTURE)?.bytes,
         };
         let bytes = {
             let mut s = lock(&self.state);
@@ -1237,16 +1267,15 @@ impl Engine {
         answer(&bytes)
     }
 
-    /// What Gmail keeps apart from a mail, one after the other.
-    fn attachments(&self, mail: &str, ids: &[String]) -> Result<Vec<Vec<u8>>, No> {
-        let _line = self.lines.take();
+    /// What Gmail keeps apart from a mail, one after the other. It needs a line.
+    fn attachments(&self, mail: &str, ids: &[String], over: &dyn Fn() -> bool) -> Result<Vec<Vec<u8>>, No> {
         let session = self.session().filter(|n| self.with(|s| s.pace(Part::Mail).wait) <= n.now).ok_or(NO_ANSWER)?;
         let api = self.api(&session);
         let get = |id: &String| {
             let v = api.get(&mail::attachment_url(&api.places.mail, mail, id))?;
             v["data"].as_str().map(letter::unbase64).ok_or(Fail::Odd)
         };
-        ids.iter().map(get).collect::<Result<_, Fail>>().map_err(|f| {
+        let failed = |f: Fail| {
             if let Some(mut s) = self.still(&session) {
                 if !self.all_over(&mut s, &f) && matches!(f, Fail::Wait(_) | Fail::NotAllowed | Fail::NotOn) {
                     s.paces[index(Part::Mail)].failed(&f, session.now, (self.world.chance)());
@@ -1258,7 +1287,8 @@ impl Engine {
             } else {
                 NO_ANSWER
             }
-        })
+        };
+        ids.iter().map(|id| if over() { Err(NOT_OPEN) } else { get(id).map_err(failed) }).collect()
     }
 
     /// Shows the pictures from the web in this mail, until it is closed.
@@ -1268,9 +1298,10 @@ impl Engine {
         self.publish(&s);
         Ok(())
     }
-    /// The same from now on for all mails of its sender, or no more.
+    /// The same from now on for all mails of its sender, or no more. Then this one stays as it is until it is closed.
     pub fn always_pictures(&self, id: &str, yes: bool) -> Result<(), No> {
         let mut s = lock(&self.state);
+        let on = yes || s.pictures_on(id);
         let page = open_page(&mut s, None, id)?.2;
         let sender = letter::sender(&page.mail).ok_or(No("no_sender", "The mail does not say who sent it."))?;
         let before = s.kept.senders.clone();
@@ -1284,7 +1315,7 @@ impl Engine {
             s.kept.senders = before;
             return Err(NOT_WRITTEN);
         }
-        open_page(&mut s, None, id)?.2.sheet.iter_mut().for_each(|s| s.on = yes);
+        open_page(&mut s, None, id)?.2.sheet.iter_mut().for_each(|s| s.on = on);
         self.publish(&s);
         Ok(())
     }

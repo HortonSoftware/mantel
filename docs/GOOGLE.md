@@ -25,11 +25,10 @@ Calendar, Tasks and Gmail through your own Google project. Only the Google accou
   a click unfolds the others. Of a long one the 20 newest are there, and 60,000 characters at once; the rest, attachments and answering
   are in Gmail. A notice about a mail opens Gmail.
   - Plain writing is shown as text of the bar. A mail with looks of its own (tables, pictures, colours, sizes) is a page as its sender
-    made it, up to 8 MB. That is one at a time, the last one that you unfolded; the others are text.
+    made it, up to 2 MB and 60,000 tags. That is one at a time, the last one that you unfolded; the others are text.
   - Pictures inside a mail are there at once. Pictures from the web are off, because the sender learns from them when you read the mail
-    and your internet address. *Show pictures* fetches them for this mail until it is closed. *Always from this sender* does the same for later mails
-    with that address. Anybody can write a false sender into a mail, so this is for comfort and protects nobody.
-    `always_pictures` with `{"id": …, "value": false}` for an open mail takes it back.
+    and your internet address. *Show pictures* fetches them for this mail until it is closed. The switch that is then below the mail does the same for later mails
+    with that address, and takes it back. Anybody can write a false sender into a mail, so this is for comfort and protects nobody.
 - **Today.** What is still on today or *Nothing planned*, and the tasks, by list if there are several. Tick them in the box, click one to write its title
   anew, to give it a day or to delete it. What you ticked stays until the panel is closed, so a wrong click can be taken back.
 
@@ -85,8 +84,8 @@ no log.
   counts the mails that are in the inbox, without your own answers. Opening a conversation costs 120.
 - **Opening a mail** has a thread of its own, so it does not wait for a look that is under way.
 - **A page** goes to the bar in pieces when the bar asks for it, only for the conversation that is open. What Gmail keeps apart from the mail
-  is fetched then, up to six things at a time. A picture has at most 8 MB and all of a mail 25 MB; its first bytes have to be those of a PNG, JPEG, GIF or WebP.
-- **Pictures from the web** are fetched by the module and never by the page. It only asks for addresses that the HTML of the open mail has for
+  is fetched then, up to six things at a time, and nothing more once the mail is closed. A picture has at most 8 MB and all of a mail 25 MB; its first bytes have to be those of a PNG, JPEG, GIF or WebP.
+- **Pictures from the web** are fetched by the module and never by the page. Up to six at a time, and they hold up nothing of Gmail. It only asks for addresses that the HTML of the open mail has for
   a picture. Links, fonts and pictures of one point are not among them.
 - **Changes made here** show at once. Each is written down before it is sent. If the answer is lost, Google is asked whether it was
   done, and only if not it is sent again, five times at most. A new event has an id from here, so it cannot come twice. A new task cannot

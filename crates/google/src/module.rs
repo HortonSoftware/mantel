@@ -83,7 +83,7 @@ pub fn command(e: &Engine, name: &str, input: &Value) -> Option<Outcome> {
         }
         "unfold" => done(e.unfold(id)),
         // This one may ask Google or the web, see `call`.
-        "read_page" => serde_json::from_value::<PageAsk>(input.clone()).map_err(|_| No(code::BAD_INPUT, "It needs a mail and a place in it.")).and_then(|ask| e.read_page(id, &ask)),
+        "read_page" => read_page(e, input, &|| false),
         "show_pictures" => done(e.show_pictures(id)),
         "always_pictures" => done(e.always_pictures(id, input["value"] != false)),
         "older" => done(e.older()),
@@ -105,6 +105,12 @@ pub fn command(e: &Engine, name: &str, input: &Value) -> Option<Outcome> {
         "look_days" => e.look_days(must("from"), must("until")),
         _ => return None,
     }))
+}
+
+/// `gone`: whoever asked does not want it any more.
+fn read_page(e: &Engine, input: &Value, gone: &dyn Fn() -> bool) -> Result<Value, No> {
+    let ask: PageAsk = serde_json::from_value(input.clone()).map_err(|_| No(code::BAD_INPUT, "It needs a mail and a place in it."))?;
+    e.read_page(input["id"].as_str().unwrap_or(""), &ask, gone)
 }
 
 impl Side {
@@ -163,7 +169,11 @@ impl Handler for Side {
             "look_days" | "read_page" => {
                 let engine = self.engine.clone();
                 std::thread::spawn(move || {
-                    if let Some(o) = command(&engine, &call.command, &call.input) {
+                    let o = match call.command.as_str() {
+                        "read_page" => Some(answer(read_page(&engine, &call.input, &|| reply.is_cancelled()))),
+                        name => command(&engine, name, &call.input),
+                    };
+                    if let Some(o) = o {
                         let o = if reply.is_cancelled() { Outcome::Cancelled } else { o };
                         reply.finish(o);
                     }
