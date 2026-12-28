@@ -29,6 +29,7 @@ fn browse(url: &str) -> std::io::Result<()> {
 }
 
 pub struct Side {
+    module: String,
     engine: Arc<Engine>,
     window: Arc<window::Setup>,
     over: Mutex<Sender<()>>,
@@ -114,6 +115,10 @@ fn read_page(e: &Engine, input: &Value, gone: &dyn Fn() -> bool) -> Result<Value
 }
 
 impl Side {
+    /// `over` hears when the connection has ended.
+    pub fn new(module: String, engine: Arc<Engine>, over: Sender<()>) -> Side {
+        Side { module, window: Arc::new(window::Setup::new(engine.clone())), engine, over: Mutex::new(over) }
+    }
     fn sign_in(&self, reply: Reply) {
         let engine = self.engine.clone();
         std::thread::spawn(move || {
@@ -133,9 +138,14 @@ impl Side {
 impl Handler for Side {
     fn started(&self, conn: &Connection) {
         conn.subscribe(names::LOOK);
+        conn.subscribe(&names::settings_topic(&self.module));
     }
-    fn changed(&self, _: &Connection, _: &str, _: u64, data: &Arc<Value>) {
-        self.window.look(Look::read(data));
+    fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+        if topic == names::LOOK {
+            self.window.look(Look::read(data));
+        } else {
+            self.engine.load_pictures(data["pictures"] == true);
+        }
     }
     fn call(&self, _: &Connection, call: Call, reply: Reply) {
         match call.command.as_str() {
@@ -246,10 +256,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let _line = Line::listen(move |up| told.line(up));
 
     let (over, wait) = channel();
-    let window = Arc::new(window::Setup::new(engine.clone()));
     let stream = pipe::connect(&pipe::PipeName::named(&launch.pipe)?, SHORT)?;
     let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };
-    let side = Side { engine: engine.clone(), window, over: Mutex::new(over) };
+    let side = Side::new(launch.module.clone(), engine.clone(), over);
     Connection::open(stream.ends()?, &Hello::new("Google", env!("CARGO_PKG_VERSION"), role), Arc::new(side), SHORT)?;
 
     run_by(engine, alarm, clock);

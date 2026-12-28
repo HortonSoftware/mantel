@@ -323,7 +323,7 @@ fn letter(s: &State, l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
         }
         let mut page = sheet.map(|_| Action::with("read_page", input));
         parts.extend(all.into_iter().map(|t| Part::Prose { text: t.text, links: t.links, page: page.take() }));
-        if sheet.is_some_and(|p| p.has_web()) && s.pictures_on(&m.id) {
+        if !s.pictures && sheet.is_some_and(|p| p.has_web()) && s.pictures_on(&m.id) {
             // Not where "Show pictures" was: this one lasts, and the second click of two would land on it.
             parts.extend(sender(m).map(|a| Part::Switch {
                 label: "Always show pictures from this sender".into(),

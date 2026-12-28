@@ -49,7 +49,8 @@ pub fn may_ask(name: &str, web: bool) -> bool {
     }
     match name.strip_prefix(SITE) {
         Some(p) => !p.starts_with("favicon"),
-        None => name.starts_with("cid:") || web && host(name).is_some_and(|h| !ours(h)),
+        // A browser leaves these as they are behind the name, where the rule for links has none.
+        None => name.starts_with("cid:") || web && host(&name.replace(['^', '`', '{', '|', '}', '\\'], "_")).is_some_and(|h| !ours(h)),
     }
 }
 fn ours(host: &str) -> bool {
@@ -507,6 +508,8 @@ mod tests {
             ("https://mail.invalid/favicon.ico", false, false),
             ("https://pics.example/a.png?b=c", false, true),
             ("http://pics.example/a.png", false, true),
+            ("https://pics.example/a|b.png?c={d}^`\\", false, true),
+            ("https://pics.example|a.example/b.png", false, false),
             ("http://mail.invalid/a", false, false),
             ("https://mail.invalid.pics.example/a", false, true),
             ("http://192.168.1.1/a", false, false),

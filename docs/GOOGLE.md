@@ -26,9 +26,11 @@ Calendar, Tasks and Gmail through your own Google project. Only the Google accou
   are in Gmail. A notice about a mail opens Gmail.
   - Plain writing is shown as text of the bar. A mail with looks of its own (tables, pictures, colours, sizes) is a page as its sender
     made it, up to 2 MB and 60,000 tags. That is one at a time, the last one that you unfolded; the others are text.
-  - Pictures inside a mail are there at once. Pictures from the web are off, because the sender learns from them when you read the mail
-    and your internet address. *Show pictures* fetches them for this mail until it is closed. The switch that is then below the mail does the same for later mails
-    with that address, and takes it back. Anybody can write a false sender into a mail, so this is for comfort and protects nobody.
+  - Its pictures are there at once, also those from the web. From these the sender learns when you read the mail and your internet
+    address. Those of one point, which are only there for that, are never fetched.
+  - With the setting *Load pictures in emails* off, pictures from the web wait for *Show pictures*, which fetches them for this mail until
+    it is closed. The switch that is then below the mail does the same for later mails with that address, and takes it back. Anybody can
+    write a false sender into a mail, so this is for comfort and protects nobody.
 - **Today.** What is still on today or *Nothing planned*, and the tasks, by list if there are several. Tick them in the box, click one to write its title
   anew, to give it a day or to delete it. What you ticked stays until the panel is closed, so a wrong click can be taken back.
 

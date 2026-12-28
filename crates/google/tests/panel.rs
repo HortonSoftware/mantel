@@ -6,7 +6,8 @@ use common::*;
 use mantel_google::engine::Sight;
 use mantel_protocol::item::{Action, Item, Part, Press, Row, MAX_ITEMS_BYTES};
 use mantel_protocol::page::{PageAsk, PagePicture, PageText, MAX_PAGE_PIECE};
-use mantel_protocol::{json, Outcome, Value};
+use mantel_protocol::{json, names, pipe, Connection, Handler, Hello, Hub, Outcome, Role, Server, Value};
+use std::sync::Arc;
 
 const OLA: &str = "Ola <ola@example.com>";
 const PER: &str = "Per <per@example.com>";
@@ -938,6 +939,70 @@ fn web_pictures_wait_for_the_person() {
     }
     let asked: Vec<String> = t.g().log.iter().filter(|l| l.starts_with("WEB")).cloned().collect();
     assert_eq!(asked, [format!("WEB {A}"), "WEB https://pics.example/none.gif".into()]);
+}
+
+#[test]
+fn with_the_setting_every_mail_has_its_pictures() {
+    const A: &str = "https://pics.example/a%7Cb.gif";
+    let html = format!("{LETTER}<img src='https://pics.example/a|b.gif'><img src='https://pics.example/count.gif' width=1 height=1>");
+    let t = seen("load-pictures", |g| {
+        g.web.insert(A.into(), GIF.into());
+        g.write("m1", "t-1", OLA, part("text/html", &html));
+    });
+    let on = || page_of(&t).unwrap().input["pictures"] == true;
+    t.open("t-1");
+    assert!(!on(), "not before the setting is known");
+    // It counts for the mail that is open, and there is nothing left to ask about.
+    t.engine.load_pictures(true);
+    let none = |p: &[Part]| !p.iter().any(|p| matches!(p, Part::Switch { .. })) && !labels(p).contains(&"Show pictures");
+    assert!(on() && none(&t.main().parts));
+    let page = page_of(&t).unwrap();
+    picture_of(&t, &page, "https://pics.example/a|b.gif");
+    assert_eq!(failed(ask(&t, &page, Some("https://pics.example/count.gif"), 0)), "not_there", "it only counts who reads");
+    assert_eq!(t.count("WEB"), 1);
+    t.engine.load_pictures(false);
+    assert!(!on() && labels(&t.main().parts).contains(&"Show pictures"));
+    assert_eq!(failed(ask(&t, &page, Some(A), 0)), "pictures_off");
+}
+
+/// Core, as far as it hands out settings.
+struct Settings(Hub);
+impl Handler for Settings {
+    fn subscribe(&self, conn: &Connection, topic: &str) {
+        if self.0.subscribe(topic, conn).is_none() {
+            conn.closed_topic(topic, "unknown_topic", "There is no such topic here.");
+        }
+    }
+}
+
+#[test]
+fn the_setting_for_pictures_arrives() {
+    let t = seen("setting-pictures", |_| ());
+    let core = Arc::new(Settings(Hub::new()));
+    let topic = names::settings_topic("google");
+    core.0.set(names::LOOK, json!({})).unwrap();
+    core.0.set(&topic, json!({ "pictures": true })).unwrap();
+    let name = pipe::PipeName::for_test("google-settings");
+    let give = core.clone();
+    let _server = Server::start(pipe::Listener::bind(&name).unwrap(), Hello::new("test", "1", Role::Core), Arc::new(move |_, _| Ok(give.clone()))).unwrap();
+    let (over, _wait) = std::sync::mpsc::channel();
+    let side = mantel_google::module::Side::new("google".into(), t.engine.clone(), over);
+    let wait = std::time::Duration::from_secs(5);
+    let hello = Hello::new("Google", "1", Role::Tool);
+    let _line = Connection::open(pipe::connect(&name, wait).unwrap().ends().unwrap(), &hello, Arc::new(side), wait).unwrap();
+    let becomes = |to: bool| {
+        let end = std::time::Instant::now() + wait;
+        while t.engine.with(|s| s.pictures) != to {
+            assert!(std::time::Instant::now() < end, "{to} did not arrive");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    becomes(true);
+    core.0.set(&topic, json!({ "pictures": false })).unwrap();
+    becomes(false);
+    // On as long as nobody has switched it off.
+    let m: Value = serde_json::from_str(mantel_google::module::MANIFEST).unwrap();
+    assert!(m["settings"][0]["key"] == "pictures" && m["settings"][0]["default"] == true);
 }
 
 #[test]

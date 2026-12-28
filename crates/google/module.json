@@ -105,5 +105,6 @@
     }
   ],
   "events": [{ "name": "items", "about": "What it shows in the bar." }, { "name": "days", "about": "What is in the calendars, for the calendar of the bar." }],
-  "needs": [{ "what": "network", "why": "To talk to Google, and to fetch the pictures of a mail when you want to see them." }]
+  "settings": [{ "key": "pictures", "title": "Load pictures in emails", "about": "Senders can tell from it that you opened one.", "value": { "type": "boolean" }, "default": true, "words": ["images", "mail", "tracking"] }],
+  "needs": [{ "what": "network", "why": "To talk to Google, and to fetch the pictures in a mail that you open." }]
 }

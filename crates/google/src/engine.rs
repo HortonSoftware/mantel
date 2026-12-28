@@ -196,6 +196,8 @@ pub struct State {
     /// The one that is open in the panel.
     pub letter: Option<Letter>,
     letters: u64,
+    /// Pictures from the web are shown in every mail. Off until the setting is known, for what was fetched cannot be taken back.
+    pub pictures: bool,
     /// The person is switching something on at Google. Until then it is looked at more often.
     switching: u64,
     pub said: BTreeMap<String, Said>,
@@ -329,7 +331,7 @@ impl State {
     /// Whether this mail of the open conversation shows its pictures from the web.
     pub fn pictures_on(&self, id: &str) -> bool {
         let page = self.letter.as_ref().and_then(|l| l.pages.iter().find(|p| p.mail.id == id));
-        page.is_some_and(|p| p.sheet.as_ref().is_some_and(|s| s.on || letter::sender(&p.mail).is_some_and(|a| self.kept.senders.contains(&a))))
+        page.is_some_and(|p| p.sheet.as_ref().is_some_and(|s| self.pictures || s.on || letter::sender(&p.mail).is_some_and(|a| self.kept.senders.contains(&a))))
     }
 
     /// Those of the days that are kept in step.
@@ -699,6 +701,7 @@ impl Engine {
             met: HashMap::new(),
             age: 0,
             outs: 0,
+            pictures: false,
             untold: Vec::new(),
             looked: Vec::new(),
         };
@@ -1291,6 +1294,13 @@ impl Engine {
         ids.iter().map(|id| if over() { Err(NOT_OPEN) } else { get(id).map_err(failed) }).collect()
     }
 
+    /// The setting. It counts for the mail that is open, too.
+    pub fn load_pictures(&self, yes: bool) {
+        let mut s = lock(&self.state);
+        if std::mem::replace(&mut s.pictures, yes) != yes {
+            self.publish(&s);
+        }
+    }
     /// Shows the pictures from the web in this mail, until it is closed.
     pub fn show_pictures(&self, id: &str) -> Result<(), No> {
         let mut s = lock(&self.state);
