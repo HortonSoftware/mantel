@@ -15,7 +15,7 @@ use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
-use windows::Win32::UI::WindowsAndMessaging::{PostQuitMessage, SetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::PostQuitMessage;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
@@ -238,8 +238,7 @@ impl Setup {
         let mut open = lock(&self.shared.open);
         if let Some(there) = *open {
             if let Some(w) = there {
-                // SAFETY: a window that is gone needs nothing.
-                let _ = unsafe { SetForegroundWindow(w.hwnd()) };
+                w.front();
             }
             return;
         }

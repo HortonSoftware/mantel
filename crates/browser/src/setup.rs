@@ -201,8 +201,7 @@ impl Door {
         s.ready = None;
         if let Some(there) = s.window {
             if let Some(w) = there {
-                // SAFETY: a window that is gone needs nothing.
-                let _ = unsafe { SetForegroundWindow(w.hwnd()) };
+                w.front();
                 w.repaint();
             }
             return;

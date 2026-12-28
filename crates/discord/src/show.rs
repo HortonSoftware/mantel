@@ -117,7 +117,7 @@ fn row(s: &State, call: &Call, p: &Person) -> Part {
         parts.push(text(format!("{volume}%"), TextRole::Number));
         parts.push(button("Louder", "plus", ButtonRole::Normal, by(STEP)));
     }
-    Part::Row(Row { id: p.id.clone(), title: p.name.clone(), detail: None, icon: Some(glyph(sign)), parts, action: None })
+    Part::Row(Row { id: p.id.clone(), title: p.name.clone(), detail: None, icon: Some(glyph(sign)), parts, action: None, ..Row::default() })
 }
 
 fn choice(label: &str, command: &str, d: &Devices) -> Option<Part> {

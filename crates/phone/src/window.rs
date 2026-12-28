@@ -12,7 +12,7 @@ use mantel_protocol::Look;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PostQuitMessage, SetForegroundWindow, WM_THEMECHANGED};
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, PostQuitMessage, WM_THEMECHANGED};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
@@ -225,8 +225,7 @@ impl Pairing {
         let mut open = lock(&self.shared.open);
         if let Some(there) = *open {
             if let Some(w) = there {
-                // SAFETY: as above.
-                let _ = unsafe { SetForegroundWindow(w.hwnd()) };
+                w.front();
             }
             return;
         }

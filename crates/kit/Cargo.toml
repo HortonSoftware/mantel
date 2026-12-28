@@ -17,3 +17,7 @@ smooth-compose.workspace = true
 windows = { workspace = true, features = ["UI_ViewManagement"] }
 windows-core.workspace = true
 windows-numerics.workspace = true
+
+[dev-dependencies]
+# A hidden desktop, on which windows can be shown.
+windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }

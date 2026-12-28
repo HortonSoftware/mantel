@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
-use windows::Win32::UI::WindowsAndMessaging::{PostQuitMessage, SetForegroundWindow};
+use windows::Win32::UI::WindowsAndMessaging::PostQuitMessage;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
@@ -325,8 +325,7 @@ impl Door {
             lock(&there.form).page = page;
             if let Some(w) = there.window {
                 w.repaint();
-                // SAFETY: a window that is gone needs nothing.
-                let _ = unsafe { SetForegroundWindow(w.hwnd()) };
+                w.front();
             }
             return;
         }
