@@ -160,7 +160,8 @@ fn icon(to: &Path, side: u8) {
 #[test]
 fn a_small_icon_is_not_stretched_and_a_picture_says_whether_it_is_the_content() {
     let s = Scratch::new("small");
-    let r = real(Limits::default());
+    // This is not about how long Windows may take, and on a busy PC it takes longer.
+    let r = real(Limits { answer: Duration::from_secs(60), first: Duration::from_secs(60), ..Limits::default() });
     let (small, jpg) = (s.0.join("small.ico"), s.0.join("a.jpg"));
     icon(&small, 32);
     picture(&jpg, 400, 400, 1);
