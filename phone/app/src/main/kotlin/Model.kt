@@ -396,4 +396,3 @@ class Gallery(private val m: Model) {
 
 /** A file that is only here to be looked at. */
 fun local(where: String) = where.startsWith("file:")
-fun path(where: String): String? = Uri.parse(where).path
