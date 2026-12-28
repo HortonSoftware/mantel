@@ -422,6 +422,8 @@ impl State {
             match c {
                 What::AddTask { list, id, title, due, .. } => {
                     let place = self.lists.get(list).map_or(0, |l| l.place);
+                    // Ticked before Google has it, it would be there twice.
+                    all.retain(|t| t.1.id != *id);
                     all.push((place, Todo { list: list.clone(), id: id.clone(), task: Task { title: title.clone(), due: *due, link: None }, done: false }));
                 }
                 What::SetTask { list, id, done, title, due, .. } => {
@@ -1319,9 +1321,10 @@ impl Engine {
         match result {
             Ok(new) => {
                 let before = s.pace(part).ok;
-                // With nothing switched on nobody could say whose it is. The tasks never can.
+                // With nothing switched on nobody could say whose it is. The tasks never can. Not only after a "not on": another
+                // failure in between would hide that.
                 let tells = part == Part::Mail || (part == Part::Calendar && session.allowed.calendars);
-                if tells && s.pace(part).trouble == Some(Trouble::NotOn) && s.kept.owner.is_none() {
+                if tells && (before == 0 || s.pace(part).trouble == Some(Trouble::NotOn)) && s.kept.owner.is_none() {
                     s.kept.sure = false;
                 }
                 (s.unreachable, s.again) = (0, 0);

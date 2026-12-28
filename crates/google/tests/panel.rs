@@ -450,6 +450,34 @@ fn tasks_that_come_on_first_do_not_ask_whose_they_are() {
 }
 
 #[test]
+fn a_hiccup_while_it_comes_on_does_not_hide_whose_it_is() {
+    let t = switching("hiccup");
+    for path in ["/me/profile", "/me/calendarList"] {
+        t.g().error("GET", path, 503, "backendError");
+    }
+    t.later(20);
+    assert!(t.g().faults.is_empty());
+    t.later(600);
+    t.engine.turn();
+    assert_eq!((t.notes().len(), t.engine.with(|s| s.kept.owner.clone()).as_deref()), (0, Some(OWNER)));
+}
+
+#[test]
+fn a_new_task_that_is_ticked_at_once_is_there_once() {
+    let t = seen("tick-new", |_| ());
+    t.ok("add_task", json!({ "value": "Buy rope" }));
+    let row = t.rows().remove(0);
+    let tick = row.check.unwrap().action;
+    for on in [true, false, true] {
+        t.ok(&tick.command, tick.input_with(json!(on)));
+        assert_eq!(t.rows().iter().map(|r| (r.id.as_str(), r.check.as_ref().unwrap().on)).collect::<Vec<_>>(), [(row.id.as_str(), on)]);
+    }
+    t.engine.turn();
+    assert_eq!((waiting(&t), t.rows().len(), t.rows()[0].id.as_str(), t.rows()[0].check.as_ref().unwrap().on), (0, 1, row.id.as_str(), true));
+    assert!(t.g().tasks.values().all(|x| x["status"] == "completed"));
+}
+
+#[test]
 fn a_new_task_keeps_its_row_when_google_has_it() {
     let t = seen("first-id", |_| ());
     t.ok("add_task", json!({ "value": "Buy rope" }));
