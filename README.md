@@ -10,4 +10,4 @@ One bar at the edge of the screen, and modules behind it: capture, library, reco
 - [Protocol](docs/PROTOCOL.md)
 - [Licences](docs/LICENCES.md)
 
-The bar began as [Smooth](https://github.com/fursonek/smooth) 0.6.0 by its contributors, and its history is kept here.
+The bar began as [Smooth](https://github.com/fursonek/smooth) 0.6.0 by its contributors, and its history is kept here. Mantel is free software under the [GPL 3.0](LICENSE).

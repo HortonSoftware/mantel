@@ -3,6 +3,7 @@ name = "mantel-clicker"
 description = "Module: clicks a mouse button at an even rate, at the pointer or at chosen places, and always lets itself be stopped"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish = false
 

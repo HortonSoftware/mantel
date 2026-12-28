@@ -60,11 +60,15 @@ fn scratch(p: &Places, name: &str) -> Result<PathBuf> {
 
 /// The newest release, if it is newer than what is installed. Without a key nobody is asked, because no answer could be believed.
 pub fn look(p: &Places) -> Result<Option<Release>> {
+    newest(p, "look")
+}
+/// In a folder of its own for each purpose, because the bar may look while somebody updates.
+fn newest(p: &Places, name: &str) -> Result<Option<Release>> {
     if p.keys.is_empty() {
         return Ok(None);
     }
     let Some(had) = folder::installed(p) else { return Ok(None) };
-    let d = scratch(p, "look")?;
+    let d = scratch(p, name)?;
     let r = read(p, &d);
     let _ = files::delete_folder(p, &d);
     Ok(r?.into_iter().find(|r| version(&r.version) > version(&had)))
@@ -91,7 +95,7 @@ pub fn update(p: &Places) -> Result<String> {
     if p.keys.is_empty() {
         return Err("This version does not know whom to believe, so it fetches nothing. Give it the folder of a package.".into());
     }
-    let Some(r) = look(p)? else { return Err("This is the newest version.".into()) };
+    let Some(r) = newest(p, "look-update")? else { return Err("This is the newest version.".into()) };
     running::free(p)?;
     p.say(&format!("Fetching Mantel {}", r.version));
     let d = p.home().join("download");

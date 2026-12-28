@@ -3,6 +3,7 @@ name = "mantel-recording"
 description = "Module: records a screen, a window or an area with sound, keeps the last seconds on request, and trims"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish = false
 

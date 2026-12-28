@@ -3,6 +3,7 @@ name = "mantel-phone"
 description = "Module: the notifications of an Android phone in the bar, dismissed on both sides"
 version = "0.3.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish = false
 

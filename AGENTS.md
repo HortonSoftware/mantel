@@ -20,6 +20,7 @@ Run `bash scripts/smooth-check.sh`. It fetches and counts; it merges and builds 
 - **Heavy builds** go through `hearth run -- <command>` on a PC that has it: the first one in a new worktree, release builds, and the whole workspace. A small one of a single package does not have to wait in the line.
 - **Releases are built here, never on GitHub.** Build, sign and check on this computer, then ship the finished files: `scripts\publish.ps1`, then the same with `-Publish -NoBuild`. No GitHub Actions, no workflow files, no build started by a tag. Only the lead releases, and only when the person asked for it. The steps are in [docs/INSTALL.md](docs/INSTALL.md#making-a-release).
 - **Work side by side.** Parts that do not touch the same files start at the same time, each in a worktree of its own. Say so in the prompt of each agent, together with the rule about batches.
-- **Licences:** code from Smooth's GPL crates stays in the bar. See [docs/LICENCES.md](docs/LICENCES.md) before moving code between folders.
+- **Licences:** all of Mantel is GPL-3.0-only, except the three drawing crates from Smooth. Code from Smooth's other crates stays in the bar. See [docs/LICENCES.md](docs/LICENCES.md) before moving code between folders or adding a dependency.
+- **The repository is public.** Whatever is pushed, also in a commit message, can be read by everybody at once.
 - Few dependencies. A new one needs a reason in the commit message.
 - The interface is spare: no permanent explanations. Times are written as 4:00 PM.

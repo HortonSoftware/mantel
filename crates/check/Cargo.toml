@@ -3,6 +3,7 @@ name = "mantel-check"
 description = "Runs a module against recorded conversations and a scripted Core, and names what is wrong with it"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish = false
 default-run = "mantel-check"

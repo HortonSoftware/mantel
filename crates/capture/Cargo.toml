@@ -3,6 +3,7 @@ name = "mantel-capture"
 description = "Pictures of the screen: choose, draw on the spot, copy, save or pin"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 rust-version.workspace = true
 publish = false
 

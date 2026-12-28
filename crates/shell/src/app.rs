@@ -1177,26 +1177,28 @@ impl App {
             }
             Msg::Looked(found) => {
                 use crate::versions::Answer;
+                // Who asked sees it where they did, if they are still there.
+                let seen = self.panel() == Some(&What::Settings(Page::About));
                 let waited = self.st.looking_for_newer.answer == Answer::Looking;
-                if let Some((v, asked)) = self.st.looking_for_newer.done(found) {
+                let (title, body, speak) = if let Some((v, _)) = self.st.looking_for_newer.done(found) {
                     let mut m: Memory = store::load(&file("update.json"));
-                    if Version::parse(&v).is_some_and(|v| m.tell(v)) {
+                    let first = Version::parse(&v).is_some_and(|v| m.tell(v));
+                    if first {
                         let _ = store::save(&file("update.json"), &m);
-                        // Who asked sees it where they did.
-                        if !asked {
-                            self.say(tr("New version"), &format!("{} {v}", smooth_core::APP));
-                        }
                     }
-                    if asked {
-                        crate::uia::announce(self, &format!("{} {v}", tr("New version")));
-                    }
+                    let body = format!("{} {v}", smooth_core::APP);
                     self.st.newer = Some(v);
-                } else if waited {
-                    let words = match &self.st.looking_for_newer.answer {
-                        Answer::Failed(why) => format!("{} {why}", tr("That did not work")),
-                        _ => tr("You have the newest version").to_string(),
-                    };
-                    crate::uia::announce(self, &words);
+                    (tr("New version"), body, first || waited)
+                } else {
+                    match &self.st.looking_for_newer.answer {
+                        Answer::Failed(why) => (tr("That did not work"), why.clone(), waited),
+                        _ => (tr("You have the newest version"), String::new(), waited),
+                    }
+                };
+                if speak && waited && seen {
+                    crate::uia::announce(self, &format!("{title} {body}"));
+                } else if speak {
+                    self.say(title, &body);
                 }
                 self.dirty |= topic::VIEW;
             }

@@ -207,16 +207,17 @@ try {
         foreach ($f in $t, "$r\crates\demo", "$r\crates\check\samples\counter", "$r\crates\empty") { New-Item -ItemType Directory -Force -Path $f | Out-Null }
         foreach ($f in 'mantel.exe', 'mantel-core.exe', 'mantel-setup.exe', 'mantel-setup-stand-in.exe', 'mantel-demo.exe', 'mantel-sample-counter.exe') { Set-Content "$t\$f" $f }
         Set-Content "$r\Cargo.toml" "[workspace]`n`n[workspace.package]`nversion = `"0.6.0`"`n`n[workspace.dependencies.windows]`nversion = `"=0.62.2`""
+        Set-Content "$r\LICENSE" 'free'
         Set-Content "$r\crates\demo\module.json" '{ "id": "demo", "program": "mantel-demo.exe" }'
         Set-Content "$r\crates\check\samples\counter\module.json" '{ "id": "counter", "program": "mantel-sample-counter.exe" }'
         Set-Content "$r\crates\demo\Cargo.toml" "[package]`nname = `"mantel-demo`""
         $pack = { param($modules) $p = Start-Hidden $shell "-NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$PSScriptRoot\package.ps1`" -Root `"$r`" -NoBuild -Modules $modules"; $o = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd(); $p.WaitForExit(); $o }
         $said = & $pack 'demo,empty,counter,later'
         $all = @(Get-ChildItem "$r\dist" -Recurse -File | ForEach-Object { $_.FullName.Substring("$r\dist\".Length) } | Sort-Object)
-        $want = 'mantel-core.exe', 'mantel-setup.exe', 'mantel.exe', 'modules\demo\mantel-demo.exe', 'modules\demo\module.json', 'package.json', 'tools\import-toru.ps1' | ForEach-Object { "Mantel\$_" }
+        $want = 'LICENSE.txt', 'mantel-core.exe', 'mantel-setup.exe', 'mantel.exe', 'modules\demo\mantel-demo.exe', 'modules\demo\module.json', 'package.json', 'tools\import-toru.ps1' | ForEach-Object { "Mantel\$_" }
         Check (-not (Compare-Object $all $want)) "$all"
         $list = Get-Content "$r\dist\Mantel\package.json" -Raw | ConvertFrom-Json
-        Check ($list.version -eq '0.6.0' -and @($list.files).Count -eq 6) 'the list is wrong'
+        Check ($list.version -eq '0.6.0' -and @($list.files).Count -eq 7) 'the list is wrong'
         foreach ($f in $list.files) {
             $on = Join-Path "$r\dist\Mantel" $f.path
             Check ($f.path -notmatch '\\' -and (Get-Item -LiteralPath $on).Length -eq $f.size -and (Get-FileHash -LiteralPath $on).Hash -eq $f.sha256) "$($f.path) is listed wrongly"
@@ -224,9 +225,11 @@ try {
         Check ($said -match 'not there yet: empty, counter, later') $said
         Check ((& $pack 'check/samples/counter') -match 'not the id') 'a path is an id'
         # One that fails leaves the old one whole.
+        [IO.File]::WriteAllText("$t\mantel-demo.exe", "x$($env:USERPROFILE)\.cargo\a.rs", [Text.Encoding]::Unicode)
+        Check ((& $pack 'demo') -match 'names the folder') 'a program may say who built it'
         Remove-Item "$t\mantel-demo.exe"
         Check ((& $pack 'demo') -match 'is missing') 'it does not say so'
-        Check (@(Get-ChildItem "$r\dist" -Recurse -File).Count -eq 7 -and @(Get-ChildItem "$r\dist").Count -eq 1) 'the old one is broken'
+        Check (@(Get-ChildItem "$r\dist" -Recurse -File).Count -eq 8 -and @(Get-ChildItem "$r\dist").Count -eq 1) 'the old one is broken'
     }
 
     # --- release.ps1 ---

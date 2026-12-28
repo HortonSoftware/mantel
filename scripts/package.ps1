@@ -19,6 +19,48 @@ if (-not $From) { $From = Join-Path $Root 'target\release' }
 # "-File" hands a list over as one text.
 $Modules = @($Modules | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
 
+# Where Cargo and Rust keep what they fetched. Programs name the files they were built from, and those lie in the folder of a person.
+$cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$rustup = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+
+# The licences of what others have made and is in the programs, each text once.
+function Get-Licences {
+    $ErrorActionPreference = 'Continue'
+    $lines = & cargo tree --workspace --locked --manifest-path (Join-Path $Root 'Cargo.toml') --target x86_64-pc-windows-msvc -e normal --prefix none --format '{p}|{l}'
+    if ($LASTEXITCODE -ne 0) { throw 'cargo tree did not work.' }
+    $ErrorActionPreference = 'Stop'
+    $texts = [ordered] @{}
+    foreach ($line in @($lines | ForEach-Object { $_ -replace ' \(\*\)$', '' } | Where-Object { $_ } | Sort-Object -Unique)) {
+        $what, $licence = $line -split '\|', 2
+        # Ours.
+        if ($what -match '\([A-Za-z]:\\') { continue }
+        $name, $v = ($what -split ' ')[0, 1]
+        if ($what -match '\(https?://.*#([0-9a-f]{7})[0-9a-f]*\)') { $place = Join-Path $cargo "git\checkouts\$name-*\$($Matches[1])*" }
+        else { $place = Join-Path $cargo "registry\src\*\$name-$($v.Substring(1))" }
+        $found = @(Get-ChildItem -Path (Join-Path $place '*') -File | Where-Object { $_.Name -match '^(licen[cs]e|copying|notice|unlicense)' } | Sort-Object Name)
+        if (-not $found) { throw "There is no licence in $place." }
+        foreach ($f in $found) {
+            $t = [IO.File]::ReadAllText($f.FullName).Replace("`r`n", "`n").Trim()
+            if (-not $texts.Contains($t)) { $texts[$t] = @() }
+            $texts[$t] += "$name $v ($licence)"
+        }
+    }
+    $bar = '=' * 78
+    "What others have made and is in the programs of Mantel, with its licences.`n`n" + (@($texts.Keys | ForEach-Object { "$bar`n$(@($texts[$_] | Select-Object -Unique) -join "`n")`n$bar`n`n$_`n" }) -join "`n")
+}
+# Whether a program names the folder of whoever built it.
+function Test-Private([string] $file) {
+    $bytes = [IO.File]::ReadAllBytes($file)
+    $name = '\Users\' + (Split-Path $env:USERPROFILE -Leaf) + '\'
+    foreach ($e in [Text.Encoding]::GetEncoding(28591), [Text.Encoding]::Unicode) {
+        # The second time from the next byte on, because text of two bytes may begin at an odd place.
+        foreach ($from in 0, 1) {
+            if ($e.GetString($bytes, $from, $bytes.Length - $from).Replace('/', '\').IndexOf($name, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+        }
+    }
+    $false
+}
+
 $packages = @('smooth-shell', 'mantel-hub', 'mantel-setup')
 $programs = @('mantel.exe', 'mantel-core.exe', 'mantel-setup.exe')
 $version = Select-String -LiteralPath (Join-Path $Root 'Cargo.toml') -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
@@ -44,8 +86,13 @@ if (-not $NoBuild) {
     foreach ($p in $packages) { $words += @('-p', $p) }
     # By name, because some packages have programs that are only for tests.
     foreach ($p in $programs + @($found | ForEach-Object { $_.Program })) { $words += @('--bin', ($p -replace '\.exe$', '')) }
-    & cargo $words
+    # With names that say nothing about this computer.
+    $was = $env:CARGO_ENCODED_RUSTFLAGS
+    if ($was -or $env:RUSTFLAGS) { throw 'RUSTFLAGS are set, and a release is built without any.' }
+    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$cargo=cargo", "--remap-path-prefix=$rustup=rustup", "--remap-path-prefix=$Root=mantel") -join [char] 0x1f
+    try { & cargo $words } finally { $env:CARGO_ENCODED_RUSTFLAGS = $was }
     if ($LASTEXITCODE -ne 0) { throw 'It could not be built.' }
+    $licences = Get-Licences
 }
 
 # Put together beside the old one, so that a package is whole or not there.
@@ -75,6 +122,9 @@ try {
     }
     New-Item -ItemType Directory -Path (Join-Path $new 'tools') | Out-Null
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'import-toru.ps1') -Destination (Join-Path $new 'tools\import-toru.ps1')
+    Copy-Item -LiteralPath (Join-Path $Root 'LICENSE') -Destination (Join-Path $new 'LICENSE.txt')
+    if ($licences) { [IO.File]::WriteAllText((Join-Path $new 'LICENCES-OF-OTHERS.txt'), $licences) }
+    foreach ($f in Get-ChildItem -LiteralPath $new -Recurse -File) { if (Test-Private $f.FullName) { throw "$($f.Name) names the folder of the person who built it." } }
     $files = @(Get-ChildItem -LiteralPath $new -Recurse -File | Sort-Object FullName | ForEach-Object {
         [ordered] @{ path = $_.FullName.Substring($new.Length + 1).Replace('\', '/'); size = $_.Length; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower() }
     })
