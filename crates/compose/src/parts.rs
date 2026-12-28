@@ -288,6 +288,8 @@ impl SoftView {
             let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3({}, {} + s.Offset.Y, 0)", r.x, r.y)))?;
             e.SetReferenceParameter(h!("s"), &self.scroller)?;
             v.SetSize(v2(r.w, r.h))?;
+            // Where it is already. One that had another expression before stays where that left it until the scroller moves.
+            v.SetOffset(v3(r.x, r.y + self.scroller.Offset()?.Y))?;
             v.StartAnimation(h!("Offset"), &e)?;
         }
         Ok(())

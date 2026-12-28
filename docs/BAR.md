@@ -335,7 +335,9 @@ lie behind another, the way there, how long, swiping, opening the stack under th
 - `shell/paper.rs` fetches it piece by piece, `core/page.rs` cleans and measures it, and `platform/webview.rs` has the browser of Windows paint it, without scripts and without a way to the internet. It is a picture
   that hangs in the scrolled part (`Body::hang`), so it scrolls with everything else and fades at the same edges (`SoftView`). Its links are places of the bar, as in any text.
 - There is one page at a time, the first that a view has. It belongs to one mail and one asking; answers to an earlier one are dropped.
-- While it loads, the usual loading line stands there. If it fails, the text does, until the panel is opened again.
+- While it loads, the usual loading line stands there. If it fails, the text does, until the panel is opened again. Only the browser itself failing twice in a row keeps the next mails text, for five minutes.
+- Pictures that did not come are grey places with their words. What is too wide or too high to be shown says so.
+- After an update of Edge the next page has the new version.
 - Without a page there is no browser. Once nobody sees the page, it is closed after half a minute. What the browser keeps is in the folder `web` and goes at the start and the end of the bar.
 - `cargo test -p smooth-shell -- --ignored --exact photos::pages_in_the_panel` takes pictures of it on a desktop that nobody sees.
 

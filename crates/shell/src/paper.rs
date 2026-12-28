@@ -9,7 +9,7 @@ use mantel_protocol::{Outcome, Value};
 use smooth_compose::glass::fade;
 use smooth_core::color::Color;
 use smooth_core::ext::Ask;
-use smooth_core::page::{fits, Look, PicturePieces, Pieces, Then};
+use smooth_core::page::{Look, PicturePieces, Pieces, Then};
 use smooth_core::Rect;
 use smooth_platform::webview::{Place, Told, Web};
 use std::collections::HashMap;
@@ -20,10 +20,11 @@ use windows::UI::Composition::{Compositor, ContainerVisual};
 pub const RADIUS: f32 = 14.0;
 /// What a page takes at least while it loads. Most are higher, so what is below and what was clicked stay about where they are.
 pub const ROOM: f32 = 360.0;
-/// Under the pointer. The page is white, whatever the bar looks like.
-pub const GLOW: Color = Color { r: 0.0, g: 0.0, b: 0.0, a: 0.10 };
-/// Where the keyboard is.
+/// Under the pointer. A page can be white and black in the same place, whatever the bar looks like, so this is seen on both.
+pub const GLOW: Color = Color { r: 0.5, g: 0.5, b: 0.5, a: 0.25 };
+/// Where the keyboard is, with [`HALO`] around it for a dark ground.
 pub const RING: Color = Color { r: 0.09, g: 0.09, b: 0.10, a: 1.0 };
+pub const HALO: Color = Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
 
 /// What a page is known by.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,10 +121,15 @@ pub trait Browser {
     fn tell(&mut self) -> Option<Told>;
     fn due(&self) -> Option<Instant>;
     fn seen(&mut self, yes: bool) -> bool;
+    /// No page would be shown now.
+    fn none(&self) -> bool;
     fn close(&mut self);
     fn end(self: Box<Self>);
 }
 impl Browser for Web {
+    fn none(&self) -> bool {
+        Web::none(self)
+    }
     fn show(&mut self, place: Place, html: &str, web: bool) -> Option<u64> {
         Web::show(self, place, html, web)
     }
@@ -156,11 +162,11 @@ struct Picture {
 pub struct Pages {
     /// None once the bar ends.
     web: Option<Box<dyn Browser>>,
-    /// It has said that there will be no page any more.
-    over: bool,
     askings: u64,
     place: Option<(isize, f32, i32)>,
     seen: bool,
+    /// The panel has closed, and until then it is still fading out with the page in it.
+    fades: Option<Instant>,
     call: Option<u64>,
     pieces: Pieces,
     /// The number the browser has for it.
@@ -175,18 +181,21 @@ impl Pages {
         !self.pictures.is_empty()
     }
     pub fn new(web: impl Browser + 'static) -> Pages {
-        Pages { web: Some(Box::new(web)), over: false, askings: 0, place: None, seen: false, call: None, pieces: Pieces::default(), number: None, pictures: HashMap::new() }
+        Pages { web: Some(Box::new(web)), askings: 0, place: None, seen: false, fades: None, call: None, pieces: Pieces::default(), number: None, pictures: HashMap::new() }
     }
 
-    /// After every painting: this page can be seen, or none. True if there is something else to paint now.
-    pub fn want(&mut self, paper: &mut Option<Paper>, core: &dyn Fetch, c: &Compositor, wanted: Option<Wanted>) -> bool {
+    /// After every painting: this page can be seen, or none. True if there is something else to paint now. `out`: how long a panel takes to
+    /// fade out.
+    pub fn want(&mut self, paper: &mut Option<Paper>, core: &dyn Fetch, c: &Compositor, wanted: Option<Wanted>, out: Duration) -> bool {
         let Some(w) = wanted else {
             if std::mem::replace(&mut self.seen, false) {
-                if let Some(b) = &mut self.web {
-                    b.seen(false);
-                }
                 // One that is there stays for a while, in case the person comes back.
-                if !paper.as_ref().is_some_and(|p| matches!(p.stage, Stage::There(_))) {
+                if paper.as_ref().is_some_and(|p| matches!(p.stage, Stage::There(_))) {
+                    self.fades = Some(Instant::now() + out);
+                } else {
+                    if let Some(b) = &mut self.web {
+                        b.seen(false);
+                    }
                     self.drop_calls(core);
                     *paper = None;
                 }
@@ -195,6 +204,7 @@ impl Pages {
         };
         let place = Some((w.window, w.scale, w.wide));
         let was = std::mem::replace(&mut self.seen, true);
+        self.fades = None;
         if let Some(p) = paper.as_ref().filter(|p| p.key == w.key && self.place == place) {
             let mut back = || matches!(p.stage, Stage::There(_)) && self.web.as_mut().is_some_and(|b| b.seen(true));
             if was || back() {
@@ -210,7 +220,7 @@ impl Pages {
         self.place = place;
         *paper = c.CreateContainerVisual().ok().map(|visual| Paper { key: w.key, asking: self.askings, stage: Stage::Loading(high), visual });
         if let Some(p) = paper {
-            if self.over || self.web.is_none() || !self.ask(p, core, 0) {
+            if self.web.as_ref().is_none_or(|b| b.none()) || !self.ask(p, core, 0) {
                 p.stage = Stage::Failed;
             }
         }
@@ -260,8 +270,6 @@ impl Pages {
                     (Some(b), Some((window, scale, wide))) => b.show(Place { window, visual: p.visual.clone(), scale, wide }, &html, p.key.web()),
                     _ => None,
                 };
-                // Then the next mail does not have to be fetched to find that out.
-                self.over |= self.number.is_none() && fits(&html);
                 self.number.is_some()
             }
             Then::Bad => false,
@@ -275,6 +283,11 @@ impl Pages {
     /// In every turn of the message loop. True if there is something else to paint now. `time`: how long a page takes to appear.
     pub fn turn(&mut self, paper: &mut Option<Paper>, core: &dyn Fetch, time: Duration) -> bool {
         let mut changed = false;
+        if self.fades.take_if(|t| *t <= Instant::now()).is_some() {
+            if let Some(b) = &mut self.web {
+                b.seen(false);
+            }
+        }
         while let Some(t) = self.web.as_mut().and_then(|b| b.tell()) {
             let of = |n: u64| self.number == Some(n);
             match (t, paper.as_mut()) {
@@ -307,7 +320,7 @@ impl Pages {
     }
     /// When [`Pages::turn`] has something to do again although nothing wakes it.
     pub fn due(&self) -> Option<Instant> {
-        self.web.as_ref().and_then(|b| b.due())
+        self.web.as_ref().and_then(|b| b.due()).into_iter().chain(self.fades).min()
     }
 
     /// Nobody waits for any of it any more.
@@ -324,7 +337,7 @@ impl Pages {
         if let Some(b) = &mut self.web {
             b.close();
         }
-        (*paper, self.number, self.place, self.seen) = (None, None, None, false);
+        (*paper, self.number, self.place, self.seen, self.fades) = (None, None, None, false, None);
     }
     /// The bar ends.
     pub fn end(&mut self, paper: &mut Option<Paper>, core: &dyn Fetch) {
@@ -400,6 +413,9 @@ mod tests {
             s.seen.push(yes);
             yes && s.has
         }
+        fn none(&self) -> bool {
+            self.0.borrow().none
+        }
         fn close(&mut self) {
             let mut s = self.0.borrow_mut();
             (s.has, s.closed) = (false, s.closed + 1);
@@ -407,6 +423,7 @@ mod tests {
         fn end(self: Box<Self>) {}
     }
 
+    const OUT: Duration = Duration::from_millis(60);
     struct Bench {
         gfx: Rc<Gfx>,
         web: Rc<RefCell<Said>>,
@@ -434,7 +451,7 @@ mod tests {
                 }
                 Key { module: "demo".into(), page: Action::with("read_page", input) }
             };
-            self.pages.want(&mut self.paper, &self.core, &self.gfx.compositor, id.map(|i| Wanted { key: key(i), window: 1, scale: 1.0, wide: 528 }))
+            self.pages.want(&mut self.paper, &self.core, &self.gfx.compositor, id.map(|i| Wanted { key: key(i), window: 1, scale: 1.0, wide: 528 }), OUT)
         }
         fn hear(&mut self, asking: u64, picture: Option<u64>, value: Value) -> bool {
             self.pages.hear(&mut self.paper, &self.core, asking, picture, Outcome::ok(value))
@@ -454,6 +471,7 @@ mod tests {
         Look {
             high,
             cut: false,
+            side: false,
             links: vec![smooth_core::page::Link { link: "https://harbour.example/".into(), site: "harbour.example".into(), label: "Plan".into(), spots: vec![rect(1.0, 2.0, 30.0, 20.0)] }],
         }
     }
@@ -528,15 +546,19 @@ mod tests {
         assert!(b.tell(Told::Failed { page: 1, why: "x" }) && failed(&b));
         // A module whose own input is in the way.
         let odd = Key { module: "demo".into(), page: Action::with("read_page", json!({ "from": 1 })) };
-        assert!(b.pages.want(&mut b.paper, &b.core, &b.gfx.compositor, Some(Wanted { key: odd, window: 1, scale: 1.0, wide: 528 })) && failed(&b));
-        // This computer has no browser: found out once.
-        b.web.borrow_mut().none = true;
+        assert!(b.pages.want(&mut b.paper, &b.core, &b.gfx.compositor, Some(Wanted { key: odd, window: 1, scale: 1.0, wide: 528 }), OUT) && failed(&b));
+        // The browser is found missing while the mail is on its way, and the next one is not even asked for.
         b.on(Some("c"), false);
+        b.web.borrow_mut().none = true;
         let asking = b.pages.askings;
         assert!(b.hear(asking, None, json!({ "html": "c" })) && failed(&b));
         b.asked();
         b.on(Some("d"), false);
         assert!(failed(&b) && b.asked().is_empty());
+        // It has come back.
+        b.web.borrow_mut().none = false;
+        b.on(Some("e"), false);
+        assert!(!failed(&b) && b.asked().len() == 1);
     }
 
     #[test]
@@ -565,10 +587,19 @@ mod tests {
         b.hear(1, None, json!({ "html": "a" }));
         b.tell(Told::Look { page: 1, look: look(100.0) });
         b.web.borrow_mut().seen.clear();
+        // The panel fades out with the page in it, and only then it is hidden.
         b.on(None, false);
         b.on(None, false);
+        assert!(!b.pages.turn(&mut b.paper, &b.core, Duration::ZERO) && b.web.borrow().seen.is_empty() && b.pages.due().is_some());
+        std::thread::sleep(OUT);
+        for _ in 0..2 {
+            b.pages.turn(&mut b.paper, &b.core, Duration::ZERO);
+        }
         assert_eq!(b.web.borrow().seen, [false], "said once");
+        assert!(b.pages.due().is_none());
         assert!(!b.on(Some("a"), false) && b.web.borrow().seen == [false, true], "back in time");
+        b.on(None, false);
+        assert!(!b.on(Some("a"), false) && b.pages.due().is_none() && b.web.borrow().seen == [false, true, true], "before it was gone");
         b.on(None, false);
         // The browser has ended it by itself.
         b.web.borrow_mut().has = false;
@@ -588,7 +619,7 @@ mod tests {
         // The real one does not even make its folder.
         let folder = std::env::temp_dir().join(format!("mantel-no-page-{}", std::process::id()));
         let mut real = Pages::new(Web::new(folder.clone(), || panic!("nobody is there to wake anybody")));
-        assert!(!real.want(&mut None, &b.core, &b.gfx.compositor, None) && !real.turn(&mut None, &b.core, Duration::ZERO));
+        assert!(!real.want(&mut None, &b.core, &b.gfx.compositor, None, OUT) && !real.turn(&mut None, &b.core, Duration::ZERO));
         real.end(&mut None, &b.core);
         assert!(!folder.exists());
     }

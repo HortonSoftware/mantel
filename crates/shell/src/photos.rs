@@ -219,6 +219,34 @@ It leaves every half hour from 7:00 AM and takes bicycles. Here is <a href="http
 <tr><td colspan="2" align="center" style="padding:20px 32px;background:#17384d;font:12px/20px Arial;color:#b9c9d4">You get this because you signed up at the harbour.<br><a href="https://harbour.example/stop" style="color:#ffffff">Unsubscribe</a> &nbsp; <a href="https://harbour.example/set" style="color:#ffffff">Settings</a></td></tr>
 </table></td></tr></table></body></html>"##;
 
+/// Everything a newsletter has of pictures, all on the web, so none of them comes: a logo, a large one, two beside each other, small ones
+/// that lead somewhere, one for space and one that counts who reads.
+const OFF: &str = r##"<!doctype html><html><body style="margin:0;background:#eef1f4"><table width="100%" cellpadding="0" cellspacing="0" bgcolor="#eef1f4"><tr><td align="center" style="padding:20px 0">
+<table width="600" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="width:600px">
+<tr><td style="padding:22px 32px"><a href="https://harbour.example/"><img src="https://pics.example/logo.png" width="140" height="36" alt="Harbour News"></a></td></tr>
+<tr><td><a href="https://harbour.example/ferry"><img src="https://pics.example/head.png" width="600" height="240" style="display:block"></a></td></tr>
+<tr><td><img src="https://pics.example/space.gif" width="600" height="12" style="display:block"></td></tr>
+<tr><td style="padding:16px 32px;font:16px/25px Arial;color:#2b3a44">It leaves every half hour from 7:00 AM and takes bicycles. <a href="https://harbour.example/where" style="color:#0a6ebd">Where to stand</a>.</td></tr>
+<tr><td style="padding:0 20px 26px"><table width="100%" cellpadding="0" cellspacing="0"><tr>
+<td width="50%" style="padding:0 12px;font:14px/21px Arial"><img src="https://pics.example/a.png" width="256" height="130" alt="A lamp on the pier, seen from the water in the evening"><br>Lamps</td>
+<td width="50%" style="padding:0 12px;font:14px/21px Arial"><img src="https://pics.example/b.png" width="256" height="130" alt=""><br>Ropes</td></tr></table></td></tr>
+<tr><td align="center" style="padding:20px 32px;background:#17384d"><a href="https://harbour.example/1"><img src="https://pics.example/1.png" width="28" height="28" alt="Photos"></a> <a href="https://harbour.example/2"><img src="https://pics.example/2.png" width="28" height="28" alt=""></a><br>
+<a href="https://harbour.example/stop" style="color:#ffffff;font:12px Arial">Unsubscribe</a><img src="https://pics.example/count.gif" width="1" height="1"></td></tr>
+</table></td></tr></table></body></html>"##;
+
+/// Text without any room around it, as from a machine.
+const BARE: &str = r##"<!doctype html><html><body style="margin:0"><b>Hello Kim,</b><br>your berth on the north side is ready. High water is at 4:00 PM, so please be there before that and bring the papers with you.<br><br>Harbour office<br><a href="https://harbour.example/">harbour.example</a></body></html>"##;
+
+fn wide() -> String {
+    let row = |i: usize| {
+        (0..10).map(|c| format!("<td style=\"width:120px;padding:6px;border:1px solid #ccc\">{}</td>", if c == 9 { format!("Total {i}") } else { format!("Row {i}, {c}") })).collect::<String>()
+    };
+    format!(
+        "<!doctype html><html><body><div style=\"height:12px;background:#d02020\"></div><table cellspacing=\"0\" style=\"width:1200px;table-layout:fixed;font:13px Arial\">{}</table></body></html>",
+        (0..14).map(|i| format!("<tr>{}</tr>", row(i))).collect::<String>()
+    )
+}
+
 const RECEIPT: &str = r##"<!doctype html><html><body style="margin:0;background:#ffffff"><div style="max-width:480px;margin:0 auto;padding:28px 24px;font:15px/22px 'Helvetica Neue',Arial;color:#222">
 <div style="font-size:13px;color:#777">Corner Bakery</div><div style="font:bold 34px Arial;margin:4px 0 2px">$18.40</div><div style="color:#777">Paid on December 28 at 9:12 AM</div>
 <table width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0;border-top:1px solid #e4e4e4;font:15px Arial">
@@ -246,6 +274,9 @@ fn page(id: &str) -> Option<String> {
         "news" => Some(NEWS.into()),
         "receipt" => Some(RECEIPT.into()),
         "long" => Some(long()),
+        "off" => Some(OFF.into()),
+        "bare" => Some(BARE.into()),
+        "wide" => Some(wide()),
         "red" | "green" | "blue" => Some(plain(match id {
             "red" => "#d02020",
             "green" => "#20a040",
@@ -411,7 +442,7 @@ impl Desk {
             let dirty = std::mem::take(&mut self.dirty);
             self.screen.refresh(&self.st, MOTION, &self.shown, dirty).unwrap();
             let page = self.screen.page();
-            if self.pages.want(&mut self.st.paper, &self.modules, &self.gfx.compositor, page) {
+            if self.pages.want(&mut self.st.paper, &self.modules, &self.gfx.compositor, page, MOTION.popover()) {
                 self.dirty = topic::ALL;
             }
         }
@@ -519,7 +550,8 @@ impl Desk {
         shot.save(&format!("{name}-links"), self.glass().inset(-12.0, -12.0), &links);
         let clip = self.glass();
         for l in links.iter().filter(|l| l.y > clip.y + 130.0 && l.bottom() < clip.bottom() - 40.0) {
-            assert!(shot.has_ink(*l), "{name}: nothing at {l:?}");
+            // A picture that did not come is a grey place.
+            assert!(shot.has_ink(*l) || name.starts_with("off"), "{name}: nothing at {l:?}");
         }
     }
     fn end(mut self) {
@@ -548,7 +580,18 @@ fn pages_in_the_panel() {
         d.focus("See the timetable");
         d.save(&name("news-focus"));
         d.scroll(5000.0);
+        d.focus("Unsubscribe");
         d.save(&name("news-end"));
+        for (id, title) in [("off", "Without its pictures"), ("bare", "Your berth"), ("wide", "The numbers")] {
+            d.mail(title, &[(id, "Harbour office")], id);
+            d.save(&name(id));
+            if id == "wide" {
+                // It has moved down for the note above it, with all that is painted on it: the red line is at its top.
+                let (shot, g) = (d.shot(), d.glass().scale(scale));
+                let red = |y: i32| shot.at((g.x + 80.0 * scale) as i32, y) == [0xd0, 0x20, 0x20];
+                assert!((g.y as i32..g.bottom() as i32).any(red), "its top is not to be seen");
+            }
+        }
         d.mail("Your receipt", &[("receipt", "Corner Bakery")], "receipt");
         d.save(&name("receipt"));
         d.mail("Minutes", &[("long", "Harbour office")], "long");

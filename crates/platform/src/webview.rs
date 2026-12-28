@@ -48,6 +48,11 @@ const LOAD: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(30);
 /// After a picture was given to a page that is seen, it is measured again. All that come within this time count as one.
 const SETTLE: Duration = Duration::from_millis(100);
+/// A page of nothing but pictures without a size is looked at again and again until one is there, for so long. The module gives up sooner.
+const LOOK_AGAIN: Duration = Duration::from_millis(250);
+const WAIT: Duration = Duration::from_secs(12);
+/// A browser that has failed twice in a row is left alone for so long.
+const PAUSE: Duration = Duration::from_secs(300);
 
 /// Where a page goes.
 #[derive(Clone)]
@@ -76,6 +81,8 @@ pub enum Told {
 /// What the callbacks put in the list. The first number tells whether it still matters: views and pages come and go in between.
 enum Step {
     Browser(Result<ICoreWebView2Environment>),
+    /// Edge was updated. The one we have goes on with the old version.
+    Newer,
     View(u64, Result<ICoreWebView2CompositionController>),
     /// The page was told that it is light here.
     Light(u64),
@@ -148,6 +155,8 @@ struct Page {
     shown: bool,
     /// Whole before it could be seen, so it is measured again right after.
     whole: bool,
+    /// Since when there is nothing to see but pictures on their way.
+    waits: Option<Instant>,
     /// Pictures that were given to it.
     pictures: u32,
     album: Album,
@@ -160,12 +169,35 @@ enum What {
     Measure,
 }
 
+/// How often the browser itself has failed. What lies in a page does not count: anybody can send one that fails.
+#[derive(Default)]
+struct Trouble {
+    /// This computer has none.
+    none: bool,
+    times: u32,
+    last: Option<Instant>,
+}
+impl Trouble {
+    fn stops(&self, now: Instant) -> bool {
+        self.none || self.times >= 2 && self.recent(now)
+    }
+    fn recent(&self, now: Instant) -> bool {
+        self.last.is_some_and(|l| now.saturating_duration_since(l) < PAUSE)
+    }
+    fn add(&mut self, now: Instant) {
+        self.times = if self.recent(now) { self.times + 1 } else { 1 };
+        self.last = Some(now);
+    }
+}
+
 /// See the top of this file.
 pub struct Web {
     folder: PathBuf,
     arguments: String,
     list: Rc<List>,
     browser: Option<ICoreWebView2Environment>,
+    /// There is a newer version than the one it has.
+    old: bool,
     /// Asked for, and not there yet: a browser, and the number of the view.
     starting: bool,
     making: Option<u64>,
@@ -179,7 +211,7 @@ pub struct Web {
     asked: u64,
     told: VecDeque<Told>,
     due: Option<(Instant, What)>,
-    failures: u32,
+    trouble: Trouble,
 }
 
 impl Web {
@@ -197,6 +229,7 @@ impl Web {
             arguments: arguments.into(),
             list: Rc::new(List { steps: Default::default(), wake: Box::new(wake) }),
             browser: None,
+            old: false,
             starting: false,
             making: None,
             views: 0,
@@ -208,20 +241,17 @@ impl Web {
             asked: 0,
             told: VecDeque::new(),
             due: None,
-            failures: 0,
+            trouble: Trouble::default(),
         }
     }
 
-    /// Shows a page there instead of the one before, and gives its number. None: this computer has no browser, or two pages in a row have
-    /// failed, so the text stays until the bar starts again; or the page is too large (see [`page::fits`]). Nothing has to be said.
+    /// Shows a page there instead of the one before, and gives its number. None: there is no browser now (see [`Web::none`]), or the page
+    /// is too large (see [`page::fits`]). Nothing has to be said.
     ///
     /// With `web` the page may have pictures from the web. The browser does not fetch them either: each one is a [`Told::Picture`].
     pub fn show(&mut self, place: Place, html: &str, web: bool) -> Option<u64> {
         self.leave_page();
-        if self.failures >= 2 {
-            return None;
-        }
-        if !page::fits(html) || place.wide < 1 || !(0.5..=8.0).contains(&place.scale) {
+        if self.none() || !page::fits(html) || place.wide < 1 || !(0.5..=8.0).contains(&place.scale) {
             return None;
         }
         self.pages += 1;
@@ -229,10 +259,16 @@ impl Web {
         if self.view.as_ref().is_some_and(|v| v.window != place.window || v.scale != place.scale) {
             self.close_view();
         }
-        self.page = Some(Page { number, place, web, html: Some(page::harmless(html).into_bytes()), loaded: false, look: None, shown: false, whole: false, pictures: 0, album: Album::default() });
+        self.page =
+            Some(Page { number, place, web, html: Some(page::harmless(html).into_bytes()), loaded: false, look: None, shown: false, whole: false, waits: None, pictures: 0, album: Album::default() });
         self.due = Some((Instant::now() + START, What::TooLong));
         self.go_on();
         Some(number)
+    }
+
+    /// This computer has no browser, or it has just failed twice in a row and is left alone for some minutes. No page would be shown now.
+    pub fn none(&self) -> bool {
+        self.trouble.stops(Instant::now())
     }
 
     /// The picture that was asked for, or that there is none. It is looked at here once more; what is no picture, or too much, is left out.
@@ -268,10 +304,13 @@ impl Web {
             match step {
                 Some(s) => self.step(s),
                 None => match self.due.take_if(|d| d.0 <= Instant::now())?.1 {
-                    What::TooLong => self.fail("it took too long"),
+                    // It has the page already, so it is there and works.
+                    What::TooLong if self.page.as_ref().is_some_and(|p| p.html.is_none()) => self.fail("it took too long"),
+                    What::TooLong => self.broke("the browser took too long"),
                     What::Idle => self.close(),
                     What::Measure => {
-                        if let Some(p) = self.page.as_ref().map(|p| p.number) {
+                        if let Some((p, shown)) = self.page.as_ref().map(|p| (p.number, p.shown)) {
+                            self.due = (!shown).then(|| (Instant::now() + LOAD, What::TooLong));
                             self.measure(p, true);
                         }
                     }
@@ -310,6 +349,9 @@ impl Web {
         // One that is on its way is closed when it comes.
         self.making = None;
         self.due = None;
+        if std::mem::take(&mut self.old) {
+            self.browser = None;
+        }
     }
 
     /// Ends the browser and removes its folder. Waits for it, for two seconds at the most.
@@ -338,6 +380,12 @@ impl Web {
         Some((self.browser.clone()?, self.view.as_ref()?.ctrl.clone(), self.view.as_ref()?.core.clone()))
     }
 
+    /// For tests: as if Edge had just been updated.
+    #[doc(hidden)]
+    pub fn updated(&self) {
+        self.list.put(Step::Newer);
+    }
+
     // ------------------------------------------------------------ steps
 
     fn step(&mut self, s: Step) {
@@ -346,12 +394,27 @@ impl Web {
                 self.starting = false;
                 match r {
                     Ok(b) => {
+                        let list = self.list.clone();
+                        let mut token = 0;
+                        // SAFETY: as above. Without it the bar only learns later that there is a newer one.
+                        let _ = unsafe {
+                            b.add_NewBrowserVersionAvailable(
+                                &NewBrowserVersionAvailableEventHandler::create(Box::new(move |_, _| {
+                                    list.put(Step::Newer);
+                                    Ok(())
+                                })),
+                                &mut token,
+                            )
+                        };
                         self.browser = Some(b);
                         self.go_on();
                     }
-                    Err(_) => self.no_browser(),
+                    Err(e) => self.no_browser(&e),
                 }
             }
+            // A page that is open stays as it is. The next one has the new version, with whatever was mended in it.
+            Step::Newer if self.view.is_none() && self.making.is_none() => self.browser = None,
+            Step::Newer => self.old = true,
             Step::View(n, r) => {
                 if self.making != Some(n) {
                     if let Ok(c) = r {
@@ -369,7 +432,7 @@ impl Web {
                         self.view = Some(v);
                         self.go_on();
                     }
-                    Err(_) => self.fail("no view"),
+                    Err(_) => self.broke("no view"),
                 }
             }
             Step::Light(n) => {
@@ -397,8 +460,9 @@ impl Web {
             Step::Measured(p, answer) => {
                 let Some(page) = self.current(p) else { return };
                 let (scale, wide) = (page.place.scale, page.place.wide);
-                let look = answer.and_then(|a| page::look(&a, wide as f32 / scale, MAX_HIGH as f32 / scale));
                 let first = page.look.is_none();
+                let waits = first && answer.as_ref().is_some_and(|a| page::waits(a, wide as f32 / scale));
+                let look = answer.and_then(|a| page::look(&a, wide as f32 / scale, MAX_HIGH as f32 / scale));
                 match look {
                     Some(l) if first => {
                         page.look = Some(l);
@@ -414,6 +478,7 @@ impl Web {
                         let _ = self.high();
                         self.told.push_back(Told::Look { page: p, look: l });
                     }
+                    None if waits && page.waits.get_or_insert_with(Instant::now).elapsed() < WAIT => self.due = Some((Instant::now() + LOOK_AGAIN, What::Measure)),
                     None if first => self.fail("its answer is odd, or there is nothing to see"),
                     // It is there already, and stays as it was.
                     _ => {}
@@ -425,7 +490,7 @@ impl Web {
                 let again = page.whole && page.pictures > 0;
                 let Some(look) = page.look.clone() else { return };
                 self.due = None;
-                self.failures = 0;
+                self.trouble = Trouble::default();
                 if let Some(v) = &self.view {
                     let _ = v.visual.SetIsVisible(true);
                 }
@@ -475,10 +540,10 @@ impl Web {
         } else {
             Ok(())
         };
-        if done.is_err() {
+        if let Err(e) = done {
             match self.browser {
-                None => self.no_browser(),
-                Some(_) => self.fail("it could not be asked for"),
+                None => self.no_browser(&e),
+                Some(_) => self.broke("it could not be asked for"),
             }
         }
     }
@@ -506,10 +571,10 @@ impl Web {
             CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &HSTRING::from(self.folder.as_os_str()), &o, &done).inspect_err(|_| self.starting = false)
         }
     }
-    /// Not to be tried again: it is not there.
-    fn no_browser(&mut self) {
-        self.fail("no browser");
-        self.failures = 2;
+    fn no_browser(&mut self, e: &windows::core::Error) {
+        // Not to be tried again: it is not there.
+        self.trouble.none |= e.code() == ERROR_FILE_NOT_FOUND.to_hresult();
+        self.broke("no browser");
     }
     fn make(&mut self, place: &Place) -> Result<()> {
         if self.making.is_some() {
@@ -750,12 +815,19 @@ impl Web {
 
     // ------------------------------------------------------------ ends
 
+    /// The browser itself failed. The next page gets another one.
+    fn broke(&mut self, why: &'static str) {
+        if self.page.is_some() {
+            self.trouble.add(Instant::now());
+        }
+        self.fail(why);
+        self.browser = None;
+    }
     /// The text for this one. The view goes too, since nobody knows what state it is in.
     fn fail(&mut self, why: &'static str) {
         let page = self.page.as_ref().map(|p| p.number);
         self.close();
         if let Some(page) = page {
-            self.failures += 1;
             self.told.push_back(Told::Failed { page, why });
         }
     }
@@ -855,5 +927,29 @@ fn remove(folder: &Path, max: Duration) {
     let end = Instant::now() + max;
     while folder.exists() && std::fs::remove_dir_all(folder).is_err() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_browser_that_fails_is_tried_again_after_a_while() {
+        let now = Instant::now();
+        let later = |s: u64| now + Duration::from_secs(s);
+        let mut t = Trouble::default();
+        assert!(!t.stops(now));
+        t.add(now);
+        assert!(!t.stops(now), "once is nothing");
+        t.add(later(20));
+        assert!(t.stops(later(21)) && t.stops(later(319)) && !t.stops(later(320)));
+        // Long after that it has a second chance again.
+        t.add(later(400));
+        assert!(!t.stops(later(401)));
+        t.add(later(402));
+        assert!(t.stops(later(403)));
+        t.none = true;
+        assert!(t.stops(later(90_000)), "nothing to wait for");
     }
 }

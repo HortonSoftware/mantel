@@ -667,7 +667,7 @@ impl App {
         // Modules measure only what can be seen, and time runs only there.
         self.on_show = if self.visible && (!self.game || self.shown.panel.is_some()) { self.screens.iter().flat_map(|s| s.items()).collect() } else { vec![] };
         let page = if self.on_show.is_empty() { None } else { self.screens.iter().find_map(|s| s.page()) };
-        if self.pages.want(&mut self.st.paper, &self.modules, &self.gfx.compositor, page) {
+        if self.pages.want(&mut self.st.paper, &self.modules, &self.gfx.compositor, page, self.motion.popover()) {
             self.dirty |= PAGED;
         }
         if let Some(list) = self.seen.now(self.on_show.clone()) {

@@ -52,8 +52,11 @@ pub fn may_ask(name: &str, web: bool) -> bool {
     }
     match name.strip_prefix(SITE) {
         Some(p) => !p.starts_with("favicon"),
-        None => name.starts_with("cid:") || web && host(name).is_some_and(|h| !SITE.ends_with(&format!("/{h}/"))),
+        None => name.starts_with("cid:") || web && host(name).is_some_and(|h| !ours(h)),
     }
+}
+fn ours(host: &str) -> bool {
+    SITE.ends_with(&format!("/{host}/"))
 }
 
 /// Whether the browser may be given it at all.
@@ -267,7 +270,11 @@ fn gif(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Run in the page once it is laid out, and `again` once its pictures have come: makes it fit and says how large it is and where its links are.
-/// A page can hide the functions of `document` behind names of its own, so they are taken from where it cannot reach.
+/// A page can hide the functions of `document` and of its forms behind names of its own, so they are taken from where it cannot reach.
+///
+/// - A picture that did not come is a calm grey place with its words, not the broken frame of the browser. It has to be `relative` for that.
+/// - Text that would touch the edge of the paper gets room, unless it stands on a ground of its own.
+/// - Of a link only what can be seen and is on top counts. The browser is asked for that, so the page is not inert for that moment.
 pub fn look_script(again: bool) -> String {
     LOOK.replace("$AGAIN", if again { "true" } else { "false" })
         .replace("$ZOOM", &MIN_ZOOM.to_string())
@@ -277,55 +284,104 @@ pub fn look_script(again: bool) -> String {
         .replace("$LONG", &MAX_LINK.to_string())
 }
 const LOOK: &str = r##"(()=>{
-const D=Document.prototype,again=$AGAIN,all=s=>Array.from(D.querySelectorAll.call(document,s)),box=e=>e.getBoundingClientRect(),attr=(e,n)=>e.getAttribute(n)||'';
+const D=Document.prototype,E=Element.prototype,again=$AGAIN,all=s=>Array.from(D.querySelectorAll.call(document,s)),box=e=>E.getBoundingClientRect.call(e),attr=(e,n)=>E.getAttribute.call(e,n)||'';
+const above=Object.getOwnPropertyDescriptor(Node.prototype,'parentElement').get,styles=new Map(),css=e=>{let s=styles.get(e);if(!s)styles.set(e,s=getComputedStyle(e));return s};
 const root=all(':root')[0],body=all('body')[0]||root,pictures=all('img').slice(0,2000);
+const meet=(a,b)=>{const x=Math.max(a.x,b.x),y=Math.max(a.y,b.y);return{x,y,width:Math.min(a.x+a.width,b.x+b.width)-x,height:Math.min(a.y+a.height,b.y+b.height)-y}};
+const drawn=e=>E.checkVisibility.call(e,{visibilityProperty:true,opacityProperty:true});
+const within=(e,r)=>{let at=css(e).position;
+for(let p=above.call(e);p&&p!==body&&p!==root&&at!=='fixed';p=above.call(p)){const s=css(p);if(at==='absolute'&&s.position==='static')continue;at=s.position;if(s.overflow!=='visible'&&s.display!=='inline'&&s.display!=='contents')r=meet(r,box(p))}
+return r};
 if(!again){
 const style=(text,first)=>{const s=D.createElement.call(document,'style');s.textContent=text;const to=all('head')[0]||root;first?to.prepend(s):root.append(s)};
-style(':where(html){font-family:"Segoe UI",sans-serif}:where(body){display:flow-root}',true);
+style(':where(html){font-family:"Segoe UI",sans-serif}:where(body){display:flow-root}:where(body:not([leftmargin],[topmargin],[marginwidth],[marginheight])){margin:16px 20px}',true);
 const any=':is(#m-a#m-b#m-c#m-d,*)';
-style(any+','+any+'::before,'+any+'::after{animation:none!important;transition:none!important}html:is(#m-a#m-b#m-c#m-d,*){overflow:hidden!important;height:max-content!important}body:is(#m-a#m-b#m-c#m-d,*){overflow:visible!important;height:max-content!important;max-height:none!important}');
+style(any+','+any+'::before,'+any+'::after{animation:none!important;transition:none!important}html:is(#m-a#m-b#m-c#m-d,*){overflow:hidden!important;height:max-content!important}body:is(#m-a#m-b#m-c#m-d,*){overflow:visible!important;height:max-content!important;max-height:none!important}img:is(#m-a#m-b#m-c#m-d,*)::after{content:attr(alt)!important;display:block!important;visibility:inherit!important;opacity:1!important;position:absolute!important;inset:0!important;width:auto!important;height:auto!important;box-sizing:border-box!important;margin:0!important;padding:0 min(4px,10%)!important;border:0!important;overflow:hidden!important;background:#eef0f2!important;color:#667!important;font:12px/16px "Segoe UI",sans-serif!important;text-align:start!important;text-indent:0!important;text-transform:none!important;letter-spacing:normal!important}');
 for(const d of all('details')){d.removeAttribute('name');d.setAttribute('open','')}
 for(const i of pictures)if(i.loading==='lazy')i.loading='eager';
 for(const s of all('svg'))if(s.pauseAnimations)s.pauseAnimations();
 body.inert=true;
 }
 root.style.setProperty('zoom','1','important');
-const sheet=Object.getOwnPropertyDescriptor(D,'scrollingElement').get.call(document)||root,wide=sheet.clientWidth;
-if(again)for(const[i,css]of self.mantelPage.cut)i.style.cssText=css;
+const sheet=Object.getOwnPropertyDescriptor(D,'scrollingElement').get.call(document)||root,wide=sheet.clientWidth,page={x:0,y:0,width:wide,height:1e9};
+let bare=[];
+if(again){
+for(const[i,css]of self.mantelPage.cut)i.style.cssText=css;
+bare=self.mantelPage.bare;
+for(const[i,names]of bare)if(i.naturalWidth)for(const n of names)i.style.removeProperty(n);
+}else{
+bare=pictures.filter(i=>!i.naturalWidth).map(i=>{const b=box(i),s=css(i),names=[];
+if(s.position==='static')names.push('position');
+if(b.width>0&&b.height>0&&Math.min(b.width,b.height)<24&&!attr(i,'alt').trim()&&s.visibility==='visible'&&!i.closest('a[href]'))names.push('visibility');
+return[i,names]});
+for(const[i,names]of bare)for(const n of names)i.style.setProperty(n,n==='position'?'relative':'hidden','important');
+const ground=e=>{for(;e&&e!==body&&e!==root;e=above.call(e)){const s=css(e);if(s.backgroundImage!=='none'||!/^(transparent|rgba\(\d+, \d+, \d+, 0\)|rgb\(255, 255, 255\))/.test(s.backgroundColor))return true}return false};
+const walk=D.createTreeWalker.call(document,body,4),rtl=css(body).direction==='rtl';
+let side=false,top=false,t;
+for(let n=0;n<3000&&!(side&&top)&&(t=walk.nextNode());n++){
+if(!t.data.trim())continue;
+const e=above.call(t),span=D.createRange.call(document);span.selectNodeContents(t);
+let r=meet(page,span.getBoundingClientRect());
+const beside=r=>rtl?r.x+r.width>wide-12:r.x<12;
+if(r.width<1||r.height<8||!(beside(r)||r.y<12)||!drawn(e)||ground(e))continue;
+if(css(e).overflow!=='visible'&&css(e).display!=='inline')r=meet(r,box(e));
+r=within(e,r);
+if(r.width<1||r.height<8)continue;
+side=side||beside(r);top=top||r.y<12;
+}
+const room=(names,v)=>{for(const n of names)body.style.setProperty('padding-'+n,v,'important')};
+if(side||top)body.style.setProperty('box-sizing','border-box','important');
+if(side)room(['left','right'],'20px');
+if(top)room(['top','bottom'],'16px');
+}
 const cut=pictures.filter(i=>box(i).width>wide+1).map(i=>[i,i.style.cssText,box(i).width]);
 const limit=(i,to)=>{i.style.setProperty('max-width',to+'px','important');i.style.setProperty('height','auto','important')};
 for(const[i]of cut)limit(i,wide);
 const full=sheet.scrollWidth;
 for(const[i,css,w]of cut){i.style.cssText=css;if(w>Math.max(full,wide)+1)limit(i,Math.max(full,wide))}
-const zoom=full>wide+1?Math.max($ZOOM,wide/full):1;
-const over=sheet.scrollHeight>sheet.clientHeight?Math.max(0,sheet.scrollHeight-box(body).bottom):0;
+const zoom=full>wide+1?Math.max($ZOOM,wide/full):1,below=Math.max(0,parseFloat(css(body).marginBottom)||0);
+const over=sheet.scrollHeight>sheet.clientHeight?Math.max(0,sheet.scrollHeight-box(body).bottom-below):0;
 if(zoom<1)root.style.setProperty('zoom',zoom,'important');
-let high=box(body).bottom+(over>40?over*zoom:0);
+let high=box(body).bottom+(below+(over>40?over:0))*zoom;
 const tall=pictures.map(i=>box(i).height);
 if(again){const was=self.mantelPage;let grown=0;tall.forEach((h,i)=>grown+=Math.max(0,h-(was.tall[i]||0)));high=Math.min(high,was.high+grown);self.mantelPage={...was,cut}}
-else Object.defineProperty(self,'mantelPage',{value:{high,tall,cut},writable:true,configurable:true});
-const links=[];
+else Object.defineProperty(self,'mantelPage',{value:{high,tall,cut,bare},writable:true,configurable:true});
+if(high<60&&!body.innerText.trim()&&!pictures.some(i=>box(i).width>2&&box(i).height>2&&drawn(i)))high=0;
+const links=[],start=box(root).top;
+const on=(r,good)=>[[.5,.5],[.25,.25],[.75,.25],[.25,.75],[.75,.75]].some(([x,y])=>{
+const at=()=>r.y+r.height*y+box(root).top-start;
+for(let n=0;n<3&&(at()<0||at()>=innerHeight);n++)self.scrollBy({top:at()-innerHeight/2,behavior:'instant'});
+const e=D.elementsFromPoint.call(document,r.x+r.width*x,at()).find(drawn);
+return!!e&&good(e)});
+const home=()=>{if(box(root).top!==start)self.scrollTo({left:0,top:0,behavior:'instant'})};
+let asks=6000;
+body.inert=false;
+try{
 for(const a of all('a[href],area[href],svg a')){
-if(links.length>=$LINKS)break;
+if(links.length>=$LINKS||asks<0)break;
 const to=a instanceof HTMLAnchorElement||a instanceof HTMLAreaElement?a.href:attr(a,'href')||attr(a,'xlink:href');
 if(!/^https?:/i.test(to)||to.length>$LONG)continue;
-let spots=[];
+home();
+let spots=[],good=e=>Node.prototype.contains.call(a,e);
 if(a instanceof HTMLAreaElement){
 const map=a.closest('map'),name='#'+(map?attr(map,'name'):''),img=pictures.find(i=>attr(i,'usemap')===name),c=attr(a,'coords').split(/[\s,;]+/).map(Number);
-if(img){const b=box(img),shape=attr(a,'shape').toLowerCase();let x=c.filter((_,i)=>i%2===0),y=c.filter((_,i)=>i%2===1);
+if(img&&drawn(img)){const b=box(img),shape=attr(a,'shape').toLowerCase();let x=c.filter((_,i)=>i%2===0),y=c.filter((_,i)=>i%2===1);
+good=e=>e===img||e===a;
 if(shape.startsWith('c')){x=[c[0]-c[2],c[0]+c[2]];y=[c[1]-c[2],c[1]+c[2]]}
 if(shape==='default')spots=[b];
-else if(x.length>1&&y.length>1&&x.length<500){const l=Math.min(...x),t=Math.min(...y);spots=[{x:b.x+l*zoom,y:b.y+t*zoom,width:(Math.max(...x)-l)*zoom,height:(Math.max(...y)-t)*zoom}]}}
-}else spots=[a,...Array.from(a.querySelectorAll('*')).slice(0,60)].flatMap(e=>Array.from(e.getClientRects()).slice(0,60));
-spots=spots.filter(r=>r.width>=1&&r.height>=1).sort((a,b)=>b.width*b.height-a.width*a.height);
+else if(x.length>1&&y.length>1&&x.length<500){const l=Math.min(...x),t=Math.min(...y);spots=[{x:b.x+l*zoom,y:b.y+t*zoom,width:(Math.max(...x)-l)*zoom,height:(Math.max(...y)-t)*zoom}]}
+spots=spots.map(r=>within(img,meet(r,b)))}
+}else spots=[a,...Array.from(a.querySelectorAll('*')).slice(0,60)].filter(drawn).flatMap(e=>{const cut=within(e,page);return Array.from(E.getClientRects.call(e)).slice(0,60).map(r=>meet(r,cut))});
+spots=spots.map(r=>meet(r,page)).filter(r=>r.width>=1&&r.height>=1).sort((a,b)=>b.width*b.height-a.width*a.height);
 const kept=[];
-for(const r of spots){if(kept.length>=$SPOTS)break;if(!kept.some(k=>r.x>=k.x-1&&r.y>=k.y-1&&r.x+r.width<=k.x+k.width+1&&r.y+r.height<=k.y+k.height+1))kept.push(r)}
+for(const r of spots){if(kept.length>=$SPOTS||--asks<0)break;if(!kept.some(k=>r.x>=k.x-1&&r.y>=k.y-1&&r.x+r.width<=k.x+k.width+1&&r.y+r.height<=k.y+k.height+1)&&on(r,good))kept.push(r)}
 if(!kept.length)continue;
 const img=a.querySelector('img[alt]');
 const words=[a.innerText,a.textContent,img&&attr(img,'alt'),attr(a,'alt'),attr(a,'title'),attr(a,'aria-label')].find(w=>w&&w.trim())||'';
 links.push([to,words.trim().slice(0,$WORDS*2),kept.map(r=>[r.x,r.y,r.width,r.height].map(v=>Math.round(v*10)/10))]);
 }
-return{w:wide,h:high,links}})()"##;
+}finally{body.inert=true;home()}
+return{w:wide,h:high,links,waits:pictures.some(i=>!i.complete),side:full*zoom>wide*1.02}})()"##;
 
 /// How a page lies in its view, in units.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -333,6 +389,8 @@ pub struct Look {
     pub high: f32,
     /// It goes on below, where it cannot be shown.
     pub cut: bool,
+    /// It is wider than what is shown, although it was made smaller.
+    pub side: bool,
     pub links: Vec<Link>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -352,24 +410,32 @@ struct Answer {
     w: f64,
     h: f64,
     links: Vec<(String, String, Vec<[f64; 4]>)>,
+    /// Pictures are still on their way.
+    #[serde(default)]
+    waits: bool,
+    #[serde(default)]
+    side: bool,
+}
+fn read(answer: &str, wide: f32) -> Option<Answer> {
+    let a: Answer = serde_json::from_str(answer).ok().filter(|_| answer.len() <= 4 << 20)?;
+    ((a.w - wide as f64).abs() <= 2.0 && a.links.len() <= MAX_LINKS).then_some(a)
+}
+/// Whether there is nothing to see only because its pictures have not come yet.
+pub fn waits(answer: &str, wide: f32) -> bool {
+    read(answer, wide).is_some_and(|a| a.waits && (0.0..1.0).contains(&a.h))
 }
 /// Reads what [`look_script`] says of a page that is `wide` and may be `highest`. None: it is not an answer, or there is nothing to see.
 pub fn look(answer: &str, wide: f32, highest: f32) -> Option<Look> {
-    if answer.len() > 4 << 20 {
-        return None;
-    }
-    let a: Answer = serde_json::from_str(answer).ok()?;
-    let fine = |v: f64| v.is_finite() && v.abs() < 1e7;
-    if !fine(a.w) || !fine(a.h) || (a.w - wide as f64).abs() > 2.0 || a.h < 1.0 || a.links.len() > MAX_LINKS {
-        return None;
-    }
-    let high = a.h.ceil() as f32;
+    let a = read(answer, wide).filter(|a| a.h >= 1.0)?;
+    // A page may say that it is as high as it likes.
+    let high = a.h.min(1e7).ceil() as f32;
     let mut links = vec![];
     for (link, words, spots) in a.links {
-        if spots.len() > MAX_SPOTS || !spots.iter().flatten().all(|v| fine(*v)) {
+        if spots.len() > MAX_SPOTS {
             return None;
         }
-        if host(&link).is_none() {
+        // One that leads to a place in the page itself has no way there in the browser of the person.
+        if host(&link).is_none_or(ours) {
             continue;
         }
         let spots: Vec<Rect> = spots
@@ -391,7 +457,7 @@ pub fn look(answer: &str, wide: f32, highest: f32) -> Option<Look> {
         };
         links.push(Link { link, site, label, spots });
     }
-    Some(Look { high: high.min(highest), cut: high > highest, links })
+    Some(Look { high: high.min(highest), cut: high > highest, side: a.side, links })
 }
 /// On one line, without letters that nobody sees or that turn the others around.
 fn tidy(words: &str) -> String {
@@ -613,6 +679,12 @@ mod tests {
             ["https://ola@harbour.example/", "a", [[0, 0, 10, 10]]],
             ["https://harbour.example/", "outside", [[600, 0, 10, 10], [0, 500, 10, 10], [5, 5, -9, 3]]],
             ["https://harbour.example/", "nowhere", []],
+            ["https://harbour.example/", "far away", [[0, 1e30, 9, 9], [0, 2e7, 1e300, 9]]],
+            // `#`, `#news`, nothing and `view.html`, as the browser completes them.
+            ["https://mail.invalid/7#", "Back to top", [[0, 0, 10, 10]]],
+            ["https://mail.invalid/7#news", "a", [[0, 0, 10, 10]]],
+            ["https://mail.invalid/7", "a", [[0, 0, 10, 10]]],
+            ["http://mail.invalid/view.html", "a", [[0, 0, 10, 10]]],
         ] });
         let l = look(&answer.to_string(), 528.0, 16000.0).unwrap();
         assert_eq!((l.high, l.cut), (401.0, false));
@@ -627,6 +699,16 @@ mod tests {
         );
         assert_eq!(l.links[0].spots, [rect(10.0, 20.0, 100.0, 20.0), rect(0.0, 390.0, 528.0, 11.0)]);
         assert_eq!(tidy(&"ab ".repeat(500)).chars().count(), MAX_WORDS);
+    }
+
+    #[test]
+    fn a_page_of_nothing_but_pictures_is_waited_for() {
+        let answer = |h: f64, waits: bool| json!({ "w": 528, "h": h, "links": [], "waits": waits }).to_string();
+        for (h, waiting, want) in [(0.0, true, true), (0.0, false, false), (300.0, true, false), (-1.0, true, false)] {
+            assert_eq!(waits(&answer(h, waiting), 528.0), want);
+            assert_eq!(look(&answer(h, waiting), 528.0, 16000.0).is_some(), h > 1.0);
+        }
+        assert!(!waits("null", 528.0) && !waits(&answer(0.0, true), 900.0));
     }
 
     #[test]
@@ -649,13 +731,11 @@ mod tests {
             with("h", json!("400")),
             with("h", json!(-3)),
             with("h", json!(0)),
-            with("h", json!(1e300)),
             with("w", json!(9999)),
             with("links", json!({})),
             with("links", json!([["https://harbour.example/", "a"]])),
             with("links", json!([["https://harbour.example/", "a", [[0, 0, 9]]]])),
             with("links", json!([["https://harbour.example/", "a", [[0, 0, 9, null]]]])),
-            with("links", json!([["https://harbour.example/", "a", [[0, 0, 9, 1e30]]]])),
             with("links", json!([["https://harbour.example/", "a", vec![[0, 0, 9, 9]; 21]]])),
             with("links", many(201)),
             format!("{}{}", " ".repeat(4 << 20), good),
@@ -663,6 +743,12 @@ mod tests {
             assert_eq!(look(&odd, 528.0, 16000.0), None, "{}", odd.chars().take(90).collect::<String>());
         }
         assert_eq!(look(&with("links", many(200)), 528.0, 16000.0).unwrap().links.len(), 200);
+        // As high as it likes, but no higher than what is shown.
+        for h in [2e7, 1e300] {
+            let l = look(&with("h", json!(h)), 528.0, 16000.0).unwrap();
+            assert_eq!((l.high, l.cut, l.side), (16000.0, true, false));
+        }
+        assert!(look(&with("side", json!(true)), 528.0, 16000.0).unwrap().side);
         assert!(!look_script(true).contains('$') && look_script(false) != look_script(true), "every place is filled");
     }
 }

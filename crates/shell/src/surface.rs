@@ -82,6 +82,8 @@ struct Body {
     hover: Frame,
     ring: Option<Frame>,
     focus: Option<Frame>,
+    /// Around that, on a page.
+    halo: Option<Frame>,
     caret: Option<Caret>,
     thumb: SpriteVisual,
     area: Rect,
@@ -139,7 +141,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), page: None, hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), id, no })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), page: None, hover, ring: None, focus: None, halo: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), id, no })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -233,7 +235,9 @@ impl Body {
             }
             let inside = cx.gfx.compositor.CreateContainerVisual()?;
             inside.Children()?.InsertAtTop(&v)?;
-            let shown = SoftView::new(cx.gfx, &inside, &self.scroller.cast()?, (self.area.w * k, self.area.h * k), self.total * k, 26.0 * k)?;
+            // White paper that fades into something dark is a dirty band, so it does that quickly there.
+            let soft = if cx.st.pal.dark { 8.0 } else { 26.0 };
+            let shown = SoftView::new(cx.gfx, &inside, &self.scroller.cast()?, (self.area.w * k, self.area.h * k), self.total * k, soft * k)?;
             self.clip.Children()?.InsertBelow(&shown.visual, &self.scroller)?;
             self.page = Some(Hung { page: v, r: Rect::default(), inside, shown });
         }
@@ -880,10 +884,11 @@ impl Page {
         if let Some(f) = &self.focus {
             f.hide(Duration::ZERO)?;
         }
-        self.bodies.iter().filter_map(|b| b.focus.as_ref()).try_for_each(|f| f.hide(Duration::ZERO))?;
+        self.bodies.iter().flat_map(|b| [&b.focus, &b.halo]).flatten().try_for_each(|f| f.hide(Duration::ZERO))?;
         let Some((p, r, q)) = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0)))) else { return Ok(()) };
         let k = cx.scale;
-        let col = if self.spot(p).is_some_and(|s| s.paper) { paper::RING } else { cx.st.pal.text };
+        let on_paper = self.spot(p).is_some_and(|s| s.paper);
+        let col = if on_paper { paper::RING } else { cx.st.pal.text };
         let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), cx.st.pal.text);
         match p {
             Place::Chrome(_) => {
@@ -903,7 +908,19 @@ impl Page {
                 }
                 let f = b.focus.as_ref().unwrap();
                 f.color(cx.gfx, col)?;
-                f.go(px(r, k), q * k, None, Duration::ZERO)?;
+                let line = (2.0 * k).round();
+                // Around the words of a page, not on them: they have no room of their own.
+                let out = if on_paper { line } else { 0.0 };
+                f.go(px(r, k).inset(-out, -out), q * k + out, None, Duration::ZERO)?;
+                if on_paper {
+                    if b.halo.is_none() {
+                        let f = make(b.area.w * k, b.total * k)?;
+                        f.color(cx.gfx, paper::HALO)?;
+                        b.scroller.Children()?.InsertBelow(&f.visual, &b.focus.as_ref().unwrap().visual)?;
+                        b.halo = Some(f);
+                    }
+                    b.halo.as_ref().unwrap().go(px(r, k).inset(-2.0 * line, -2.0 * line), q * k + 2.0 * line, None, Duration::ZERO)?;
+                }
                 b.show(cx, w, r)
             }
         }
@@ -1203,6 +1220,7 @@ mod tests {
             Stage::There(Look {
                 high,
                 cut: false,
+                side: false,
                 links: vec![Link { link: "https://harbour.example/".into(), site: "harbour.example".into(), label: "Plan".into(), spots: vec![rect(10.0, 20.0, 60.0, 18.0)] }],
             })
         };
@@ -1247,6 +1265,14 @@ mod tests {
         let link = s.page.bodies[0].out.spots.iter().position(|s| s.label == "Plan").unwrap();
         s.page.focus(&cx(&gfx, &st, &lens, motion, ctx), &what, Some(Place::Body(link))).unwrap();
         assert!(s.page.in_view(Place::Body(link)) && s.page.bodies[0].scroll < 200.0);
+        // On a page the keyboard has two rings, one around the other: whatever the ground is, one of them is seen.
+        let rings = |s: &Surface| [&s.page.bodies[0].focus, &s.page.bodies[0].halo].map(|f| f.as_ref().and_then(|f| f.at()));
+        let [ring, halo] = rings(&s).map(|r| r.unwrap());
+        assert_eq!(halo, ring.inset(-3.0, -3.0));
+        let head = s.page.bodies[0].out.spots.iter().position(|s| s.label == "b").unwrap();
+        s.page.focus(&cx(&gfx, &st, &lens, motion, ctx), &what, Some(Place::Body(head))).unwrap();
+        assert!(matches!(rings(&s), [Some(_), None]), "nowhere else");
+        s.page.focus(&cx(&gfx, &st, &lens, motion, ctx), &what, Some(Place::Body(link))).unwrap();
         s.page.hover(&cx(&gfx, &st, &lens, motion, ctx), Some(Place::Body(link))).unwrap();
 
         // The other mail is unfolded: the first one is a short text again, and the head that was pressed is still under the pointer.

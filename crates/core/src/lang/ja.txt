@@ -74,6 +74,7 @@ Add a to-do = やることを追加
 Nothing here yet = まだ何もありません
 Loading = 読み込み中
 The rest is not shown here. = 残りはここには表示されません。
+The right side is not shown here. = 右側はここには表示されません。
 What you copy waits here for you = コピーしたものがここに残ります
 All done = すべて完了
 Write down what you must not forget = 忘れたくないことを書いておけます

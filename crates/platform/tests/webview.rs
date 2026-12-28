@@ -388,6 +388,8 @@ fn hostile() -> Vec<Case> {
     all.push(("very-many-links".into(), format!("{}{inner}", "<a href='https://harbour.example/'>a</a> ".repeat(29_000))));
     all.push(("very-many-pictures".into(), format!("{}{inner}", (0..3_000).map(|i| format!("<img src='http://HOST/{i}'><img src='cid:{i}'>")).collect::<String>())));
     all.push(("very-long-attribute".into(), format!("<p title=\"{}\">a</p>{inner}", "<iframe src=http://HOST/d.html>".repeat(30_000))));
+    // With words at its end: one that has nothing to see is taken away before it has tried everything.
+    all.iter_mut().for_each(|c| c.1 += "<p>The words of this mail");
     let named: BTreeSet<&str> = all.iter().map(|c| c.0.as_str()).collect();
     assert_eq!(named.len(), all.len(), "each name once");
     let all: Vec<Case> = all
@@ -796,6 +798,7 @@ fn a_hostile_page_reaches_nobody() {
     let mut reached = vec![];
     let mut by_click = vec![];
     let mut odd: Vec<String> = vec![];
+    let mut few: Vec<String> = vec![];
     for (run, shipped, clicked, web) in [
         ("our walls alone", false, false, false),
         ("our walls alone, with pictures of the web", false, false, true),
@@ -821,7 +824,7 @@ fn a_hostile_page_reaches_nobody() {
             }
             if shown.is_none() {
                 failed.push(c.name.clone());
-                // Two in a row would end it for good.
+                // The next one is shown all the same.
                 assert!(b.open("<p>a").is_some(), "after {}", c.name);
                 continue;
             }
@@ -867,6 +870,7 @@ fn a_hostile_page_reaches_nobody() {
             failed.len(),
             browser.sent
         );
+        few.extend((failed.len() > 12).then(|| format!("{run}: {} failed", failed.len())));
         said["runtime"] = json!(version);
         said["runs"][run] = json!({
             "mails": cases.iter().map(|c| &c.name).collect::<Vec<_>>(), "shown as text instead": failed, "slowest": [slowest.1, slowest.0 as u64],
@@ -891,6 +895,7 @@ fn a_hostile_page_reaches_nobody() {
     said["reached"] = json!(reached);
     // Written down before anything is judged.
     std::fs::write(out().join("hostile.json"), serde_json::to_string_pretty(&said).unwrap()).unwrap();
+    assert!(few.is_empty(), "most have to be shown, or this proves little: {few:?}");
     assert!(out_there.len() > cases.len() / 2, "the net has to see most of them without our walls");
     assert!(reached.is_empty(), "{reached:?}");
     assert!(odd.is_empty(), "asked the bar for the wrong pictures: {odd:?}");
@@ -1343,6 +1348,104 @@ fn a_view_as_high_as_the_mail_is_painted_to_its_end() {
     std::fs::write(out().join("tall.json"), serde_json::to_string_pretty(&said).unwrap()).unwrap();
 }
 
+/// What a page shows is where its links are, however it hides others.
+#[test]
+#[ignore = "starts a browser on a hidden desktop"]
+fn only_what_is_on_top_can_be_clicked() {
+    if !hidden("only_what_is_on_top_can_be_clicked") {
+        return;
+    }
+    let dir = folder("only_what_is_on_top_can_be_clicked");
+    let mut b = Bench::new(&dir.join("web"), Stage::new(1.0), NOBODY);
+    let good = "<a href='https://good.example/' style='display:block;height:40px;background:#cde'>good</a>";
+    let bad = |style: &str| format!("<a href='https://bad.example/' style='display:block;height:300px;{style}'>bad</a>");
+    let over = "position:absolute;top:0;left:0;width:500px";
+    // Far down as well, where the page is not in its low view.
+    for down in [0, 5000] {
+        for (name, hides) in [
+            ("no height", format!("<div style='max-height:0;overflow:hidden'>{}</div>", bad(""))),
+            ("not visible", bad(&format!("{over};visibility:hidden"))),
+            ("clear", format!("<div style='opacity:0'>{}</div>", bad(over))),
+            ("cut away", bad(&format!("{over};clip-path:inset(100%)"))),
+            ("under a box", format!("{}<div style='{over};z-index:2;height:300px;background:#fff'></div><div style='{over};z-index:3'>{good}</div>", bad(&format!("{over};z-index:1")))),
+            ("lets clicks through", bad(&format!("{over};pointer-events:none"))),
+        ] {
+            let look = b.open(&format!("<body style='margin:16px 20px'><div style='height:{down}px'></div><div style='position:relative;min-height:300px'>{good}{hides}</div>")).unwrap();
+            let sites: BTreeSet<&str> = look.links.iter().map(|l| l.site.as_str()).collect();
+            assert_eq!(sites, BTreeSet::from(["good.example"]), "{name}, {down} down");
+            assert!((look.links[0].spots[0].y - 16.0 - down as f32).abs() < 2.0, "{name}: {:?}", look.links);
+        }
+    }
+    // Of one that is cut only what is left of it, but not by a box it does not lie in.
+    let cut = b.open("<body style='margin:0'><div style='height:50px;overflow:hidden'><a href='https://good.example/' style='display:block;height:300px'>a</a></div><p>b").unwrap();
+    assert!((cut.links[0].spots[0].h - 50.0).abs() < 1.0, "{:?}", cut.links);
+    let out = b.open("<body style='margin:0'><div style='height:0;overflow:hidden'><a href='https://good.example/' style='position:absolute;top:100px;left:0;width:200px;height:40px'>a</a></div><p style='height:300px'>b").unwrap();
+    assert_eq!(out.links.len(), 1);
+    // A form that hides our functions behind its fields.
+    let form = b.open("<a href='https://good.example/'>x<form><input name=getClientRects><input name=getBoundingClientRect><input name=checkVisibility><input name=getAttribute></form></a>").unwrap();
+    assert!(!form.links.is_empty());
+    // The browser itself still gives nothing to a click.
+    assert_eq!(js(&b.core(), "[document.body.inert,scrollY]"), json!([true, 0]));
+    b.end();
+}
+
+#[test]
+#[ignore = "starts a browser on a hidden desktop"]
+fn a_page_without_its_pictures_or_its_margins_looks_calm() {
+    if !hidden("a_page_without_its_pictures_or_its_margins_looks_calm") {
+        return;
+    }
+    let dir = folder("a_page_without_its_pictures_or_its_margins_looks_calm");
+    let mut b = Bench::new(&dir.join("web"), Stage::new(1.0), NOBODY);
+    // A grey place from edge to edge instead of a frame with a torn page in it.
+    b.open("<body style='margin:0'><img src='https://pics.example/a' width=300 height=200 style='display:block'><img src='https://pics.example/b' width=300 height=10 style='display:block'><div style='background:#cde'>a</div>").unwrap();
+    let grey = [0xee, 0xf0, 0xf2];
+    assert!(b.stage.sees(150.0, 100.0, grey).is_some());
+    let s = b.stage.shot();
+    s.save("no-pictures");
+    for (x, y) in [(1.0, 60.0), (8.0, 8.0), (18.0, 18.0), (298.0, 198.0)] {
+        assert!(near(s.at(x, y), grey), "{x} {y}: {:?}", s.at(x, y));
+    }
+    assert!(near(s.at(150.0, 205.0), [255; 3]), "one that only makes room is not seen");
+
+    // Nothing but pictures without a size. Without them there is nothing to see, and the text is better.
+    let only = "<body style='margin:0'><a href='https://shop.example/'><img src='https://pics.example/a.jpg' alt='' style='display:block'></a>";
+    assert!(b.open(only).is_none());
+    // With them it is waited for, and shown once the first is there.
+    b.pictures_of_the_web = true;
+    let look = b.open(only).unwrap();
+    assert!((look.high - 30.0).abs() < 1.0 && look.links.len() == 1, "{look:?}");
+    b.pictures_of_the_web = false;
+    let late = b.web.show(b.stage.place(), "<body style='margin:0'><img src='cid:slow' alt='' style='display:block'>", false).unwrap();
+    b.rest(6500);
+    assert!(b.failed.last() != Some(&late) && b.looks.last().unwrap().0 != late, "longer than a page may take to load");
+    let ask = b.unknown.pop().unwrap().0;
+    b.web.answer(ask, None);
+    assert!(b.until(2000, |b| b.failed.last() == Some(&late)), "none came");
+
+    // Text at the edge gets room; what has a ground of its own does not, and neither does a mail that has seen to it.
+    let mut left = |html: &str| b.open(html).unwrap().links[0].spots[0];
+    let link = "<a href='https://good.example/'>good</a>";
+    let bare = left(&format!("<body style='margin:0'>{link}"));
+    assert!((bare.x - 20.0).abs() < 1.0 && bare.y >= 15.0, "{bare:?}");
+    let plain = left(&format!("<body>{link}"));
+    assert!((plain.x - 20.0).abs() < 1.0 && plain.y >= 15.0, "{plain:?}");
+    let hidden = "<div style='display:none'>first words</div><div style='max-height:0;overflow:hidden'>first words</div><div style='font-size:1px;line-height:1px'>first words</div>";
+    for own in [
+        format!("<body style='margin:0;padding:14px'>{hidden}{link}"),
+        format!("<body style='margin:0'>{hidden}<div style='background:#cde'>{link}</div>"),
+        format!("<body leftmargin=0 topmargin=0 bgcolor='#cde'><table bgcolor='#abc' width='100%' cellpadding=0 cellspacing=0><tr><td>{link}</table>"),
+    ] {
+        let r = left(&own);
+        assert!(r.x < 15.0 && r.y < 20.0, "{own}: {r:?}");
+    }
+
+    // Too wide even when it is made smaller, and not.
+    let table = |w: u32| format!("<body style='margin:0'><table width={w} bgcolor='#eee'><tr><td>a</table>");
+    assert_eq!([600, 870, 1000, 1200].map(|w| b.open(&table(w)).unwrap().side), [false, false, true, true]);
+    b.end();
+}
+
 #[test]
 #[ignore = "starts a browser on a hidden desktop"]
 fn a_page_that_ends_or_never_comes_is_told() {
@@ -1423,9 +1526,24 @@ fn a_page_that_ends_or_never_comes_is_told() {
     b.open(&rows(20)).unwrap();
     assert!(b.stage.sees(300.0, 575.0, colour(11)).is_some());
 
-    // Nothing to see, twice in a row: then the text stays.
-    assert!(b.open("<body style='display:none'>").is_none() && b.open("<body style='display:none'>").is_none());
-    assert_eq!(b.web.show(b.stage.place(), "<p>g", false), None);
+    // Nothing to see, and one that says it is endless: whoever sends them, the others are still shown.
+    for _ in 0..3 {
+        assert!(b.open("<body style='display:none'>").is_none());
+    }
+    let endless = b.open("<div style='height:20000000px'>a</div>").unwrap();
+    assert!(endless.cut && endless.high == MAX_HIGH as f32 / 2.0);
+    b.open("<p>g").unwrap();
+
+    // Edge is updated. The page that is open stays, and the one after it has the new browser.
+    let of = |b: &Bench| b.web.inside().unwrap().0;
+    let was = of(&b);
+    b.web.updated();
+    b.rest(200);
+    b.open("<p>h").unwrap();
+    assert!(of(&b) == was);
+    b.web.close();
+    b.open("<p>i").unwrap();
+    assert!(of(&b) != was);
     b.end();
     let too_long = "a".repeat(MAX_HTML + 1);
     let mut b = Bench::new(&dir.join("web2"), Stage::new(1.0), NOBODY);

@@ -71,6 +71,7 @@ Add a to-do = Dodaj zadanie
 Nothing here yet = Jeszcze nic tu nie ma
 Loading = Wczytywanie
 The rest is not shown here. = Reszta nie jest tu pokazana.
+The right side is not shown here. = Prawa strona nie jest tu pokazana.
 What you copy waits here for you = Tu czeka to, co skopiujesz
 All done = Wszystko zrobione
 Write down what you must not forget = Zapisz to, o czym nie możesz zapomnieć

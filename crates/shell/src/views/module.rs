@@ -823,6 +823,11 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
         let text = |p: &Part| if let Part::Prose { text, .. } = p { text.clone() } else { String::new() };
         let n = 1 + parts[1..].iter().take_while(|p| matches!(p, Part::Prose { page: None, .. })).count();
         let paper = self.st.paper.as_ref().filter(|p| p.key.is(self.module, page));
+        // Before it: who reads a table from the left does not come to its end to learn that.
+        if paper.is_some_and(|p| matches!(&p.stage, Stage::There(l) if l.side)) {
+            self.next(&[Part::Note { text: tr("The right side is not shown here.").into(), role: Tone::Neutral }]);
+            self.y += GAP + 3.0;
+        }
         let r = rect(self.x, self.y, self.w, paper.map_or(ROOM, |p| p.high()));
         let key = Key { module: self.module.into(), page: page.clone() };
         self.draw(|ui| ui.out.page = Some(Sheet { key, r }));
@@ -1814,9 +1819,12 @@ mod tests {
         let (_, said) = look(Some(Stage::Failed));
         assert_eq!(said, ["a", "The first words", "and the rest", other[0], other[1]]);
         // One that is cut says so, and a screen reader has all of the text.
-        let page = |cut| Some(Stage::There(smooth_core::page::Look { high: 1000.0, cut, links: vec![] }));
+        let page = |cut| Some(Stage::There(smooth_core::page::Look { high: 1000.0, cut, side: false, links: vec![] }));
         assert_eq!(look(page(false)), (low + 1000.0 - ROOM, ["a", "The first words\nand the rest", other[0], other[1]].map(String::from).to_vec()));
         assert_eq!(look(page(true)).1[2], "The rest is not shown here.");
+        // One that is cut at the side says so before anything of it is read.
+        let (high, said) = look(Some(Stage::There(smooth_core::page::Look { high: 1000.0, cut: false, side: true, links: vec![] })));
+        assert!(high > low + 1000.0 - ROOM + 30.0 && said[1] == "The right side is not shown here." && said[2].starts_with("The first words"));
     }
 
     #[test]
@@ -1828,7 +1836,7 @@ mod tests {
         let gfx = Gfx::new().unwrap();
         let link = |label: &str, spots: Vec<Rect>| smooth_core::page::Link { link: format!("https://harbour.example/{label}"), site: "harbour.example".into(), label: label.into(), spots };
         let two = vec![rect(400.0, 300.0, 120.0, 20.0), rect(0.0, 320.0, 80.0, 20.0)];
-        let look = smooth_core::page::Look { high: 1000.0, cut: false, links: vec![link("plan", vec![rect(20.0, 40.0, 60.0, 18.0)]), link("two", two)] };
+        let look = smooth_core::page::Look { high: 1000.0, cut: false, side: false, links: vec![link("plan", vec![rect(20.0, 40.0, 60.0, 18.0)]), link("two", two)] };
         let (st, w) = paged(&gfx, Some(Stage::There(look)));
         let (p, o) = whole(&gfx, &st, &w, (1920.0, 1080.0)).2.remove(0);
         let at = o.page.clone().unwrap().r;
