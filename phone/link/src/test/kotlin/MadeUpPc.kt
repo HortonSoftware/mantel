@@ -11,7 +11,7 @@ import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509TrustManager
 
 /** One connection of a made-up PC. */
-class Pc(port: Int, val made: Made, protocol: String = "TLSv1.3") : AutoCloseable {
+class MadeUpPc(port: Int, val made: Made, protocol: String = "TLSv1.3") : AutoCloseable {
     lateinit var theirs: X509Certificate
     val socket: SSLSocket
     init {

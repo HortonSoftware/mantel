@@ -27,17 +27,17 @@ class Remotes {
     }
     private inner class Both(val phone: MadeUpPhone, val port: Int) {
         val remote = phone.desk.remote
-        lateinit var line: Pc
+        lateinit var line: MadeUpPc
         lateinit var life: String
-        fun call(hello: String = all): Pc {
-            line = Pc(port, pc)
+        fun call(hello: String = all): MadeUpPc {
+            line = MadeUpPc(port, pc)
             line.say(hello)
             life = line.hear("hello").getString("life")
             until("the line") { phone.desk.pc != null }
             return line
         }
         fun lane(what: String, id: String = ID, more: String = "", life: String = this.life) =
-            Pc(port, pc).apply { say("""{"kind":"lane","version":1,"life":"$life","for":"$what","id":"$id"$more}""") }
+            MadeUpPc(port, pc).apply { say("""{"kind":"lane","version":1,"life":"$life","for":"$what","id":"$id"$more}""") }
         fun give(size: Int?, name: String = "harbour.jpg", id: String = ID, more: String = "") =
             lane("give", id, ""","name":${JSONObject.quote(name)},"type":"image/jpeg"${if (size != null) ""","size":$size""" else ""}$more""")
         fun transfer(state: Transfer.State): Transfer { until("$state") { remote.transfers.firstOrNull()?.state == state }; return remote.transfers.first() }
@@ -57,8 +57,8 @@ class Remotes {
         val closed = AtomicInteger()
         override fun close() { closed.incrementAndGet() }
     }
-    private fun Pc.kind() = hear()?.getString("kind")
-    private fun Pc.no() = hear("no").getString("why")
+    private fun MadeUpPc.kind() = hear()?.getString("kind")
+    private fun MadeUpPc.no() = hear("no").getString("why")
 
     // On the line.
 
@@ -156,7 +156,7 @@ class Remotes {
         send(1, Closing(content(1)))
         until { said.size == 4 && remote.transfers.size == 2 }
         assertEquals(List(4) { "off" }, said.toList())
-        phone.desk.run { phone.loop.run { it.check() } }
+        phone.loop.run { it.check() }
         generateSequence { line.hear() }.map { it.getString("kind") }.takeWhile { it != "ping" }.forEach { assertTrue(it in listOf("record", "all"), it) }
     }
 
@@ -191,7 +191,7 @@ class Remotes {
     }
 
     @Test fun nothingIsKeptOfAWrongFile() = each {
-        fun wrong(size: Int?, why: String, what: (Pc) -> Unit) {
+        fun wrong(size: Int?, why: String, what: (MadeUpPc) -> Unit) {
             give(size).use { l ->
                 l.hear("go")
                 what(l)
@@ -199,7 +199,7 @@ class Remotes {
             }
             failed(why)
         }
-        wrong(100, "failed") { it.piece(content(100)); it.send(Pc.number(0) + ByteArray(32)) }
+        wrong(100, "failed") { it.piece(content(100)); it.send(MadeUpPc.number(0) + ByteArray(32)) }
         wrong(100, "failed") { it.piece(content(101)) }
         phone.writes = false
         wrong(100, "full") { it.piece(content(100)) }
@@ -211,7 +211,7 @@ class Remotes {
         give(null, more = ""","size":20000000001""").use { assertEquals("large", it.hear()!!.getString("why")) }
         failed("large")
         // Pieces that are none, a sender that has given up, and one that is gone in the middle.
-        for (b in listOf(Pc.number(262_145), Pc.number(-7), Pc.number(-1), Pc.number(50) + ByteArray(7), ByteArray(0))) {
+        for (b in listOf(MadeUpPc.number(262_145), MadeUpPc.number(-7), MadeUpPc.number(-1), MadeUpPc.number(50) + ByteArray(7), ByteArray(0))) {
             give(100).use { l -> l.hear("go"); l.piece(content(10)); l.send(b); if (b.size != 4) l.close() else assertNull(runCatching { l.hear() }.getOrNull()) }
             until { remote.transfers.none { it.state == Transfer.State.Going } }
             failed("failed")
@@ -380,7 +380,7 @@ class Remotes {
 
     @Test fun lanesOnlyNextToTheLineOfTheSamePc() = each {
         lane("give", life = "another").use { assertEquals("busy", it.no()) }
-        Pc(port, pc).use { it.say("""{"kind":"lane","version":2,"life":"$life","for":"give","id":"$ID"}"""); assertEquals("busy", it.no()) }
+        MadeUpPc(port, pc).use { it.say("""{"kind":"lane","version":2,"life":"$life","for":"give","id":"$ID"}"""); assertEquals("busy", it.no()) }
         lane("give", "../../boat").use { assertEquals("failed", it.no()) }
         lane("else").use { assertEquals("failed", it.no()) }
         lane("pictures").use { assertEquals("stopped", it.no()) }
@@ -399,22 +399,22 @@ class Remotes {
         // Somebody else, who gets through TLS only while somebody pairs.
         val other = Made()
         phone.door.pair()
-        assertNull(runCatching { Pc(port, other).use { it.say("""{"kind":"lane","version":1,"life":"$life","for":"give","id":"$ID"}"""); it.hear() } }.getOrNull())
+        assertNull(runCatching { MadeUpPc(port, other).use { it.say("""{"kind":"lane","version":1,"life":"$life","for":"give","id":"$ID"}"""); it.hear() } }.getOrNull())
     }
 
     @Test fun theThreadsOfALaneEndWithIt() = each {
-        fun ours() = Thread.getAllStackTraces().keys.count { it.isAlive && it.name in listOf("line", "says", "lane hears") }
-        Thread.sleep(200)
-        val before = ours()
+        fun all() = Thread.getAllStackTraces().keys.filter { it.isAlive && it.name in listOf("line", "says", "lane hears") }
+        val before = all().toSet()
+        fun ours() = all().count { it !in before }
         remote.browse(true)
         line.hear("browse")
         val p = lane("pictures").apply { hear("go") }
         val g = give(100).apply { hear("go") }
         send(-1, content(40_000_000).inputStream())
         val t = lane("take", line.hear("offer").getString("id")).apply { hear("go") }
-        assertTrue(ours() >= before + 5)
+        until("five of them") { ours() == 5 }
         listOf(p, g, t).forEach { it.close() }
-        until("all have ended") { ours() <= before }
+        until("all have ended") { ours() == 0 }
         line.say("""{"kind":"ping","n":1}""")
         line.hear("pong")
     }
@@ -434,7 +434,6 @@ class Remotes {
         // Whoever asks again gets the answer to the same question.
         val i = first[0].drop(1).toInt()
         remote.thumb("k$i") { got += "again ${it?.size}" }
-        phone.loop.run { }
         Thread.sleep(50)
         fun answer(key: String, n: Int) { l.say("""{"kind":"thumb","key":"$key","bytes":$n}"""); l.send(content(n)) }
         answer(first[0], 8123)

@@ -86,8 +86,7 @@ Text only, up to 100,000 characters, and each time only because somebody pressed
 - **To the phone**: *Copy to phone* in the Phone panel.
 - What a program has marked as secret stays marked on the other side, and is not shown.
 
-Files are not sent this way. They would need pieces, a place to be saved and a way to stop, next to replies that must not wait; *Send
-Files* is there for them.
+Files do not go this way. They have lanes of their own, see [below](#how-it-works), so that replies never wait for them.
 
 ## The test over night
 
@@ -178,14 +177,17 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
   Somebody in between has one chance in a million each time *Pair* is pressed. `crates/phone/src/pair.rs` has the details.
 - **What is said** is one JSON object on each line. `crates/phone/samples` has recorded conversations that both sides play in their tests.
 - **Old and new go together.** Both say in their first line what they can do beyond the first version, and nothing else is asked of them.
+- **Files and small pictures** go over up to four more connections, the lanes, which the PC opens and the phone takes only while the line to
+  the same PC is there. They end with it, and after 30 seconds without a byte. Whatever was asked and not answered by then has failed: *away*.
+  Nothing of it is begun again by itself.
 - **At most once**: the PC gives each reply a random name. The phone notes it before it presses anything, and never presses twice for one
   name. After a break the PC only asks about the name. An app that has started anew meanwhile says that it does not know.
 - **Nothing asks at intervals.** Windows makes sure every 5 minutes that a silent phone is still there; that wakes neither program.
   The PC tries at once when an address of its own comes or goes.
 - **Dismissed while the phone is away**: said again when it is back. That is only in memory, so it is lost when the module ends.
 - **To be reachable in its sleep** the app is on Android's list of apps that may work in the background, keeps a visible service (*Ready
-  for the PC*, silent), and holds the phone awake for three seconds whenever something is said or heard. What is left
-  out does not keep it awake.
+  for the PC*, silent), and holds the phone awake for three seconds whenever something is said or heard, and as long as a file is going.
+  What is left out does not keep it awake.
 
 ## Building the app
 
@@ -199,7 +201,7 @@ The file is `phone/app/build/outputs/apk/release/app-release.apk`. It is signed 
 file that was signed with another key does not install over this one; remove the old app first, and pair again.
 
 `gradle -p phone :link:madeUpPhone`, then `cargo test -p mantel-phone --test kotlin -- --ignored`: the PC side against the real code of
-the app, without Android.
+the app, without Android. What else the made-up phone can be told, such as sending a file, is in `phone/link/src/test/kotlin/MadeUp.kt`.
 
 ## Sources
 

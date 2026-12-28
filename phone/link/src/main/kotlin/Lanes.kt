@@ -39,7 +39,7 @@ internal abstract class Lane(protected val far: Far, protected val line: Line, p
         val rest = ByteArray(16 * 1024)
         runCatching {
             line.timeout(GOODBYE.toInt())
-            while (System.nanoTime() < end && line.read(rest, 0, rest.size) > 0) Unit
+            while (System.nanoTime() < end && line.read(rest, 0, rest.size) > 0) {}
         }
     }
     protected fun full(into: ByteArray, count: Int) {
@@ -169,7 +169,12 @@ internal class Out(far: Far, line: Line, raw: Socket, private val job: Job) : La
         var all = false
         try {
             word("go")
-            thread(name = "lane hears", isDaemon = true) { said.complete(runCatching { line.hear() }.getOrNull()) }
+            thread(name = "lane hears", isDaemon = true) {
+                val m = runCatching { line.hear() }.getOrNull()
+                said.complete(m)
+                // We may be waiting for it to read more, and it will not.
+                if (m?.optString("kind") != "done") end()
+            }
             val size = job.transfer.size
             val sum = MessageDigest.getInstance("SHA-256")
             val piece = ByteArray(4 + OURS)
