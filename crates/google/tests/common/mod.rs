@@ -81,6 +81,8 @@ pub struct Google {
     pub history: Vec<(u64, Value)>,
     pub history_from: u64,
     pub page: usize,
+    /// The same for lists of mails.
+    pub mail_page: usize,
     pub faults: VecDeque<Fault>,
     /// "GET /path?query" of everything that was asked.
     pub log: Vec<String>,
@@ -219,7 +221,12 @@ impl Google {
                 let mut all: Vec<_> = self.mails.iter().filter(|m| want.iter().all(|l| m.1.labels.contains(*l))).collect();
                 all.sort_by_key(|m| std::cmp::Reverse(m.1.time));
                 let most: usize = get("maxResults").unwrap().parse().unwrap();
-                (200, json!({ "messages": all.iter().take(most).map(|m| json!({ "id": m.0, "threadId": m.1.thread })).collect::<Vec<_>>() }))
+                let (from, size) = (get("pageToken").map_or(0, |t| t.parse().unwrap()), most.min(self.mail_page));
+                let mut v = json!({ "messages": all.iter().skip(from).take(size).map(|m| json!({ "id": m.0, "threadId": m.1.thread })).collect::<Vec<_>>() });
+                if from + size < all.len() {
+                    v["nextPageToken"] = json!((from + size).to_string());
+                }
+                (200, v)
             }
             ("GET", ["gmail", "v1", "users", "me", "messages", id]) => match self.mails.contains_key(*id) {
                 false => error(404, "notFound"),
@@ -492,6 +499,7 @@ impl Test {
             history: Vec::new(),
             history_from: 0,
             page: 100,
+            mail_page: 500,
             faults: VecDeque::new(),
             log: Vec::new(),
             slow: 0,

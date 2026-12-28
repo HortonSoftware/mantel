@@ -43,13 +43,13 @@
     {
       "name": "add_task",
       "about": "Adds a task, for a day such as 2026-12-27 or for none. The title may also be in value.",
-      "input": { "type": "object", "additionalProperties": false, "properties": { "value": { "type": "string", "minLength": 1, "maxLength": 200 }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "due": { "type": "string" }, "list": { "type": "string" } } },
+      "input": { "type": "object", "additionalProperties": false, "properties": { "value": { "type": "string", "minLength": 1, "maxLength": 1024 }, "title": { "type": "string", "minLength": 1, "maxLength": 1024 }, "due": { "type": "string" }, "list": { "type": "string" } } },
       "sensitive": true
     },
     {
       "name": "change_task",
       "about": "Changes the title or the day of a task. An empty day takes it away. The title may also be in value.",
-      "input": { "type": "object", "required": ["list", "id"], "additionalProperties": false, "properties": { "list": { "type": "string" }, "id": { "type": "string" }, "value": { "type": "string", "minLength": 1, "maxLength": 200 }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "due": { "type": "string" } } },
+      "input": { "type": "object", "required": ["list", "id"], "additionalProperties": false, "properties": { "list": { "type": "string" }, "id": { "type": "string" }, "value": { "type": "string", "minLength": 1, "maxLength": 1024 }, "title": { "type": "string", "minLength": 1, "maxLength": 1024 }, "due": { "type": "string" } } },
       "sensitive": true
     },
     {

@@ -20,11 +20,15 @@ Calendar, Tasks and Gmail through your own Google project. Only the Google accou
 ## The panel
 
 - **Inbox.** The 40 newest conversations, unread ones strong. *Older* brings 40 more, up to 200, until the panel is closed.
+  It looks through the 2,500 newest mails; what lies further back is in Gmail.
 - **A mail** opens in the place of the inbox when you click it, and is marked as read. The newest mail of the conversation is unfolded;
   a click unfolds the others. Of a long one the 20 newest are there, and 60,000 characters at once; the rest, attachments and answering
   are in Gmail. A notice about a mail opens Gmail.
-- **Today.** What is still on today, and the tasks, by list if there are several. Tick them in the box, click one to write its title
+- **Today.** What is still on today or *Nothing planned*, and the tasks, by list if there are several. Tick them in the box, click one to write its title
   anew, to give it a day or to delete it. What you ticked stays until the panel is closed, so a wrong click can be taken back.
+
+An event that you write in the calendar of the bar goes to Google. Before the calendar has been read for the first time, the bar says that
+it is not here yet, and what you wrote stays in the field. Without *Calendar* the bar keeps its own events.
 
 ## When something is wrong
 
@@ -69,7 +73,7 @@ no log.
 - **Hearing what is different.** Calendar: `syncToken`; 410 leads to a full look. Tasks: `updatedMin`, with deleted and hidden ones.
   Gmail: `history.list`; 404 leads to a full look. The calendar is known from the first day of last month to about
   100 days ahead, with a full look once a week. Other months are asked for when somebody looks at them, and forgotten again.
-- **The inbox** is two lists, of all and of the unread mails, for 5 units each of the 6,000 that Gmail gives a person in a minute. The
+- **The inbox** is two lists, of all and of the unread mails, 500 at a time and up to five times that if long conversations fill them, for 5 units each of the 6,000 that Gmail gives a person in a minute. The
   sender, subject and first words cost 20 and are fetched once, for the newest mail of each conversation. The number beside a sender
   counts the mails that are in the inbox, without your own answers. Opening a conversation costs 120.
 - **Opening a mail** has a thread of its own, so it does not wait for a look that is under way.

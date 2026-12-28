@@ -176,6 +176,9 @@ pub struct State {
     pub asking: Option<Cancel>,
     /// Ticked here while the panel is open. They stay until it closes, so that a wrong tick can be taken back.
     pub ticked: BTreeMap<String, (String, Task)>,
+    /// The first ids of tasks that were added here, by those of Google. The panel goes on with the first one while it is open:
+    /// with another one the bar would take the row for another task, and close what the person is writing in it.
+    firsts: HashMap<String, String>,
     /// So many conversations of the inbox are wanted.
     pub want: usize,
     /// The one that is open in the panel.
@@ -395,6 +398,15 @@ impl State {
         }
     }
 
+    /// The id of a task as the panel has it.
+    pub fn first_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.firsts.get(id).map_or(id, String::as_str)
+    }
+    /// The id of a task as Google has it, if it has it already. `id` may be either.
+    pub fn task_id<'a>(&'a self, id: &'a str) -> &'a str {
+        self.firsts.iter().find(|f| f.1 == id).map_or(id, |f| f.0)
+    }
+
     /// The open tasks, and those that were just ticked. First what is due, then in the order of the lists.
     pub fn tasks(&self) -> Vec<Todo> {
         let mut all: Vec<(usize, Todo)> = Vec::new();
@@ -455,6 +467,7 @@ impl State {
         self.paces = Default::default();
         (self.unreachable, self.again) = (0, 0);
         self.ticked.clear();
+        self.firsts.clear();
         self.close();
         self.switching = 0;
         self.cards.clear();
@@ -472,6 +485,7 @@ impl State {
     fn tidy(&mut self, now: u64, zone: Zone) {
         if self.sight != Sight::Panel {
             self.ticked.clear();
+            self.firsts.clear();
             self.close();
         }
         if self.inbox.looked {
@@ -502,20 +516,28 @@ impl State {
         }
         p.due(self.sight, now)
     }
+    /// From when on Google can be asked whose the sign-in is. What is not switched on or not allowed is no reason to wait:
+    /// another part may know it.
+    fn askable(&self) -> u64 {
+        let until = |p: &Pace| if matches!(p.trouble, Some(Trouble::NotOn | Trouble::NotAllowed)) { p.wait } else { p.hold };
+        self.paces.iter().map(until).max().unwrap_or(0)
+    }
     /// When there is something to ask or to send again.
     fn next(&self, now: u64) -> Option<u64> {
         let mut times = Vec::new();
         if self.phase == Phase::In && self.line {
-            if !self.kept.sure {
-                times.push(PARTS.iter().map(|p| self.pace(*p).hold).max().unwrap_or(0));
-            }
-            for p in PARTS.into_iter().filter(|p| self.allows(*p) && !self.blocked(*p)) {
-                times.push(self.due(p, now));
-            }
-            for (i, c) in self.kept.changes.iter().enumerate() {
-                if self.first(i) && self.allows(c.what.part()) && self.ready(c) {
-                    times.push(c.after.max(self.pace(c.what.part()).hold));
+            if self.kept.sure {
+                for p in PARTS.into_iter().filter(|p| self.allows(*p) && !self.blocked(*p)) {
+                    times.push(self.due(p, now));
                 }
+                for (i, c) in self.kept.changes.iter().enumerate() {
+                    if self.first(i) && self.allows(c.what.part()) && self.ready(c) {
+                        times.push(c.after.max(self.pace(c.what.part()).hold));
+                    }
+                }
+            } else {
+                // Until that is known a turn does nothing else.
+                times.push(self.askable());
             }
             // Nothing goes without a way.
             times.iter_mut().for_each(|t| *t = (*t).max(self.again));
@@ -610,6 +632,7 @@ impl Engine {
             sight: Sight::Nothing,
             asking: None,
             ticked: BTreeMap::new(),
+            firsts: HashMap::new(),
             want: mail::SHOWN,
             letter: None,
             letters: 0,
@@ -865,21 +888,23 @@ impl Engine {
                 Some(l) => s.lists.contains_key(l).then(|| l.to_string()),
                 None => s.lists.iter().min_by_key(|l| l.1.place).map(|l| l.0.clone()),
             };
-            Ok(vec![What::AddTask { list: list.ok_or(No("no_list", "The lists of tasks are not here yet."))?, id: id.clone(), title: name(title)?, due, before: Vec::new() }])
+            Ok(vec![What::AddTask { list: list.ok_or(No("no_list", "The lists of tasks are not here yet."))?, id: id.clone(), title: task_name(title)?, due, before: Vec::new() }])
         })?;
         Ok(id)
     }
     pub fn set_task(&self, list: &str, id: &str, done: Option<bool>, title: Option<&str>, due: Option<Due>) -> Result<(), No> {
         self.change(|s| {
+            let id = &*s.task_id(id).to_string();
             let t = s.tasks().into_iter().find(|t| (t.list.as_str(), t.id.as_str()) == (list, id)).ok_or(NOT_THERE)?;
             if done == Some(true) && s.sight == Sight::Panel {
                 s.ticked.insert(id.into(), (list.into(), t.task));
             }
-            Ok(vec![What::SetTask { list: list.into(), id: id.into(), done, title: title.map(name).transpose()?, due, updated: String::new() }])
+            Ok(vec![What::SetTask { list: list.into(), id: id.into(), done, title: title.map(task_name).transpose()?, due, updated: String::new() }])
         })
     }
     pub fn delete_task(&self, list: &str, id: &str) -> Result<(), No> {
         self.change(|s| {
+            let id = &*s.task_id(id).to_string();
             s.tasks().iter().find(|t| (t.list.as_str(), t.id.as_str()) == (list, id)).ok_or(NOT_THERE)?;
             s.ticked.remove(id);
             Ok(vec![What::DeleteTask { list: list.into(), id: id.into() }])
@@ -1232,7 +1257,7 @@ impl Engine {
             if s.kept.sure {
                 return true;
             }
-            PARTS.iter().map(|p| s.pace(*p).hold).max().unwrap_or(0)
+            s.askable()
         };
         if hold > session.now {
             return false;
@@ -1294,8 +1319,9 @@ impl Engine {
         match result {
             Ok(new) => {
                 let before = s.pace(part).ok;
-                // With nothing switched on nobody could say whose it is.
-                if s.pace(part).trouble == Some(Trouble::NotOn) && s.kept.owner.is_none() {
+                // With nothing switched on nobody could say whose it is. The tasks never can.
+                let tells = part == Part::Mail || (part == Part::Calendar && session.allowed.calendars);
+                if tells && s.pace(part).trouble == Some(Trouble::NotOn) && s.kept.owner.is_none() {
                     s.kept.sure = false;
                 }
                 (s.unreachable, s.again) = (0, 0);
@@ -1485,6 +1511,9 @@ impl Engine {
             s.put_looked(calendar, id, v, zone);
         }
         let (new, version) = (v["id"].as_str().unwrap_or(&old), v["etag"].as_str());
+        if matches!(what, What::AddTask { .. }) && new != old {
+            s.firsts.insert(new.into(), old.clone());
+        }
         if let Some(t) = s.ticked.remove(&old) {
             s.ticked.insert(new.into(), t);
         }
@@ -1502,7 +1531,7 @@ const READ_ONLY: No = No("read_only", "This calendar cannot be changed from here
 
 fn about(what: &What, why: &str) -> String {
     match what.title() {
-        Some(t) => format!("{t}\n{why}"),
+        Some(t) => format!("{}\n{why}", plain(t, 200)),
         None => why.into(),
     }
 }
@@ -1510,7 +1539,13 @@ fn new_id() -> Result<String, No> {
     Ok(random::<16>().map_err(|_| No("internal", "Windows gave no random number."))?.iter().map(|b| format!("{b:02x}")).collect())
 }
 fn name(title: &str) -> Result<String, No> {
-    Some(plain(title, 200)).filter(|t| !t.is_empty()).ok_or(No("bad_input", "It needs a title."))
+    name_of(title, 200)
+}
+fn task_name(title: &str) -> Result<String, No> {
+    name_of(title, tasks::LONGEST)
+}
+fn name_of(title: &str, most: usize) -> Result<String, No> {
+    Some(plain(title, most)).filter(|t| !t.is_empty()).ok_or(No("bad_input", "It needs a title."))
 }
 fn ends(start: Moment, end: Moment) -> Result<Moment, No> {
     let fine = match (start, end) {

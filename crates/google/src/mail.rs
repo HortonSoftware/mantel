@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 const UNREAD: usize = 25;
 /// In one list. More than Gmail does not give at once.
 const LISTED: usize = 500;
+/// So many such lists are asked for, one after the other, when a few long conversations fill them.
+const PAGES: usize = 5;
 /// So many conversations are shown, and with every click on "Older" as many more.
 pub const SHOWN: usize = 40;
 pub const MOST_SHOWN: usize = 200;
@@ -55,6 +57,8 @@ pub struct Inbox {
     pub asked: usize,
     /// Gmail has older ones.
     pub more: bool,
+    /// The same, but they are further back than we look.
+    pub rest: bool,
     /// There is a list, and it is not just empty because nobody has looked.
     pub looked: bool,
 }
@@ -225,12 +229,12 @@ pub fn sync(api: &Api, inbox: &mut Inbox, most: usize) -> Result<Vec<String>, Fa
         }
     };
 
-    let list = |more: &str| api.get(&format!("{base}/users/me/messages?labelIds=INBOX{more}&maxResults={LISTED}"));
-    let ids = |v: &Value| -> Vec<(String, String)> {
-        let all = v["messages"].as_array().into_iter().flatten();
-        all.filter_map(|m| Some((m["id"].as_str()?.into(), m["threadId"].as_str()?.into()))).collect()
-    };
-    let (all, open) = (ids(&list("")?), ids(&list("&labelIds=UNREAD")?));
+    let url = |more: &str| format!("{base}/users/me/messages?labelIds=INBOX{more}&maxResults={LISTED}");
+    let several = |all: &[(String, String)]| all.iter().map(|m| &m.1).collect::<HashSet<_>>().len() > most;
+    let (all, pages, left) = list(api, &url(""), |n, all| n == PAGES || several(all))?;
+    // As far back as the others, or an unread one from there would show as read.
+    let open = list(api, &url("&labelIds=UNREAD"), |n, _| n == pages)?.0;
+    let more = several(&all);
     let marked: HashSet<&str> = open.iter().map(|m| m.0.as_str()).collect();
     // With its headers, and as the lists have it. None: deleted in between.
     let mut fetch = |id: &str| {
@@ -250,11 +254,10 @@ pub fn sync(api: &Api, inbox: &mut Inbox, most: usize) -> Result<Vec<String>, Fa
     // The newest ones come first in the lists.
     let mut talks: Vec<Talk> = Vec::new();
     let mut places: HashMap<&str, usize> = HashMap::new();
-    let mut more = false;
     for (id, thread) in &all {
         match places.get(thread.as_str()) {
             Some(i) => talks[*i].mails.push(Mail { id: id.clone(), thread: thread.clone(), unread: marked.contains(id.as_str()), inbox: true, ..Mail::default() }),
-            None if talks.len() == most => more = true,
+            None if talks.len() == most => {}
             None => {
                 if let Some(m) = fetch(id)? {
                     places.insert(thread, talks.len());
@@ -278,8 +281,30 @@ pub fn sync(api: &Api, inbox: &mut Inbox, most: usize) -> Result<Vec<String>, Fa
     };
     // With an empty inbox the first look still has to leave a mark, or what comes next would count as the first.
     let newest = mails.first().map_or(1, |m| m.time).max(inbox.newest);
-    *inbox = Inbox { history: Some(history), newest, unread: unread.max(mails.len() as u64), mails, talks, asked: most, more, looked: true };
+    *inbox = Inbox { history: Some(history), newest, unread: unread.max(mails.len() as u64), mails, talks, asked: most, more, rest: left && !more, looked: true };
     Ok(new)
+}
+
+/// The mails of a list with their conversations, page by page until there are enough. And how many pages that were, and
+/// whether Gmail has more.
+#[allow(clippy::type_complexity)]
+fn list(api: &Api, url: &str, enough: impl Fn(usize, &[(String, String)]) -> bool) -> Result<(Vec<(String, String)>, usize, bool), Fail> {
+    let (mut all, mut met, mut page, mut pages) = (Vec::new(), HashSet::new(), String::new(), 0);
+    loop {
+        let v = api.get(&format!("{url}{page}"))?;
+        pages += 1;
+        for m in v["messages"].as_array().into_iter().flatten() {
+            let (Some(id), Some(thread)) = (m["id"].as_str(), m["threadId"].as_str()) else { continue };
+            // A mail that comes in between moves the others on, so one can be on two pages.
+            if met.insert(id.to_string()) {
+                all.push((id.to_string(), thread.to_string()));
+            }
+        }
+        match v["nextPageToken"].as_str().filter(|p| !p.is_empty()) {
+            Some(p) if !enough(pages, &all) => page = format!("&pageToken={}", escape(p)),
+            next => return Ok((all, pages, next.is_some())),
+        }
+    }
 }
 
 /// How far the history goes now, and which mails were added. No list at all: nothing has changed.

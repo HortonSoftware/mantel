@@ -11,6 +11,9 @@ const RENEW: u64 = 3 * DAY;
 /// The clocks of many computers write the times, and what was written late may carry an earlier one.
 const OVERLAP: u64 = 5 * MINUTE;
 
+/// So long a name may be at Google. All of it is kept, for what the person writes anew takes its place.
+pub const LONGEST: usize = 1024;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
     pub title: String,
@@ -52,9 +55,16 @@ pub fn read(v: &Value) -> Option<Task> {
     if v["deleted"] == true || v["hidden"] == true || v["status"] == "completed" {
         return None;
     }
-    let title = plain(v["title"].as_str().unwrap_or(""), 200);
+    let title = plain(v["title"].as_str().unwrap_or(""), LONGEST);
     // Google keeps an empty line for a task that somebody began to write.
     (!title.is_empty()).then(|| Task { title, due: due(v), link: v["webViewLink"].as_str().map(Into::into) })
+}
+
+impl Task {
+    /// Nothing of the name was cut off, so it can be written anew without losing the end.
+    pub fn whole(&self) -> bool {
+        self.title.chars().count() < LONGEST || !self.title.ends_with('\u{2026}')
+    }
 }
 
 impl List {
@@ -141,5 +151,12 @@ mod tests {
         assert_eq!(write_due(t.due.unwrap()), "2026-12-27T00:00:00.000Z");
         assert!(read(&json!({ "id": "a", "title": " ", "status": "needsAction" })).is_none());
         assert!(read(&json!({ "id": "a", "title": "x", "status": "completed" })).is_none());
+    }
+
+    #[test]
+    fn a_name_that_was_cut_is_known() {
+        let whole = |title: String| read(&json!({ "id": "a", "title": title, "status": "needsAction" })).unwrap().whole();
+        assert!(whole("x".repeat(LONGEST)) && whole("Paint\u{2026}".into()));
+        assert!(!whole("x".repeat(LONGEST + 1)) && !whole(format!("{} yz", "x".repeat(LONGEST - 1))));
     }
 }

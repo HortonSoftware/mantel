@@ -84,7 +84,7 @@ pub fn command(e: &Engine, name: &str, input: &Value) -> Option<Outcome> {
         "older" => done(e.older()),
         "switch_on" => done(e.switch_on()),
         "open_event" => done(e.open(e.with(|s| s.event(must("calendar"), id)?.link.clone()))),
-        "open_task" => done(e.open(e.with(|s| s.lists.get(must("list"))?.tasks.get(id)?.link.clone()))),
+        "open_task" => done(e.open(e.with(|s| s.lists.get(must("list"))?.tasks.get(s.task_id(id))?.link.clone()))),
         "tick_task" => done(e.set_task(must("list"), id, Some(input["value"] == true), None, None)),
         "add_task" => text("due").map(day).transpose().and_then(|due| e.add_task(text("list"), text("title").unwrap_or(must("value")), due)).map(|id| json!({ "id": id })),
         "change_task" => done(text("due").map(due).transpose().and_then(|due| e.set_task(must("list"), id, None, text("title").or(text("value")), due))),

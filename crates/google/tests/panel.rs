@@ -386,3 +386,178 @@ fn only_the_inbox_without_calendar_and_tasks() {
     assert_eq!((t.sections().len(), t.main().id.as_str(), main_rows(&t).len()), (1, "inbox", 1));
     assert!(matches!(t.items().remove("panel"), Some(Item::Panel(_))));
 }
+
+/// Whether it says so somewhere in a section.
+fn says(t: &Test, section: &str, words: &str) -> bool {
+    t.sections().iter().filter(|s| s.id == section).flat_map(|s| &s.parts).any(|p| matches!(p, Part::Text { text, .. } if text == words))
+}
+fn bars(t: &Test, section: &str) -> usize {
+    t.sections().iter().filter(|s| s.id == section).flat_map(|s| &s.parts).filter(|p| matches!(p, Part::Progress { .. })).count()
+}
+/// Signed in with a new project, where nothing is switched on, and the person has just clicked on "Switch on".
+fn switching(name: &str) -> Test {
+    let t = Test::signed_in(name);
+    t.engine.sight(Sight::Panel);
+    // First it asks twice whose it is, and then each part has its look.
+    for path in ["/me/profile", "/me/profile", "/me/calendarList", "/me/calendarList", "/tasks/v1/users"] {
+        t.g().error("GET", path, 403, "accessNotConfigured");
+    }
+    t.engine.turn();
+    assert!(t.g().faults.is_empty() && t.notes().len() == 3, "{:?}", t.notes());
+    t.ok("switch_on", json!({}));
+    t
+}
+
+#[test]
+fn with_nothing_switched_on_the_panel_is_small() {
+    let t = switching("off");
+    assert!(t.sections().is_empty(), "a section would make it tall");
+    assert!(labels(&t.panel()).contains(&"Switch on") && t.panel().iter().any(|p| matches!(p, Part::Row(r) if r.id == "account")));
+}
+
+#[test]
+fn a_calendar_that_comes_on_before_gmail_stops_nothing() {
+    let t = switching("calendar-first");
+    // Gmail says no in this look, and once more when it is asked whose it is.
+    for _ in 0..2 {
+        t.g().error("GET", "/me/profile", 403, "accessNotConfigured");
+    }
+    t.later(20);
+    assert_eq!(t.notes(), ["Gmail is not switched on in your Google project."]);
+    let next = t.engine.turn().unwrap();
+    assert!(t.g().faults.is_empty());
+    assert_eq!((t.engine.with(|s| (s.kept.sure, s.kept.owner.clone())), next), ((true, Some(OWNER.to_string())), t.time() + 20_000));
+    t.g().write("m1", "t-1", OLA, Value::Null);
+    t.later(20);
+    assert_eq!((t.notes().len(), t.main().id.as_str(), main_rows(&t).len()), (0, "inbox", 1));
+}
+
+#[test]
+fn tasks_that_come_on_first_do_not_ask_whose_they_are() {
+    let t = switching("tasks-first");
+    let off = || ["/me/profile", "/me/calendarList"].map(|path| t.g().error("GET", path, 403, "accessNotConfigured"));
+    off();
+    let next = t.later(20).unwrap();
+    assert_eq!((t.engine.with(|s| s.kept.sure), next), (true, t.time() + 20_000));
+    t.ok("add_task", json!({ "value": "Buy rope" }));
+    off();
+    t.later(20);
+    assert!(waiting(&t) == 0 && t.g().tasks.values().any(|x| x["title"] == "Buy rope"));
+    // Now the others as well, and then it is known.
+    t.later(20);
+    t.engine.turn();
+    assert_eq!((t.notes().len(), t.engine.with(|s| s.kept.owner.clone()).as_deref()), (0, Some(OWNER)));
+}
+
+#[test]
+fn a_new_task_keeps_its_row_when_google_has_it() {
+    let t = seen("first-id", |_| ());
+    t.ok("add_task", json!({ "value": "Buy rope" }));
+    let before = t.rows().remove(0);
+    t.engine.turn();
+    let google = t.g().tasks.keys().next().unwrap().clone();
+    assert_eq!((waiting(&t), t.rows()), (0, vec![before.clone()]), "all of it, or the bar closes what is open in it");
+    t.later(60);
+    assert_eq!(t.rows(), [before.clone()]);
+    // What the person writes there arrives, and so do the day and the tick.
+    let edit = before.edit.unwrap();
+    t.ok(&edit.action.command, edit.action.input_with(json!("Buy long rope")));
+    let [Part::Day { action: day, .. }, Part::Button { press: Press::Action(delete), .. }] = &edit.parts[..] else { panic!("{:?}", edit.parts) };
+    t.ok(&day.command, day.input_with(json!("2026-12-30")));
+    t.engine.turn();
+    assert_eq!((t.task(&google, "title"), t.task(&google, "due")), (json!("Buy long rope"), json!("2026-12-30T00:00:00.000Z")));
+    let tick = before.check.unwrap().action;
+    for on in [true, false] {
+        t.ok(&tick.command, tick.input_with(json!(on)));
+        t.engine.turn();
+        assert_eq!((t.rows().len(), t.rows()[0].id.as_str(), t.rows()[0].check.as_ref().unwrap().on), (1, before.id.as_str(), on));
+    }
+    // The id of Google does as well.
+    t.ok("change_task", json!({ "list": "list-1", "id": google, "title": "Buy rope" }));
+    t.ok(&delete.command, delete.input.clone());
+    t.engine.turn();
+    assert!(t.rows().is_empty() && t.task(&google, "deleted") == true);
+
+    // With the panel closed nobody needs the first id any more.
+    t.ok("add_task", json!({ "value": "Mend the sail" }));
+    t.engine.turn();
+    let first = t.rows().remove(0).id;
+    t.engine.sight(Sight::Something);
+    t.engine.turn();
+    assert_ne!(t.rows()[0].id, first);
+}
+
+#[test]
+fn a_long_name_of_a_task_is_not_cut_at_google() {
+    let long = format!("{}end", "word ".repeat(60));
+    let t = seen("long-name", |g| g.put_task("a", json!({ "title": long })));
+    let r = t.rows().remove(0);
+    let edit = r.edit.unwrap();
+    assert!(r.title.chars().count() <= 201 && edit.text == long);
+    t.ok(&edit.action.command, edit.action.input_with(json!(long[5..])));
+    t.engine.turn();
+    assert_eq!(t.task("a", "title"), json!(long[5..]));
+    t.ok("add_task", json!({ "value": "x".repeat(1024) }));
+    t.engine.turn();
+    assert!(t.g().tasks.values().any(|x| x["title"] == "x".repeat(1024)));
+}
+
+#[test]
+fn mark_unread_means_the_mail_in_the_inbox() {
+    let t = seen("own-answer", |g| {
+        g.write("m1", "t-1", OLA, part("text/plain", "Boats at noon"));
+        g.now.fetch_add(60_000, std::sync::atomic::Ordering::SeqCst);
+        g.write("m2", "t-1", "me@example.com", part("text/plain", "I will be there"));
+        g.label("m2", &["SENT"], &["INBOX", "UNREAD"]);
+    });
+    t.open("t-1");
+    t.engine.turn();
+    assert!(!t.unread("m1") && main_rows(&t)[0].id == "letter-m2");
+    t.click("Mark unread");
+    t.engine.turn();
+    assert_eq!((t.unread("m1"), t.unread("m2"), main_rows(&t)[0].strong, t.island()[0].as_str()), (true, false, true, "1"));
+}
+
+#[test]
+fn long_conversations_do_not_hide_the_others() {
+    let long = |g: &mut Google, from: usize| {
+        for i in from..from + 12 {
+            g.now.fetch_add(1000, std::sync::atomic::Ordering::SeqCst);
+            g.write(&format!("m{i:02}"), "t-long", OLA, Value::Null);
+        }
+    };
+    let t = seen("many-pages", |g| {
+        g.mail_page = 4;
+        g.write("a", "t-a", OLA, Value::Null);
+        g.label("a", &[], &["UNREAD"]);
+        g.now.fetch_add(1000, std::sync::atomic::Ordering::SeqCst);
+        g.write("b", "t-b", PER, Value::Null);
+        long(g, 0);
+    });
+    let look = |t: &Test| main_rows(t).iter().map(|r| (r.title.clone(), r.strong)).collect::<Vec<_>>();
+    // The second one is unread behind twelve others that are.
+    assert_eq!(look(&t), [("Ola (12)".into(), true), ("Per".into(), true), ("Ola".into(), false)]);
+    assert!(t.notes().is_empty() && labels(&t.main().parts).is_empty());
+    // Further back than it looks: then it says so, and no button promises more.
+    long(&mut t.g(), 12);
+    t.later(60);
+    assert_eq!((look(&t).len(), t.notes(), labels(&t.main().parts)), (1, vec!["The rest is in Gmail.".to_string()], vec![]));
+}
+
+#[test]
+fn an_empty_day_says_so_and_a_new_one_loads() {
+    let t = Test::signed_in("empty-day");
+    t.engine.sight(Sight::Panel);
+    assert!(!says(&t, "day", "Nothing planned") && bars(&t, "day") == 1);
+    t.engine.line(false);
+    assert_eq!(bars(&t, "day"), 0, "nothing comes without a line");
+    t.engine.line(true);
+    t.g().error("GET", "/tasks/v1/users", 503, "backendError");
+    t.engine.turn();
+    assert!(says(&t, "day", "Nothing planned") && bars(&t, "day") == 1, "the tasks are still to come");
+    t.later(60);
+    assert!(says(&t, "day", "Nothing planned") && bars(&t, "day") == 0);
+    t.g().event("tea22", "Tea", "19:00", "20:00");
+    t.later(60);
+    assert!(!says(&t, "day", "Nothing planned") && t.titles() == ["Tea"]);
+}
