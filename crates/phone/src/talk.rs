@@ -4,7 +4,7 @@
 //! The PC connects and speaks first: `hello`, or `pair` with a phone that does not know it. The phone answers with its own
 //! `hello`, then `record` with what it noted since the PC last heard it, then `all`. After that both speak when they have
 //! something to say. A number `n` is given by the side that starts and comes back in the answer; each side counts its own.
-//! What a side does not know it passes over. What came later is only said to a side whose `hello` names it in `can`; the first app
+//! What came with 0.4.0, and the lanes, are in `docs/PHONE-LINK.md`. What a side does not know it passes over. What came later is only said to a side whose `hello` names it in `can`; the first app
 //! names nothing there.
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,25 @@ pub const RING: &str = "ring";
 pub const CLIP: &str = "clip";
 /// Letters in such a text. In JSON it still fits into a line.
 pub const MAX_CLIP: usize = 100_000;
+/// What plays on the PC, and its volume.
+pub const MEDIA: &str = "media";
+/// Pressing something on the PC.
+pub const DO: &str = "do";
+/// The saved pictures and recordings of the PC.
+pub const SHOTS: &str = "shots";
+/// Files, both ways, over lanes.
+pub const FILES: &str = "files";
+/// Pictures and recordings in one answer.
+pub const PAGE: usize = 100;
+/// A cover in bytes, before Base64, and how wide or high any small picture is.
+pub const MAX_COVER: usize = 60_000;
+pub const MAX_THUMB: usize = 200_000;
+pub const SMALL: u32 = 512;
+/// The bytes of one piece of a file, and of all of it if nobody has said how many.
+pub const PIECE: usize = 262_144;
+pub const MAX_FILE: u64 = 20 << 30;
+/// So many files wait at most, in each direction.
+pub const LINE_UP: usize = 200;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -165,6 +184,106 @@ pub enum Say {
     /// The person has ended the pairing on this side.
     Forget,
 
+    /// From the phone: what it wants to be told, from now on.
+    Watch {
+        #[serde(default)]
+        media: bool,
+        #[serde(default)]
+        pc: bool,
+    },
+    Press {
+        #[serde(default)]
+        n: u64,
+        what: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f64>,
+    },
+    /// The phone asks for the cover of a song, and the PC sends it.
+    Cover {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jpeg: Option<String>,
+    },
+    Do {
+        n: u64,
+        what: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Asks with `before` and `limit`, and is answered with `files` and `more`.
+    Shots {
+        n: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        files: Option<Vec<Shot>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
+    },
+    Remove {
+        n: u64,
+        key: String,
+    },
+    /// Opens or closes the lane for small pictures.
+    Browse {
+        on: bool,
+    },
+    /// A file for the PC, which calls for it with a lane or says `no`.
+    Offer {
+        id: String,
+        name: String,
+        #[serde(default, rename = "type")]
+        mime: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<u64>,
+    },
+    /// The phone wants this one.
+    Fetch {
+        n: u64,
+        key: String,
+    },
+    /// Stops a file, whoever sends it.
+    Withdraw {
+        id: String,
+    },
+
+    /// From the PC. Without a song nothing is there to play.
+    Playing(Playing),
+    Volume {
+        level: f64,
+        muted: bool,
+    },
+    Pc(Pc),
+    /// To `do`, `remove`, and a `fetch` that fails.
+    Did {
+        n: u64,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<Why>,
+    },
+    /// There is another picture or recording, or one less.
+    Fresh,
+    /// To an `offer` with its id, and in a lane without one.
+    No {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        why: Why,
+    },
+
+    /// The first word in a lane.
+    Lane(Lane),
+    Go,
+    /// The file is in its place.
+    Done,
+    /// The phone asks for a small picture. The answer has `bytes`, and so many bytes of JPEG follow it.
+    Thumb {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<usize>,
+    },
+
     /// Pairing. See [`crate::pair`].
     Pair {
         version: u32,
@@ -190,6 +309,106 @@ fn yes() -> bool {
 }
 fn is_yes(b: &bool) -> bool {
     *b
+}
+
+/// Why something was not done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    Away,
+    Busy,
+    /// No room.
+    Full,
+    Gone,
+    Large,
+    /// That module is switched off.
+    Off,
+    Stopped,
+    #[serde(other)]
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Playing {
+    #[serde(flatten)]
+    pub song: Option<Song>,
+}
+/// Times in milliseconds.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Song {
+    /// Another one for another song.
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub app: String,
+    pub playing: bool,
+    pub position: u64,
+    pub length: u64,
+    pub next: bool,
+    pub prev: bool,
+    pub seek: bool,
+    pub cover: bool,
+}
+
+/// What can be pressed on the PC.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pc {
+    /// There are last seconds to save.
+    pub clip: bool,
+    pub recording: bool,
+    pub since: u64,
+    pub workspaces: Vec<Workspace>,
+    /// The buttons that make sense now.
+    pub can: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+}
+
+/// A saved picture or recording.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shot {
+    /// The module and its number for it, "capture/41".
+    pub key: String,
+    pub kind: String,
+    pub name: String,
+    pub time: u64,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Lane {
+    pub version: u32,
+    /// Of the app, from its hello.
+    pub life: String,
+    #[serde(rename = "for")]
+    pub what: For,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Of the `fetch` that has asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum For {
+    /// A file for the phone.
+    Give,
+    /// One from the phone.
+    Take,
+    Pictures,
 }
 
 /// A notification of the phone.
