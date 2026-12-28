@@ -14,10 +14,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -34,10 +34,15 @@ pub fn toggle(p: &Player) -> std::result::Result<(), String> {
 
 /// A pointer that is wherever the test says.
 #[derive(Clone, Default)]
-pub struct Made(Arc<Mutex<((i32, i32), bool)>>);
+pub struct Made(Arc<Mutex<((i32, i32), bool)>>, Arc<AtomicBool>);
 impl Made {
     pub fn press(&self, at: (i32, i32)) {
         *self.0.lock().unwrap() = (at, true);
+        self.1.store(false, SeqCst);
+    }
+    /// Waits until the module has heard of the pull and looked where the hand is: from there it counts.
+    pub fn taken(&self) {
+        wait("the module holds the window", || self.1.load(SeqCst));
     }
     pub fn go(&self, at: (i32, i32)) {
         self.0.lock().unwrap().0 = at;
@@ -48,6 +53,7 @@ impl Made {
 }
 impl Hand for Made {
     fn at(&self) -> (i32, i32) {
+        self.1.store(true, SeqCst);
         self.0.lock().unwrap().0
     }
     fn holds(&self) -> bool {
@@ -148,8 +154,19 @@ impl Lab {
         assert_eq!(new.len(), 1, "one small window");
         new[0]
     }
-    /// What is left of the window after the cut, on the screen.
+    /// What is left of the window after the cut, on the screen. In the very moment in which one shape takes the place of another Windows
+    /// has none to tell; one that stays away for 20 ms is really gone.
     pub fn shown_part(&self, w: Small) -> Rect {
+        let since = Instant::now();
+        loop {
+            let r = self.shape_now(w);
+            if r.w > 0 || since.elapsed() > Duration::from_millis(20) {
+                return r;
+            }
+        }
+    }
+    /// The same in a single look, so it may be empty.
+    pub fn shape_now(&self, w: Small) -> Rect {
         let (a, mut r) = (w.area(), RECT::default());
         // SAFETY: the rectangle lives through the call.
         unsafe { GetWindowRgnBox(HWND(w.0 as _), &mut r) };

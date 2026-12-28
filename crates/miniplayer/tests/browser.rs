@@ -81,11 +81,12 @@ fn a_tab_goes_out_and_home_without_loading_again() {
     let to = |x: i32, y: i32| (s.free.x + x, s.free.y + y);
     hand.press(to(3000, 1300));
     l.drag(100, 60);
-    settle(50);
+    hand.taken();
     hand.go((3000 + s.free.x + 40 - page.x, 1300 + s.free.y + 30 - page.y));
-    settle(100);
-    let held = l.shown_part(small);
-    assert!((held.x - s.free.x - 40).abs() <= 1 && (held.y - s.free.y - 30).abs() <= 1, "it follows the hand: {held:?}");
+    wait("it follows the hand", || {
+        let held = l.shown_part(small);
+        (held.x - s.free.x - 40).abs() <= 1 && (held.y - s.free.y - 30).abs() <= 1
+    });
     hand.release();
     l.mouse("mouseReleased", 120, 70, 1);
     settle(500);
@@ -95,9 +96,9 @@ fn a_tab_goes_out_and_home_without_loading_again() {
     // Pulled at its corner.
     hand.press(to(500, 300));
     l.mouse("mousePressed", rest.w - 4, rest.h - 4, 1);
-    settle(50);
+    hand.taken();
     hand.go(to(500 + 320, 300 + 180));
-    settle(100);
+    wait("it grows with the hand", || l.shown_part(small).w == 800);
     hand.release();
     l.mouse("mouseReleased", rest.w - 4, rest.h - 4, 1);
     settle(500);
@@ -354,7 +355,7 @@ fn a_title_bar_never_stays() {
     // Pulled larger and smaller: the upper edge of the window is never to be seen meanwhile.
     hand.press((page.right(), page.bottom()));
     l.mouse("mousePressed", page.w - 4, page.h - 4, 1);
-    settle(50);
+    hand.taken();
     let (mut looks, mut bad, mut sizes) = (0, 0, std::collections::BTreeSet::new());
     let (mut none, mut gap) = (None::<Instant>, Duration::ZERO);
     for i in 0..80 {
@@ -362,9 +363,9 @@ fn a_title_bar_never_stays() {
         hand.go((page.right() + by, page.bottom() + by * 9 / 16));
         let until = Instant::now() + Duration::from_millis(10);
         while Instant::now() < until {
-            let shown = l.shown_part(small);
+            let shown = l.shape_now(small);
             looks += 1;
-            // In the very moment in which one shape takes the place of another Windows has none to tell. That may not last.
+            // Between two shapes there is none for a moment. That may not last.
             if shown.w == 0 {
                 bad += usize::from(small.framed());
                 none.get_or_insert_with(Instant::now);
