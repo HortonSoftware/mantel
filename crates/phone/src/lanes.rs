@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 
 /// Without a byte for so long, a lane is dead.
 const DEAD: Duration = Duration::from_secs(30);
+/// So long the line has to say why a lane has broken.
+const GRACE: Duration = Duration::from_millis(500);
 /// How often the person sees how far it is.
 const PACE: Duration = Duration::from_millis(250);
 /// The sender has given up.
@@ -41,6 +43,13 @@ impl Stop {
     }
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
+    }
+    /// After a lane has broken without a reason: whether the phone has stopped it, or is away, is said on the line, perhaps a moment later.
+    pub fn listen(&self) {
+        let until = Instant::now() + GRACE;
+        while !self.stopped() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

@@ -66,7 +66,8 @@ enum class Page { Home, Gallery, Settings, Here }
 
 /** One picture or recording in full, on its way to being looked at. */
 sealed interface Full {
-    data class Coming(val part: Float?) : Full
+    /** `id`: what stops it. */
+    data class Coming(val id: String?, val part: Float?) : Full
     data class Ready(val where: String) : Full
     data class Failed(val why: String) : Full
 }
@@ -190,7 +191,7 @@ class Model(val host: Host) {
             return
         }
         if (FILES !in can) { full[s.key] = Full.Failed(why(if (here) "old" else "away")); then?.invoke(null); return }
-        full[s.key] = Full.Coming(null)
+        full[s.key] = Full.Coming(null, null)
         if (then != null) waiting.getOrPut(s.key) { ArrayList() } += then
         host.fetch(s, true) { t ->
             val w = t.where
@@ -200,7 +201,9 @@ class Model(val host: Host) {
     }
     private val waiting = HashMap<String, ArrayList<(String?) -> Unit>>()
     /** And how far it is. */
-    fun coming(s: Shot): Full? = full[s.key].let { f -> if (f is Full.Coming) Full.Coming(going.firstOrNull { it.key == s.key }?.part) else f }
+    fun coming(s: Shot): Full? = full[s.key].let { f -> 
+        if (f is Full.Coming) going.firstOrNull { it.key == s.key }.let { Full.Coming(it?.id, it?.part) } else f
+    }
 
     fun save(shots: List<Shot>) {
         if (shots.isEmpty()) return

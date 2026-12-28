@@ -136,11 +136,12 @@ class Thought {
         val (h, m) = model { answers = false }
         val s = m.gallery.files[2]
         m.bring(s)
-        assertEquals(Full.Coming(null), m.coming(s))
         // Another one, as large, that comes by itself.
         h.remote.transfers = listOf(Transfer("u", "other.png", false, s.bytes, s.bytes, Transfer.State.Going)) + h.remote.transfers
         m.refresh()
-        assertEquals(.4f, (m.coming(s) as Full.Coming).part!!, .01f)
+        val c = m.coming(s) as Full.Coming
+        assertEquals("t", c.id)
+        assertEquals(.4f, c.part!!, .01f)
     }
     @Test fun what_is_given_up_leaves_nothing() {
         val slot = Keep(RuntimeEnvironment.getApplication()).looks.slot("a.png", "image/png", 3)

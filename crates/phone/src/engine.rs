@@ -8,7 +8,7 @@ use crate::keep::{self, Identity, Kept, Paired};
 use crate::land::{self, Unfinished};
 use crate::lanes::{self, Lanes, PICTURES};
 use crate::pair::{resolve, Found};
-use crate::parcels::{not, Parcel, Way};
+use crate::parcels::{not, End, Parcel, Way};
 use crate::pc::{order, Order, TOPICS};
 use crate::play::{self, Player, Press};
 use crate::power::{self, Power};
@@ -280,6 +280,9 @@ impl Engine {
                             Way::In => lanes::take(e, &p, &stop, &e.unfinished),
                             Way::Out => lanes::give(e, &p, &stop),
                         };
+                        if matches!(end, End::Not { why: Why::Failed, .. }) {
+                            stop.listen();
+                        }
                         e.lanes.leave(&p.id, &stop);
                         e.act(|d, at| d.ended(way, &p.id, end, at));
                     });
