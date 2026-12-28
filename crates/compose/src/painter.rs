@@ -47,12 +47,40 @@ pub struct Shared {
     /// Figures of equal width, so clocks and percentages do not wobble.
     tabular: IDWriteTypography,
     widths: RefCell<Widths>,
+    /// Long texts that were broken into lines, the last one used at the end.
+    broken: RefCell<Vec<Rc<Lines>>>,
     /// Texts that did not fit where they were drawn, once somebody asked for them.
     cut: RefCell<Option<std::collections::BTreeSet<String>>>,
 }
 
 /// The size of a line of text, by its text, size and weight.
 type Widths = HashMap<(String, u32, u16), (f32, f32)>;
+
+/// A long text in lines of the same height. Breaking it is the slow part and happens once; then only the lines in sight are drawn.
+pub struct Lines {
+    text: String,
+    size: f32,
+    width: f32,
+    /// How high one line is.
+    pub line: f32,
+    marked: Vec<(usize, usize)>,
+    /// Each with the marked places in it, in units of UTF-16.
+    lines: Vec<(Vec<u16>, Vec<(u32, u32)>)>,
+    /// Where the marked places are: which one, and a box for every line it is on.
+    pub places: Vec<(usize, Rect)>,
+}
+impl Lines {
+    pub fn height(&self) -> f32 {
+        self.lines.len() as f32 * self.line
+    }
+    /// The lines between two heights.
+    pub fn between(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let at = |y: f32| ((y / self.line).max(0.0) as usize).min(self.lines.len());
+        at(top)..at(bottom + self.line).max(at(top))
+    }
+}
+/// So many texts are kept in lines.
+const BROKEN: usize = 24;
 
 impl Shared {
     pub(crate) fn new(factory: &ID2D1Factory1) -> Result<Self> {
@@ -65,6 +93,7 @@ impl Shared {
                 dwrite,
                 tabular,
                 widths: Default::default(),
+                broken: Default::default(),
                 cut: Default::default(),
                 formats: Default::default(),
                 family: RefCell::new(("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into())),
@@ -79,6 +108,7 @@ impl Shared {
         *self.family.borrow_mut() = if sys { ("Segoe UI Variable Text".into(), "Segoe UI Variable Display".into()) } else { (name.into(), name.into()) };
         self.formats.borrow_mut().clear();
         self.widths.borrow_mut().clear();
+        self.broken.borrow_mut().clear();
     }
     /// Texts that were drawn since the last call and had to be cut. Nothing is collected before the first one.
     pub fn cut(&self) -> Vec<String> {
@@ -90,6 +120,7 @@ impl Shared {
             *self.locale.borrow_mut() = tag.into();
             self.formats.borrow_mut().clear();
             self.widths.borrow_mut().clear();
+            self.broken.borrow_mut().clear();
         }
     }
     pub fn has_family(&self, name: &str) -> bool {
@@ -153,6 +184,68 @@ impl Shared {
             }
             w.insert(key, out);
         }
+        out
+    }
+    /// Breaks a long text into lines `line` high. `marked`: places from one character to another, such as links.
+    pub fn lines(&self, text: &str, size: f32, width: f32, line: f32, marked: &[(usize, usize)]) -> Rc<Lines> {
+        let mut kept = self.broken.borrow_mut();
+        let same = |l: &Rc<Lines>| (l.size, l.width, l.line) == (size, width, line) && l.marked == marked && l.text == text;
+        let lines = match kept.iter().position(same) {
+            Some(i) => kept.remove(i),
+            None => Rc::new(self.break_up(text, size, width, line, marked)),
+        };
+        if kept.len() >= BROKEN {
+            kept.remove(0);
+        }
+        kept.push(lines.clone());
+        lines
+    }
+    fn break_up(&self, text: &str, size: f32, width: f32, line: f32, marked: &[(usize, usize)]) -> Lines {
+        let mut out = Lines { text: text.into(), size, width, line, marked: marked.into(), lines: vec![], places: vec![] };
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let _ = self.layout(text, size, 400, Some(width)).and_then(|l| unsafe {
+            l.SetMaxHeight(1e7)?;
+            let mut n = 0;
+            // The first call only says how many there are.
+            let _ = l.GetLineMetrics(None, &mut n);
+            let mut all = vec![DWRITE_LINE_METRICS::default(); n as usize];
+            l.GetLineMetrics(Some(&mut all), &mut n)?;
+            // Where each character begins in UTF-16.
+            let mut starts: Vec<u32> = Vec::with_capacity(text.len() + 1);
+            let mut at = 0;
+            for c in text.chars() {
+                starts.push(at);
+                at += c.len_utf16() as u32;
+            }
+            starts.push(at);
+            let spots: Vec<(u32, u32)> = marked.iter().filter_map(|(a, b)| Some((*starts.get(*a)?, *starts.get(*b)?))).collect();
+            let mut from = 0;
+            for (i, m) in all.iter().enumerate() {
+                let to = (from + m.length).min(units.len() as u32);
+                let mut end = to;
+                while end > from && matches!(units[end as usize - 1], 0x0a | 0x0d | 0x20) {
+                    end -= 1;
+                }
+                let mut here = vec![];
+                for (n, (a, b)) in spots.iter().enumerate() {
+                    let (a, b) = ((*a).max(from), (*b).min(end));
+                    if a < b {
+                        here.push((a - from, b - a));
+                        let mut boxes = [DWRITE_HIT_TEST_METRICS::default(); 8];
+                        let mut count = 0;
+                        if l.HitTestTextRange(a, b - a, 0.0, 0.0, Some(&mut boxes), &mut count).is_ok() && count > 0 {
+                            let boxes = &boxes[..count as usize];
+                            let left = boxes.iter().map(|b| b.left).fold(f32::MAX, f32::min);
+                            let right = boxes.iter().map(|b| b.left + b.width).fold(0.0, f32::max);
+                            out.places.push((n, rect(left, i as f32 * line, right - left, line)));
+                        }
+                    }
+                }
+                out.lines.push((units[from as usize..end as usize].to_vec(), here));
+                from = to;
+            }
+            Ok(())
+        });
         out
     }
     /// Which character is at `x`.
@@ -368,6 +461,24 @@ impl<'a> Painter<'a> {
             let Ok(l) = sh.dwrite.CreateTextLayout(&utf, &f, a.w, a.h) else { return };
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        }
+    }
+    /// The lines of a long text that are in sight, from this corner on.
+    pub fn lines(&self, l: &Lines, x: f32, y: f32, col: Color, marked: Color) {
+        let (Some(b), Some(m)) = (self.brush(col), self.brush(marked)) else { return };
+        let sh = &self.gfx.shared;
+        let Ok(f) = sh.format(l.size, 400, Align::Left, false, false) else { return };
+        for i in l.between(self.seen.y - y, self.seen.bottom() - y) {
+            let (text, places) = &l.lines[i];
+            unsafe {
+                // It has been measured, so it fits; the room at the end is for rounding.
+                let Ok(t) = sh.dwrite.CreateTextLayout(text, &f, l.width + 8.0, l.line) else { continue };
+                let _ = t.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: text.len() as u32 });
+                for (from, length) in places {
+                    let _ = t.SetDrawingEffect(&m, DWRITE_TEXT_RANGE { startPosition: *from, length: *length });
+                }
+                self.dc.DrawTextLayout(v2(x, y + i as f32 * l.line), &t, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            }
         }
     }
     pub fn measure(&self, s: &str, size: f32, weight: u16) -> f32 {

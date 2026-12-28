@@ -2,7 +2,7 @@
 //! moves is handed to the compositor.
 use crate::state::{Field, State, What};
 use crate::ui::Role;
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, Ctx, Drawn, Out, Pane, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
 use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
@@ -53,10 +53,25 @@ pub fn px(r: Rect, k: f32) -> Rect {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     Chrome(usize),
+    /// In what scrolls: which part of it, and the place there; see [`Place::within`].
     Body(usize),
 }
+impl Place {
+    pub fn body(pane: usize, i: usize) -> Place {
+        Place::Body(pane << 16 | i)
+    }
+    /// The scrolled part it is in, and its number there.
+    fn within(self) -> Option<(usize, usize)> {
+        match self {
+            Place::Chrome(_) => None,
+            Place::Body(n) => Some((n >> 16, n & 0xffff)),
+        }
+    }
+}
+/// How many scrolled parts are remembered after they have gone.
+const REMEMBERED: usize = 40;
 
-/// The scrolled part. It is painted in strips, and only the ones near the view exist.
+/// A scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
     clip: ContainerVisual,
     scroller: ContainerVisual,
@@ -70,10 +85,14 @@ struct Body {
     total: f32,
     scroll: f32,
     out: Out,
+    id: String,
+    /// Which of them it is.
+    no: usize,
 }
 
 impl Body {
-    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32) -> Result<Body> {
+    fn new(cx: &Cx, host: &ContainerVisual, pane: Pane, no: usize) -> Result<Body> {
+        let Pane { id, area, total } = pane;
         let c = &cx.gfx.compositor;
         let k = cx.scale;
         let a = px(area, k);
@@ -90,7 +109,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), id, no })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -116,10 +135,11 @@ impl Body {
                 self.strips.insert(i, cx.gfx.layer()?);
             }
             let l = &self.strips[&i];
-            let out = &mut self.out;
+            let (out, no) = (&mut self.out, self.no);
             l.paint(self.area.w, h, k, |p| {
                 p.inner(rect(0.0, -y, self.area.w, self.total), |p| {
                     let mut ui = Ui::new(p, cx.st, cx.ctx);
+                    ui.pane = no;
                     views::body(&mut ui, w);
                     *out = ui.out;
                 })
@@ -178,6 +198,10 @@ impl Body {
         } else {
             Ok(())
         }
+    }
+    /// A place in it as a place on the page.
+    fn on_page(&self, r: Rect) -> Rect {
+        r.offset(self.area.x, self.area.y - self.scroll)
     }
     fn limit(&self) -> f32 {
         (self.total - self.area.h).max(0.0)
@@ -243,7 +267,11 @@ pub struct Page {
     above: ContainerVisual,
     chrome: Layer,
     size: Rect,
-    body: Option<Body>,
+    bodies: Vec<Body>,
+    /// How far those that are not here now had been scrolled.
+    left: Vec<(String, f32)>,
+    /// Another part scrolls here than before, so places have new numbers.
+    renumbered: bool,
     hover: Option<Frame>,
     ring: Option<Frame>,
     focus: Option<Frame>,
@@ -272,7 +300,9 @@ impl Page {
             above,
             chrome,
             size: Rect::default(),
-            body: None,
+            bodies: vec![],
+            left: vec![],
+            renumbered: false,
             hover: None,
             ring: None,
             focus: None,
@@ -325,39 +355,61 @@ impl Page {
         self.out = out;
         self.parts(cx)?;
         self.sprites(cx)?;
-        match self.out.body {
-            Some((area, total)) => {
-                if swap || other || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
-                    let was = self.body.take();
-                    let mut b = Body::new(cx, &self.root, area, total)?;
-                    if swap {
-                        b.scroll = 0.0;
+        let mut was = std::mem::take(&mut self.bodies);
+        let had = !was.is_empty();
+        let mut fresh = false;
+        for (no, pane) in self.out.scrolled().into_iter().enumerate() {
+            let old = was.iter().position(|b| b.id == pane.id).map(|i| was.remove(i));
+            let mut b = match old {
+                Some(mut b) if !swap && !other && b.area == pane.area && b.total == pane.total => {
+                    b.no = no;
+                    b
+                }
+                old => {
+                    let mut b = Body::new(cx, &self.root, pane, no)?;
+                    if swap || had && old.is_none() {
+                        fresh = true;
                         fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
-                        if let Some(old) = was {
-                            self.retire(cx, old)?;
-                        }
-                    } else if let Some(old) = was {
-                        self.drop_part(&old.clip);
-                        b.scroll = if other { 0.0 } else { old.scroll.clamp(0.0, b.limit()) };
+                    }
+                    // What comes back is where it was. A list under other chrome begins at its top.
+                    let at = match &old {
+                        _ if swap || other => 0.0,
+                        Some(old) => old.scroll,
+                        None => self.left.iter().find(|l| l.0 == b.id).map_or(0.0, |l| l.1),
+                    };
+                    match old {
+                        Some(old) if swap => self.retire(cx, old)?,
+                        Some(old) => self.drop_part(&old.clip),
+                        None => {}
+                    }
+                    b.scroll = at.clamp(0.0, b.limit());
+                    if b.scroll > 0.0 {
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
                     // It must be in its place before it is seen for the first time.
                     b.mark(k, None)?;
-                    self.body = Some(b);
+                    b
                 }
-                self.body.as_mut().unwrap().paint(cx, w, true)?;
+            };
+            b.paint(cx, w, true)?;
+            self.bodies.push(b);
+        }
+        self.renumbered |= had && (fresh || !was.is_empty());
+        for b in was {
+            if !b.id.is_empty() {
+                self.left.retain(|l| l.0 != b.id);
+                self.left.push((b.id.clone(), b.scroll));
+                let over = self.left.len().saturating_sub(REMEMBERED);
+                self.left.drain(..over);
             }
-            None => {
-                if let Some(b) = self.body.take() {
-                    if swap {
-                        self.retire(cx, b)?;
-                    } else {
-                        self.drop_part(&b.clip);
-                    }
-                }
+            // Something else takes its place.
+            if swap || fresh {
+                self.retire(cx, b)?;
+            } else {
+                self.drop_part(&b.clip);
             }
         }
-        if swap {
+        if swap || self.renumbered {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
             self.focus(cx, w, None)?;
@@ -590,7 +642,7 @@ impl Page {
         let k = cx.scale;
         let frame = match p {
             Place::Chrome(_) => self.hover.as_ref(),
-            Place::Body(_) => self.body.as_ref().map(|b| &b.hover),
+            Place::Body(_) => self.body(p).map(|b| &b.hover),
         };
         if let Some(f) = frame {
             let (by, on) = if at.is_some() { (2.0 * k, cx.motion.feedback()) } else { (0.0, cx.motion.bounce()) };
@@ -601,8 +653,8 @@ impl Page {
         let c = cx.st.pal.glow;
         let light = c.alpha((c.a * 3.2).min(0.5));
         // Above what is painted, below what moves.
-        let (host, above, x, y): (_, Visual, _, _) = match (p, &self.body) {
-            (Place::Body(_), Some(b)) => (b.scroller.clone(), b.hover.visual.cast()?, x - b.area.x, y - b.area.y + b.scroll),
+        let (host, above, x, y): (_, Visual, _, _) = match self.body(p) {
+            Some(b) => (b.scroller.clone(), b.hover.visual.cast()?, x - b.area.x, y - b.area.y + b.scroll),
             _ => (self.root.clone(), self.chrome.visual.cast()?, x, y),
         };
         let v = play::bloom(cx.gfx, px(r, k), q * k, (x * k, y * k), light, time)?;
@@ -622,55 +674,68 @@ impl Page {
 
     /// What is at a point of the page. Later spots lie on top of earlier ones.
     pub fn hit(&self, x: f32, y: f32) -> Option<Place> {
-        if let Some(b) = self.body.as_ref().filter(|b| b.area.contains(x, y)) {
+        if let Some(b) = self.bodies.iter().find(|b| b.area.contains(x, y)) {
             let (bx, by) = (x - b.area.x, y - b.area.y + b.scroll);
-            return b.out.spots.iter().rposition(|s| s.role != Role::Text && s.r.contains(bx, by)).map(Place::Body);
+            return b.out.spots.iter().rposition(|s| s.role != Role::Text && s.r.contains(bx, by)).map(|i| Place::body(b.no, i));
         }
         self.out.spots.iter().rposition(|s| s.role != Role::Text && s.r.contains(x, y)).map(Place::Chrome)
+    }
+    /// The scrolled part with this place.
+    fn body(&self, p: Place) -> Option<&Body> {
+        self.bodies.get(p.within()?.0)
     }
     pub fn spot(&self, p: Place) -> Option<&Spot> {
         match p {
             Place::Chrome(i) => self.out.spots.get(i),
-            Place::Body(i) => self.body.as_ref()?.out.spots.get(i),
+            Place::Body(_) => self.body(p)?.out.spots.get(p.within()?.1),
         }
+    }
+    /// Whether this point belongs to the field that is open.
+    pub fn around(&self, x: f32, y: f32) -> bool {
+        self.out.around.is_some_and(|r| r.contains(x, y)) || self.bodies.iter().any(|b| b.area.contains(x, y) && b.out.around.is_some_and(|r| b.on_page(r).contains(x, y)))
+    }
+    /// Whether this place does.
+    pub fn beside(&self, p: Place) -> bool {
+        let out = self.body(p).map_or(&self.out, |b| &b.out);
+        self.spot(p).zip(out.around).is_some_and(|(s, r)| r.contains(s.r.cx(), s.r.cy()))
     }
     /// Where a spot is on the page, scrolling included.
     pub fn place(&self, p: Place) -> Option<Rect> {
         let r = self.spot(p)?.r;
-        Some(match (p, &self.body) {
-            (Place::Body(_), Some(b)) => r.offset(b.area.x, b.area.y - b.scroll),
-            _ => r,
-        })
+        Some(self.body(p).map_or(r, |b| b.on_page(r)))
     }
-    /// Whether something in the scrolled part can be seen.
-    pub fn in_view(&self, r: Rect) -> bool {
-        self.body.as_ref().is_none_or(|b| r.bottom() > b.area.y + 2.0 && r.y < b.area.bottom() - 2.0)
+    /// Whether this place can be seen, as far as scrolling goes.
+    pub fn in_view(&self, p: Place) -> bool {
+        self.place(p).zip(self.body(p)).is_none_or(|(r, b)| r.bottom() > b.area.y + 2.0 && r.y < b.area.bottom() - 2.0)
     }
-    /// All places in reading order: what is above the scrolled part, the part itself, the rest.
+    /// All places in reading order: what is above a scrolled part, the part itself, and so on with the next one, then the rest.
     pub fn order(&self) -> Vec<Place> {
-        let chrome = (0..self.out.spots.len()).map(Place::Chrome);
-        let Some(b) = &self.body else { return chrome.collect() };
-        let (top, bottom): (Vec<_>, Vec<_>) = chrome.partition(|p| matches!(p, Place::Chrome(i) if self.out.spots[*i].r.y < b.area.y));
-        top.into_iter().chain((0..b.out.spots.len()).map(Place::Body)).chain(bottom).collect()
+        let mut chrome: Vec<usize> = (0..self.out.spots.len()).collect();
+        let mut all = vec![];
+        for b in &self.bodies {
+            // With several of them each has its own heading.
+            let heads = |i: &usize| {
+                let r = self.out.spots[*i].r;
+                r.y < b.area.y && (self.bodies.len() == 1 || r.x < b.area.right() && r.right() > b.area.x)
+            };
+            let (top, rest): (Vec<_>, Vec<_>) = chrome.into_iter().partition(heads);
+            all.extend(top.into_iter().map(Place::Chrome).chain((0..b.out.spots.len()).map(|i| Place::body(b.no, i))));
+            chrome = rest;
+        }
+        all.into_iter().chain(chrome.into_iter().map(Place::Chrome)).collect()
     }
     /// Those of them that do something.
     pub fn stops(&self) -> Vec<Place> {
-        self.order().into_iter().filter(|p| self.spot(*p).is_some_and(|s| s.role != Role::Text)).collect()
+        self.order().into_iter().filter(|p| self.spot(*p).is_some_and(|s| s.role != Role::Text && !s.rest)).collect()
     }
     /// The place of a field's text on the page and the size of its letters.
     pub fn edit(&self, f: Field) -> Option<(Rect, f32)> {
         let find = |o: &Out| o.edits.iter().find(|e| e.0 == f).map(|e| (e.1, e.2));
-        find(&self.out).or_else(|| {
-            let b = self.body.as_ref()?;
-            find(&b.out).map(|(r, s)| (r.offset(b.area.x, b.area.y - b.scroll), s))
-        })
+        find(&self.out).or_else(|| self.bodies.iter().find_map(|b| find(&b.out).map(|(r, s)| (b.on_page(r), s))))
     }
     /// The caret on the page, for input methods.
     pub fn caret(&self) -> Option<Rect> {
-        self.out.caret.or_else(|| {
-            let b = self.body.as_ref()?;
-            b.out.caret.map(|r| r.offset(b.area.x, b.area.y - b.scroll))
-        })
+        self.out.caret.or_else(|| self.bodies.iter().find_map(|b| b.out.caret.map(|r| b.on_page(r))))
     }
 
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
@@ -683,7 +748,7 @@ impl Page {
                 f.at().is_some_and(|a| (a.w - r.w).abs() < 1.0 && (a.cx() - r.cx()).abs().min((a.cy() - r.cy()).abs()) < 1.0 && (a.cx() - r.cx()).hypot(a.cy() - r.cy()) < r.w.max(r.h) * 1.6)
             })
         };
-        let mut done = [false; 2];
+        let (mut chrome, mut body) = (false, None);
         match glow {
             Some((Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
@@ -694,24 +759,21 @@ impl Page {
                 let f = self.hover.as_ref().unwrap();
                 let r = px(r, k);
                 f.go(r, q * k, near(f, r), time)?;
-                done[0] = true;
+                chrome = true;
             }
-            Some((Place::Body(_), r, q)) => {
-                if let Some(b) = &self.body {
+            Some((p, r, q)) => {
+                if let Some(b) = self.body(p) {
                     let r = px(r, k);
                     b.hover.go(r, q * k, near(&b.hover, r), time)?;
-                    done[1] = true;
+                    body = Some(b.no);
                 }
             }
             None => {}
         }
-        if let Some(f) = self.hover.as_ref().filter(|_| !done[0]) {
+        if let Some(f) = self.hover.as_ref().filter(|_| !chrome) {
             f.hide(time)?;
         }
-        if let Some(b) = self.body.as_ref().filter(|_| !done[1]) {
-            b.hover.hide(time)?;
-        }
-        Ok(())
+        self.bodies.iter().filter(|b| Some(b.no) != body).try_for_each(|b| b.hover.hide(time))
     }
 
     /// The frame that shows where the keyboard is.
@@ -719,9 +781,7 @@ impl Page {
         if let Some(f) = &self.focus {
             f.hide(Duration::ZERO)?;
         }
-        if let Some(f) = self.body.as_ref().and_then(|b| b.focus.as_ref()) {
-            f.hide(Duration::ZERO)?;
-        }
+        self.bodies.iter().filter_map(|b| b.focus.as_ref()).try_for_each(|f| f.hide(Duration::ZERO))?;
         let Some((p, r, q)) = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0)))) else { return Ok(()) };
         let k = cx.scale;
         let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), cx.st.pal.text);
@@ -735,7 +795,7 @@ impl Page {
                 self.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)
             }
             Place::Body(_) => {
-                let Some(b) = &mut self.body else { return Ok(()) };
+                let Some(b) = p.within().and_then(|(no, _)| self.bodies.get_mut(no)) else { return Ok(()) };
                 if b.focus.is_none() {
                     let f = make(b.area.w * k, b.total * k)?;
                     b.scroller.Children()?.InsertAtTop(&f.visual)?;
@@ -749,16 +809,27 @@ impl Page {
 
     /// What is chosen, or the field that somebody types in, with what is said right below it, or what somebody was led to.
     pub fn reveal(&mut self, cx: &Cx, w: &What) -> Result<()> {
-        match self.body.as_mut().and_then(|b| Some((b.out.ring.map(|r| r.0).or(b.out.caret.map(|r| r.inset(0.0, -18.0))).or(b.out.goal)?, b))) {
+        let of = |b: &Body| {
+            // The field with everything that belongs to it, or what was opened there.
+            let whole = b.out.goal.filter(|_| b.out.around.is_some() || cx.st.picking.is_some());
+            whole.or(b.out.ring.map(|r| r.0)).or(b.out.caret.map(|r| r.inset(0.0, -18.0))).or(b.out.goal)
+        };
+        match self.bodies.iter_mut().find_map(|b| Some((of(b)?, b))) {
             Some((r, b)) => b.show(cx, w, r),
             None => Ok(()),
         }
     }
-    /// Returns whether there was anything to scroll. The pointer may be anywhere on the page.
-    pub fn scroll(&mut self, cx: &Cx, w: &What, by: f32) -> Result<bool> {
+    /// The scrolled part that a wheel at this point turns. With only one, the pointer may be anywhere on the page. Without a point it
+    /// is the one with the most room.
+    fn turns(&self, at: Option<(f32, f32)>) -> Option<usize> {
+        let areas: Vec<Rect> = self.bodies.iter().map(|b| b.area).collect();
+        turned(&areas, at)
+    }
+    /// Returns whether there was anything to scroll. `by` gets the height of what is seen.
+    pub fn scroll(&mut self, cx: &Cx, w: &What, at: Option<(f32, f32)>, by: impl FnOnce(f32) -> f32) -> Result<bool> {
         let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
-        match self.body.as_mut().filter(|b| b.limit() > 0.0) {
-            Some(b) => b.go(cx, w, b.scroll + by, spring).map(|_| true),
+        match self.turns(at).map(|i| &mut self.bodies[i]).filter(|b| b.limit() > 0.0) {
+            Some(b) => b.go(cx, w, b.scroll + by(b.area.h), spring).map(|_| true),
             None => Ok(false),
         }
     }
@@ -781,6 +852,15 @@ impl Page {
         });
         self.gone.iter().map(|g| g.2).min()
     }
+}
+
+/// Which of these parts a wheel at `at` turns.
+fn turned(areas: &[Rect], at: Option<(f32, f32)>) -> Option<usize> {
+    let most = || (0..areas.len()).max_by(|a, b| areas[*a].w.total_cmp(&areas[*b].w).then(b.cmp(a)));
+    let Some((x, y)) = at.filter(|_| areas.len() > 1) else { return most() };
+    // Its heading belongs to it as well.
+    let far = |r: &Rect| (x.clamp(r.x, r.right()) - x).abs() * 4.0 + (y.clamp(r.y, r.bottom()) - y).abs();
+    (0..areas.len()).min_by(|a, b| far(&areas[*a]).total_cmp(&far(&areas[*b])))
 }
 
 pub struct Surface {
@@ -862,6 +942,7 @@ impl Surface {
             self.old.push((was, Instant::now() + out));
         } else if sized || other || dirty & views::topics(what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;
+            self.swapped |= std::mem::take(&mut self.page.renumbered);
         }
         self.rect = r;
         Ok(())
@@ -878,9 +959,12 @@ impl Surface {
         }
         let mut next = Page::new(cx, &self.glass)?;
         next.paint(cx, &self.glass, &self.what, self.rect, false)?;
-        if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
-            b.resume(cx, &self.what, old.scroll)?;
+        for b in &mut next.bodies {
+            if let Some(old) = self.page.bodies.iter().find(|o| o.id == b.id) {
+                b.resume(cx, &self.what, old.scroll)?;
+            }
         }
+        next.left = std::mem::take(&mut self.page.left);
         std::mem::replace(&mut self.page, next).remove(&self.glass);
         Ok(())
     }
@@ -905,6 +989,86 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_wheel_turns_what_is_under_the_pointer() {
+        let (note, inbox, tasks) = (rect(18.0, 52.0, 880.0, 40.0), rect(26.0, 150.0, 544.0, 420.0), rect(600.0, 150.0, 290.0, 420.0));
+        let all = [inbox, tasks];
+        assert_eq!([turned(&all, Some((100.0, 300.0))), turned(&all, Some((700.0, 300.0)))], [Some(0), Some(1)]);
+        assert_eq!(turned(&all, Some((700.0, 120.0))), Some(1), "over its heading");
+        assert_eq!(turned(&all, None), Some(0), "the keyboard, without a focus: the widest");
+        assert_eq!(turned(&[note], Some((0.0, 900.0))), Some(0), "the only one, from anywhere");
+        assert_eq!(turned(&[note, inbox, tasks], Some((700.0, 70.0))), Some(0));
+        assert_eq!(turned(&[], Some((1.0, 1.0))), None);
+    }
+    #[test]
+    fn how_far_a_section_was_scrolled_belongs_to_it() {
+        use mantel_protocol::json;
+        use smooth_core::ext::{at, read, News};
+        use smooth_motion::{Speed, Style};
+        use windows::Win32::System::WinRT::*;
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Rc::new(Gfx::new().unwrap());
+        let lens = Lens::new(&gfx).unwrap();
+        let style = GlassStyle::new(&gfx, smooth_compose::glass::Backdrop::Solid, 1.0, 0.5).unwrap();
+        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let section = |id: &str, n: usize| {
+            let rows: Vec<_> = (0..n).map(|i| json!({ "part": "row", "id": format!("{i}"), "title": format!("{id} {i}"), "aside": "4:00 PM", "action": { "command": "x" } })).collect();
+            json!({ "part": "section", "id": id, "title": id, "main": id != "tasks", "parts": rows })
+        };
+        let show = |st: &mut State, main: serde_json::Value| {
+            st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+            st.ext.hear(News::Items("demo".into(), read(&json!({ "p": { "item": "panel", "title": "Mail", "parts": [main, section("tasks", 40)] } }))));
+        };
+        let what = What::Module(at("demo", "p"));
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let motion = Motion { style: Style::Calm, speed: Speed::Normal, reduced: true };
+        show(&mut st, section("inbox", 40));
+        let (w, h) = views::size(&st, &gfx.shared, ctx, &what);
+        let r = rect(0.0, 0.0, w, h);
+        fn cx<'a>(gfx: &'a Rc<Gfx>, st: &'a State, lens: &'a Lens, motion: Motion, ctx: Ctx) -> Cx<'a> {
+            Cx { gfx, st, motion, ctx, scale: 1.0, lens }
+        }
+        let mut s = Surface::new(&cx(&gfx, &st, &lens, motion, ctx), &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap();
+        let far = |s: &Surface| s.page.bodies.iter().map(|b| (b.id.clone(), b.scroll)).collect::<Vec<_>>();
+        let (inbox, tasks) = (s.page.bodies[0].area, s.page.bodies[1].area);
+        assert!(s.page.scroll(&cx(&gfx, &st, &lens, motion, ctx), &what, Some(inbox.center_point()), |_| 300.0).unwrap());
+        assert!(s.page.scroll(&cx(&gfx, &st, &lens, motion, ctx), &what, Some(tasks.center_point()), |_| 120.0).unwrap());
+        assert_eq!(far(&s), [("inbox".to_string(), 300.0), ("tasks".to_string(), 120.0)]);
+        // What is under the pointer is the row that is there now, and a place says in which part it is.
+        let (x, y) = (inbox.cx(), inbox.cy() + 7.0);
+        let place = s.page.hit(x, y).unwrap();
+        assert!(s.page.spot(place).unwrap().label.starts_with("inbox") && s.page.place(place).unwrap().contains(x, y) && s.page.in_view(place));
+        let (x, y) = (tasks.cx(), tasks.cy() + 7.0);
+        assert!(s.page.hit(x, y).and_then(|p| s.page.spot(p)).unwrap().label.starts_with("tasks"));
+        // Reading order: the heading, its list, then the other one.
+        let order: Vec<_> = s.page.order().iter().filter_map(|p| s.page.spot(*p)).map(|s| s.label.clone()).collect();
+        assert_eq!([&order[0], &order[1], &order[41], &order[42]], ["inbox", "inbox 0", "tasks", "tasks 0"]);
+        // Fewer or more items change nothing about that.
+        let all = u32::MAX;
+        show(&mut st, section("inbox", 39));
+        s.fill(&cx(&gfx, &st, &lens, motion, ctx), &what, r, all).unwrap();
+        assert_eq!(far(&s), [("inbox".to_string(), 300.0), ("tasks".to_string(), 120.0)]);
+        assert!(!s.swapped);
+        // A mail in its place begins at the top, and the way back leads to where the list was.
+        show(&mut st, section("mail:1", 30));
+        s.fill(&cx(&gfx, &st, &lens, motion, ctx), &what, r, all).unwrap();
+        assert_eq!(far(&s), [("mail:1".to_string(), 0.0), ("tasks".to_string(), 120.0)]);
+        assert!(std::mem::take(&mut s.swapped), "places have new numbers");
+        show(&mut st, section("inbox", 40));
+        s.fill(&cx(&gfx, &st, &lens, motion, ctx), &what, r, all).unwrap();
+        assert_eq!(far(&s), [("inbox".to_string(), 300.0), ("tasks".to_string(), 120.0)]);
+        // Other colours do not move anything.
+        s.redo(&cx(&gfx, &st, &lens, motion, ctx), &style).unwrap();
+        assert_eq!(far(&s), [("inbox".to_string(), 300.0), ("tasks".to_string(), 120.0)]);
+    }
+    #[test]
+    fn a_place_says_which_part_it_is_in() {
+        assert_eq!(Place::body(0, 7), Place::Body(7), "with one part the numbers are what they were");
+        assert_eq!((Place::body(3, 900).within(), Place::Chrome(4).within()), (Some((3, 900)), None));
+    }
     #[test]
     fn strips_meet_without_sharing_a_pixel() {
         for screen in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {

@@ -173,6 +173,16 @@ pub struct Run {
     pub screens: u32,
 }
 
+/// A place to find again when the numbers of places have changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Again {
+    /// The row with this title.
+    Title(Field),
+    /// The button of this day.
+    Day(u64),
+    Named(String),
+}
+
 pub struct App {
     pub gfx: Rc<Gfx>,
     pub st: State,
@@ -223,6 +233,10 @@ pub struct App {
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
     pub focus_name: String,
+    /// Where the keyboard goes on after the next repaint.
+    pub again: Option<Again>,
+    /// The title that is open was opened by the keyboard.
+    pub by_keys: bool,
     /// The last key pressed what has the focus, so the letter it makes is not for the field.
     pub key_used: bool,
     /// The panel was opened by pointing, so it leaves with the pointer and never takes the keyboard.
@@ -387,6 +401,8 @@ impl App {
             focus_tray: false,
             focus: None,
             focus_name: String::new(),
+            again: None,
+            by_keys: false,
             soft: false,
             before: 0,
             passing: None,
@@ -1296,6 +1312,7 @@ impl App {
                     return;
                 }
                 self.dirty |= bits(changed);
+                st.forget_parts();
                 let used = st.ext.pictures();
                 let found: Vec<_> = st.results.iter().map(|h| &h.icon).collect();
                 let keep = |k: &str, p: &str| used.contains(p) || found.iter().any(|i| matches!(i, IconRef::App(a) if a == k));
@@ -1321,15 +1338,33 @@ impl App {
                 let why = smooth_core::ext::said(&o);
                 let typed = st.typed_ended(&a, &o);
                 if let Some(f) = typed {
-                    if st.field == Some(f) && !st.drafts.contains_key(&f) {
-                        st.field = None;
+                    let title = matches!(f, Field::Part(_)) && st.written(f).is_none_or(|w| w.was.is_some());
+                    if !st.drafts.contains_key(&f) {
+                        if matches!(f, Field::Part(_)) && !title {
+                            // Empty again, for the next one.
+                            if st.field == Some(f) {
+                                st.drafts.insert(f, TextBox::default());
+                            }
+                        } else if st.field == Some(f) && !title {
+                            st.field = None;
+                        } else if st.field == Some(f) {
+                            self.leave_title(f);
+                        }
+                    } else if title && matches!(o, mantel_protocol::Outcome::Ok { .. }) && self.st.field != Some(f) {
+                        // It was changed once more while the first change was on its way.
+                        if let Some(a) = self.st.written_anew(f) {
+                            self.modules.ask(a, false);
+                        }
                     }
                     // What went wrong stands below it.
-                    self.reveal |= st.field == Some(f);
+                    self.reveal |= self.st.field == Some(f) && why.is_some();
                     self.dirty |= topic::EDIT;
                 }
                 // Next to the text, if that is in sight.
-                let there = typed.is_some_and(|f| self.st.asks(f).is_some()) && self.panel() == Some(&What::Home) && self.st.tab == Tab::Notes;
+                let there = typed.is_some_and(|f| match self.st.written(f) {
+                    Some(w) => self.panel() == Some(&What::Module(w.at.clone())) || self.panel() == Some(&What::Home) && self.st.tab == Tab::Module(w.at),
+                    None => self.st.asks(f).is_some() && self.panel() == Some(&What::Home) && self.st.tab == Tab::Notes,
+                });
                 let st = &mut self.st;
                 if let Some(why) = why.filter(|_| !there) {
                     let name = st.ext.name(&a.module);
@@ -2022,6 +2057,8 @@ impl App {
         self.shown.tip = None;
         self.st.monitor = monitor;
         self.focus = None;
+        self.st.over[1] = 0;
+        self.st.picking = None;
         self.set_field(None);
         if matches!(what, What::Settings(_)) {
             // Whoever chooses a page has done with searching.
@@ -2139,6 +2176,9 @@ impl App {
         self.set_field(None);
         self.forget_password();
         self.st.hearing = None;
+        self.st.picking = None;
+        self.st.over = [0; 2];
+        self.again = None;
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
             // However long that took, the bar comes first.

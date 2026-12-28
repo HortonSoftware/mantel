@@ -117,7 +117,7 @@ pub fn publish(a: &App) {
             let node = Node { id: group, parent: 0, name: crate::views::title(&a.st, &f.what), role: None, r: px(f.rect), value: 0.0, text: None, secret: false, hidden: false };
             out.nodes.push(node.clone());
             for p in f.page.order() {
-                let (Some(spot), Some(r)) = (f.page.spot(p), f.page.place(p)) else { continue };
+                let (Some(spot), Some(r)) = (f.page.spot(p).filter(|s| !s.rest), f.page.place(p)) else { continue };
                 let field = match spot.act {
                     Act::Field(x) => Some(x),
                     _ => None,
@@ -126,7 +126,7 @@ pub fn publish(a: &App) {
                 if field.is_some() && field == a.st.field {
                     out.focus = id;
                 }
-                let hidden = matches!(p, Place::Body(_)) && !f.page.in_view(r);
+                let hidden = !f.page.in_view(p);
                 out.nodes.push(Node {
                     id,
                     parent: group,
@@ -476,7 +476,7 @@ mod tests {
     fn numbers_lead_back_to_places() {
         let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i))).chain([Slot::Card(1), Slot::Card(MOST_CARDS)]);
         for s in slots {
-            for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900)] {
+            for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900), Place::body(3, 900)] {
                 // Windows takes 32 bits of it.
                 assert!(i32::try_from(encode(s, p)).is_ok());
                 assert_eq!(decode(encode(s, p)), Some((s, p)));

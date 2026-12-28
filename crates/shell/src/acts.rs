@@ -1,5 +1,5 @@
 //! Doing what was asked for.
-use crate::app::{App, Tick};
+use crate::app::{Again, App, Tick};
 use crate::jobs;
 use crate::overlay::{grows_from, panel_owner, Slot};
 use crate::state::*;
@@ -54,6 +54,11 @@ impl App {
         }
         // Found; the next thing is about something else.
         if self.st.at.take().is_some() {
+            self.dirty |= topic::VIEW;
+        }
+        // The month is there for one choice.
+        if let Some(p) = self.st.picking.take_if(|_| !matches!(a, Act::Pick(_))) {
+            self.keep_place(Again::Day(p.day));
             self.dirty |= topic::VIEW;
         }
         match self.st.for_both(a) {
@@ -383,6 +388,21 @@ impl App {
             }
             Act::Field(f) => self.set_field(Some(f)),
             Act::Submit(f) => self.submit(f),
+            Act::Write(f) => {
+                self.by_keys = self.focus.is_some();
+                self.show_focus(None);
+                self.st.write(f);
+                self.set_field(Some(f));
+                self.reveal = true;
+            }
+            Act::Pick(p) => {
+                if let (None, Some(was)) = (p, self.st.picking) {
+                    self.keep_place(Again::Day(was.day));
+                }
+                self.st.picking = p;
+                self.reveal |= p.is_some();
+                self.dirty |= topic::VIEW;
+            }
             Act::Result(i) => {
                 if let Some(h) = self.st.results.get(i).cloned() {
                     self.act(h.act, at);
@@ -791,7 +811,42 @@ impl App {
                     self.dirty |= topic::EDIT;
                 }
             }
+            Field::Part(_) if self.st.written(f).is_some_and(|w| w.was.is_some()) => {
+                self.save_title(f);
+                // Until it is saved, or once more if that fails, it stays open.
+                if self.st.sent.get(&f).is_none() {
+                    self.leave_title(f);
+                }
+            }
+            Field::Part(_) => {
+                if let Some(a) = self.st.send_typed(f) {
+                    self.modules.ask(a, false);
+                    self.dirty |= topic::EDIT;
+                }
+            }
             Field::Name | Field::Font | Field::Github | Field::Module => self.set_field(None),
+        }
+    }
+    fn save_title(&mut self, f: Field) {
+        if let Some(a) = self.st.written_anew(f) {
+            self.modules.ask(a, false);
+        }
+        self.dirty |= topic::EDIT;
+    }
+    /// The title of a row is a title again. Whoever came by the keyboard goes on from there.
+    pub fn leave_title(&mut self, f: Field) {
+        if self.st.field == Some(f) {
+            self.set_field(None);
+        }
+        if self.by_keys {
+            self.again = Some(Again::Title(f));
+        }
+        self.dirty |= topic::EDIT;
+    }
+    /// What is about to change moves the places around, so the keyboard looks for its own afterwards.
+    fn keep_place(&mut self, a: Again) {
+        if self.focus.is_some() {
+            self.again = Some(a);
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -816,6 +871,8 @@ impl App {
                     self.modules.ask(ask, false);
                 }
             }
+            // Only a title: a line for something new waits for Enter.
+            Field::Part(_) => self.save_title(f),
             _ => {}
         }
     }

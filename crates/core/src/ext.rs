@@ -589,6 +589,15 @@ impl Modules {
         let all = self.1.installed.iter().filter(|(_, m)| m.state == ModuleState::On);
         all.filter_map(|(id, m)| m.main().filter(|(_, on)| !on).map(|(s, _)| (id.as_str(), m, s)))
     }
+    /// Whatever has parts below each other: the panels, the tabs and what the grown pill shows.
+    pub fn pages(&self) -> impl Iterator<Item = (ItemRef, &[Part])> {
+        self.all().filter_map(|(r, i)| match i {
+            Item::Panel(p) => Some((r, &p.parts[..])),
+            Item::Tab(t) => Some((r, &t.parts[..])),
+            Item::Activity(a) => Some((r, &a.more[..])),
+            _ => None,
+        })
+    }
     /// All of them, dismissed or not; see [`crate::notices`].
     pub fn notices(&self) -> impl Iterator<Item = (ItemRef, &Notice)> {
         self.all().filter_map(|(r, i)| if let Item::Notice(n) = i { Some((r, n)) } else { None })
@@ -669,6 +678,26 @@ impl Modules {
     }
 }
 
+/// These parts and those within them: of sections, at the end of rows, and below what is written anew.
+pub fn flat(parts: &[Part]) -> Vec<&Part> {
+    fn add<'p>(parts: &'p [Part], out: &mut Vec<&'p Part>) {
+        for p in parts {
+            out.push(p);
+            match p {
+                Part::Section(s) => add(&s.parts, out),
+                Part::Row(r) => {
+                    add(&r.parts, out);
+                    r.edit.iter().for_each(|e| add(&e.parts, out));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = vec![];
+    add(parts, &mut out);
+    out
+}
+
 pub fn at(module: &str, item: &str) -> ItemRef {
     ItemRef { module: module.into(), item: item.into() }
 }
@@ -686,7 +715,9 @@ fn pictures<'a>(parts: &'a [Part], out: &mut std::collections::HashSet<&'a str>)
             Part::Row(r) => {
                 out.extend(r.icon.as_ref().and_then(path));
                 pictures(&r.parts, out);
+                r.edit.iter().for_each(|e| pictures(&e.parts, out));
             }
+            Part::Section(s) => pictures(&s.parts, out),
             _ => {}
         }
     }
@@ -704,6 +735,7 @@ fn runs(parts: &[Part], now: u64) -> Option<u64> {
             }
         }
         Part::Row(r) => runs(&r.parts, now),
+        Part::Section(s) => runs(&s.parts, now),
         _ => None,
     };
     parts.iter().filter_map(of).min()
@@ -924,6 +956,17 @@ mod tests {
         ] {
             assert_eq!(mark(&Mark::Picture(path.into())), good, "{path}");
         }
+    }
+
+    #[test]
+    fn what_is_in_a_section_counts_like_the_rest() {
+        let row = json!({ "part": "row", "id": "a", "title": "Ola", "icon": { "picture": "C:\\ola.png" }, "parts": [{ "part": "time", "since": 1000 }],
+            "edit": { "id": "a", "label": "Title", "text": "Ola", "action": { "command": "x" }, "parts": [{ "part": "day", "label": "Day", "action": { "command": "y" } }] } });
+        let m = with("demo", json!({ "p": { "item": "panel", "title": "P", "parts": [{ "part": "section", "id": "s", "title": "S", "parts": [row] }] } }));
+        assert!(m.pictures().contains(r"C:\ola.png"));
+        assert_eq!(m.runs(&[at("demo", "p")], false, 1500), Some(500));
+        let (_, parts) = m.pages().next().unwrap();
+        assert!(matches!(flat(parts)[..], [Part::Section(_), Part::Row(_), Part::Time { .. }, Part::Day { .. }]));
     }
 
     #[test]

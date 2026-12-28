@@ -85,8 +85,8 @@ pub fn topics(w: &What) -> u32 {
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | EXT_PILL,
         What::Island(I::Modules) | What::Widget(I::Modules) => EXT_ISLANDS | EXT_PANELS | ICONS,
-        What::Module(_) => EXT_PANELS | ICONS | VIEW,
-        What::Grown => EXT_PILL | EXT_PANELS | ICONS | VIEW,
+        What::Module(_) => EXT_PANELS | ICONS | VIEW | EDIT,
+        What::Grown => EXT_PILL | EXT_PANELS | ICONS | VIEW | EDIT,
         What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,

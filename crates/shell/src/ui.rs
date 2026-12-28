@@ -128,6 +128,10 @@ pub struct Spot {
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
     pub pic: Option<String>,
+    /// The row of a module that it belongs to, or 0. While the pointer or the keyboard is there, the row shows its buttons.
+    pub row: u64,
+    /// The rest of the place before it, such as the second line of a link. The keyboard passes over it.
+    pub rest: bool,
 }
 
 /// A picture that keeps its identity between redraws, so it can glide to its new place.
@@ -163,12 +167,23 @@ impl PartialEq for Drawn {
     }
 }
 
+/// A part that scrolls by itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pane {
+    /// How far it was scrolled belongs to this. Empty: to the place on the glass.
+    pub id: String,
+    pub area: Rect,
+    pub total: f32,
+}
+
 /// Everything a view declares besides what it paints.
 #[derive(Default, Clone)]
 pub struct Out {
     pub spots: Vec<Spot>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
+    /// The same for a view with several of them, side by side. `Ui::pane` says which one is painted.
+    pub panes: Vec<Pane>,
     /// What the scrolled part is a list of. Another one begins at the top.
     pub list: String,
     /// The first thing that was found, for a screen reader.
@@ -178,6 +193,8 @@ pub struct Out {
     pub ring: Option<(Rect, f32)>,
     /// What the page was opened for.
     pub goal: Option<Rect>,
+    /// Belongs to the field that is open: a click or the keyboard in here does not leave it.
+    pub around: Option<Rect>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
@@ -188,6 +205,12 @@ pub struct Out {
     /// Items of modules that can be seen here.
     pub items: Vec<mantel_protocol::message::ItemRef>,
 }
+impl Out {
+    /// All that scrolls, in the order in which it is painted.
+    pub fn scrolled(&self) -> Vec<Pane> {
+        self.body.iter().map(|(area, total)| Pane { id: String::new(), area: *area, total: *total }).chain(self.panes.iter().cloned()).collect()
+    }
+}
 
 pub struct Ui<'a, 'p> {
     pub p: &'a mut Painter<'p>,
@@ -195,6 +218,8 @@ pub struct Ui<'a, 'p> {
     pub c: Palette,
     pub out: Out,
     pub ctx: Ctx,
+    /// Which of the scrolled parts this is, while one of them is painted.
+    pub pane: usize,
 }
 
 /// What depends on the screen the view is on.
@@ -216,7 +241,7 @@ pub enum Kind {
 
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
-        Ui { p, st, c: st.pal, out: Out::default(), ctx }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, pane: 0 }
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
@@ -254,6 +279,8 @@ impl<'a, 'p> Ui<'a, 'p> {
             drag: None,
             take: None,
             pic: None,
+            row: 0,
+            rest: false,
         });
         self.out.spots.last_mut().unwrap()
     }

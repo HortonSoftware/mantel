@@ -365,6 +365,23 @@ pub fn long_date(d: crate::date::Date) -> String {
     let month = name(|c| &c.months, (d.m.max(1) as usize - 1) % 12);
     current().head().long_date.replace("{weekday}", weekday(d.weekday())).replace("{day}", &d.d.to_string()).replace("{month}", month)
 }
+/// The day as short as people say it: Today, Tomorrow, Mon, and `Dec 27` further away.
+pub fn day_name(d: crate::date::Date, today: crate::date::Date) -> String {
+    match d.days() - today.days() {
+        0 => tr("Today").into(),
+        1 => tr("Tomorrow").into(),
+        2..=6 => capital(weekday_short(d.weekday())),
+        _ => day_month(d),
+    }
+}
+/// `Dec 27`, `27. Dezember`: the long date without the day of the week.
+fn day_month(d: crate::date::Date) -> String {
+    let month = name(|c| &c.months, (d.m.max(1) as usize - 1) % 12);
+    // Only of English it is known that three letters are enough.
+    let month = if language_code() == "en" { &month[..3] } else { month };
+    let all = current().head().long_date.replace("{weekday}", "").replace("{day}", &d.d.to_string()).replace("{month}", month);
+    capital(all.trim_matches([' ', ',']))
+}
 
 pub fn span(secs: i64) -> String {
     duration_units(crate::date::span(secs))
@@ -400,6 +417,12 @@ mod tests {
         assert_eq!(language_code(), "en");
         assert!(!decimal_comma());
         assert_eq!(exact(90), "1m 30s");
+        let today = crate::date::Date::new(2026, 12, 24);
+        assert_eq!([0, 1, 2, 6, 7, -1].map(|n| day_name(today.add(n), today)), ["Today", "Tomorrow", "Sat", "Wed", "Dec 31", "Dec 23"]);
+        for (code, far) in [("de", "31. Dezember"), ("hu", "December 31."), ("es", "31 de diciembre"), ("ja", "12月31日")] {
+            set_language(code);
+            assert_eq!(day_name(today.add(7), today), far);
+        }
 
         set_language("pl");
         assert_eq!((0..7).map(|d| capital(weekday(d))).collect::<String>(), "PoniedziałekWtorekŚrodaCzwartekPiątekSobotaNiedziela");

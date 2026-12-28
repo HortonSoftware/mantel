@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb] [12h]`
+/// `what out.png [light] [en|pl|ru|…] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb] [12h] [screen=1280x720]`
 /// `cards` is the whole screen with a stack: `[cards=long,notice,,own] [with=settings-look] [solid] [open] [edge=top]`.
 /// With `items=<file>` the views `module`, `module-grown`, `modules` and `modules-low` show what a module would send, from a file with its
 /// `id`, `name` and `items`; the panel is the one called `panel`.
@@ -105,10 +105,11 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
         let out = args.get(1).cloned().unwrap_or("out.png".into());
+        let screen = val("screen").and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((1920.0, 1080.0));
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, scale)?;
+            let (w, h, px) = paint(&gfx, &st, &list, scale, screen)?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -237,6 +238,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     What::Start
                 }
             }
+        }
+        "module-inbox" | "module-mail" | "module-edit" => {
+            let panel = mail(st, name == "module-mail");
+            // The first row is as it is under the pointer.
+            st.over[0] = row_key(&panel, "inbox", "m2");
+            if name == "module-edit" {
+                let f = part_field(&panel, true, "t2");
+                st.write(f);
+                st.field = Some(f);
+                let due = smooth_core::ext::item::Action::with("due", serde_json::json!({ "id": "t2" }));
+                st.picking = Some(Picking { day: day_key(&panel.module, &due), month: st.today() });
+            }
+            What::Module(panel)
         }
         "settings-modules" | "settings-modules-off" | "settings-modules-menu" | "settings-modules-hear" => {
             if !name.ends_with("off") {
@@ -614,6 +628,67 @@ fn modules(st: &mut State) {
     (st.code, st.timer) = (None, None);
 }
 
+/// A made-up module with mail beside a day and its tasks. `open`: one of the mails is being read.
+fn mail(st: &mut State, open: bool) -> mantel_protocol::message::ItemRef {
+    use serde_json::json;
+    use smooth_core::ext::{at, read, News};
+    let act = |command: &str, id: &str| json!({ "command": command, "input": { "id": id } });
+    let button = |label: &str, glyph: &str, command: &str, id: &str| json!({ "part": "button", "label": label, "icon": { "glyph": glyph }, "action": act(command, id) });
+    let list = [
+        ("Ola", "Harbour plan", "Here is the plan for the new pier. Could you look at the second page before Friday?", "4:12 PM", true),
+        ("Per", "Keys for the boat house", "I left both sets with the harbour office. They close at five today.", "3:40 PM", true),
+        ("Tide tables", "Your tables for June", "High water on the first is at 6:20 AM. The whole month is in the file.", "1:05 PM", false),
+        ("The committee of the harbour association", "Minutes of the meeting in April and what was decided about the crane", "Thank you all for coming.", "11:30 AM", true),
+        ("Ola", "Re: Paint for the hull", "Blue it is. I will order four cans.", "9:02 AM", false),
+        ("Lighthouse Library", "A book you asked for is here", "We keep it for you until the end of next week.", "8:15 AM", false),
+        ("Per", "Photos from Sunday", "The one with the gulls is the best of them.", "Wed", false),
+        ("Rowing club", "Boats for the summer", "Please say which weekends you would like to have.", "Wed", false),
+        ("Ola", "Lunch on Thursday?", "The place at the second pier has opened again.", "Tue", false),
+        ("Tide tables", "Your tables for May", "High water on the first is at 5:48 AM.", "Mon", false),
+        ("Harbour office", "Your berth is paid", "Thank you. It is yours until the end of September.", "Mon", false),
+        ("Per", "Rope", "Twelve metres should do.", "May 8", false),
+    ];
+    let mails = list.iter().enumerate().map(|(i, (from, about, text, time, new))| {
+        let id = format!("m{}", i + 1);
+        json!({ "part": "row", "id": id, "title": from, "detail": about, "text": text, "aside": time, "strong": new, "action": act("read", &id),
+            "parts": [button("Archive", "archive", "archive", &id), button("Delete", "trash", "delete", &id)] })
+    });
+    let inbox = json!({ "part": "section", "id": "inbox", "title": "Inbox", "main": true, "parts": mails.collect::<Vec<_>>() });
+    let text = "Hello,\n\nhere is the plan for the new pier: harbour.example/plan. The second page has the part about the crane, and that is the one I am not sure about. If we move it ten metres to the west there is room for two more boats, but the path to the office gets longer.\n\nCould you look at it before Friday? Per has the old drawings, and there are photos of how it looked before the storm on the page of the association.\n\nThe rules for building near the water are long, but the short version is here: water.example/rules\n\nThank you, and see you on Friday\nOla";
+    let link = |words: &str, to: &str| {
+        let from = text.find(words).map_or(0, |i| text[..i].chars().count());
+        json!({ "from": from, "to": from + words.chars().count(), "link": to })
+    };
+    let links = [
+        link("harbour.example/plan", "https://harbour.example/plan"),
+        link("photos of how it looked before the storm on the page of the association", "https://association.example/photos"),
+        link("water.example/rules", "https://water.example/rules"),
+    ];
+    let one = json!({ "part": "section", "id": "mail:m1", "title": "Harbour plan", "main": true, "back": { "command": "inbox" }, "parts": [
+        { "part": "row", "id": "from", "title": "Ola", "detail": "ola@harbour.example", "aside": "4:12 PM", "parts": [] },
+        { "part": "prose", "text": text, "links": links },
+        { "part": "field", "id": "reply:m1", "label": "Reply to Ola", "action": act("reply", "m1") },
+        button("Archive", "archive", "archive", "m1"), button("Delete", "trash", "delete", "m1")
+    ] });
+    let task = |id: &str, title: &str, day: Option<&str>, detail: Option<&str>, on: bool| {
+        json!({ "part": "row", "id": id, "title": title, "aside": detail, "check": { "on": on, "action": act("tick", id) }, "edit": {
+            "id": id, "label": "Title", "text": title, "action": act("rename", id),
+            "parts": [{ "part": "day", "label": "Due", "day": day, "action": act("due", id) }, { "part": "button", "label": "Delete", "role": "danger", "action": act("remove", id) }] } })
+    };
+    let day = json!({ "part": "section", "id": "day", "title": "Today and tasks", "parts": [
+        { "part": "row", "id": "e1", "title": "Meeting on the pier", "detail": "5:00 PM to 6:00 PM", "action": act("event", "e1") },
+        { "part": "field", "id": "new", "label": "Add a task", "action": { "command": "add" } },
+        task("t1", "Look at the harbour plan", Some("2026-05-14"), Some("Today"), false),
+        task("t2", "Call Per about the keys", Some("2026-05-15"), Some("Tomorrow"), false),
+        task("t3", "Ask at the harbour office whether the berth can be longer", None, None, false),
+        task("t4", "Order paint", None, None, true)
+    ] });
+    let panel = json!({ "item": "panel", "title": "Mail and tasks", "parts": [if open { one } else { inbox }, day] });
+    st.ext.hear(News::On([("mail".to_string(), "Mail".to_string())].into()));
+    st.ext.hear(News::Items("mail".into(), read(&json!({ "panel": panel }))));
+    at("mail", "panel")
+}
+
 /// Made-up modules in every state that the settings can show. `few`: only so much that the shortcuts are in the picture.
 fn installed(st: &mut State, few: bool) {
     use serde_json::json;
@@ -804,9 +879,13 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                         views::draw(&mut ui, &what);
                         out = ui.out;
                     });
-                    if let Some((a, h)) = out.body {
-                        p.clip(a);
-                        p.inner(rect(a.x, a.y, a.w, h), |p| views::body(&mut Ui::new(p, &st, ctx), &what));
+                    for (i, a) in out.scrolled().into_iter().enumerate() {
+                        p.clip(a.area);
+                        p.inner(rect(a.area.x, a.area.y, a.area.w, a.total), |p| {
+                            let mut ui = Ui::new(p, &st, ctx);
+                            ui.pane = i;
+                            views::body(&mut ui, &what)
+                        });
                         p.unclip();
                     }
                 })?;
@@ -881,10 +960,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         for (_, r) in &out.thumbs {
             p.fill_gradient(*r, 9.0, &[(0.0, rgb(0x2b3350)), (1.0, rgb(0x10131f))], false);
         }
-        if let Some((r, h)) = out.body {
-            p.clip(r);
-            p.inner(rect(r.x, r.y, r.w, h), |p| {
+        for (i, a) in out.scrolled().into_iter().enumerate() {
+            p.clip(a.area);
+            p.inner(rect(a.area.x, a.area.y, a.area.w, a.total), |p| {
                 let mut ui = Ui::new(p, st, ctx);
+                ui.pane = i;
                 views::body(&mut ui, w);
                 let o = ui.out;
                 if let Some((r, q)) = o.ring {
@@ -899,11 +979,11 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32, screen: (f32, f32)) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { apps: 10, monitor: 1, w: screen.0, h: screen.1 };
     let (w, h) = match list.first() {
-        None => (1920.0, 130.0),
+        None => (screen.0, 130.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
             (s.0 + 80.0, s.1 + 80.0)

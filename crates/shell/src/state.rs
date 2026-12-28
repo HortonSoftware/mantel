@@ -6,8 +6,8 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
-use smooth_core::ext::item::{Action, Item, Items, Notice, NoticeButton, NoticeField, Urgency};
-use smooth_core::ext::{Ask, Modules};
+use smooth_core::ext::item::{Action, Item, Items, Notice, NoticeButton, NoticeField, Part, Urgency};
+use smooth_core::ext::{flat, Ask, Modules};
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::i18n::tr;
 use smooth_core::ics::Event;
@@ -160,6 +160,8 @@ pub enum Field {
     Module,
     /// What a button of a notice asks for; see [`typed`].
     Typed(u64),
+    /// A line to write in, or the title of a row, in what a module shows; see [`part_field`].
+    Part(u64),
 }
 
 /// The field of a button. Text that was begun belongs to what the module says it is for, and to nothing else.
@@ -168,6 +170,39 @@ pub fn typed(at: &ItemRef, f: &NoticeField) -> Field {
     let mut h = DefaultHasher::new();
     (&at.module, &at.item, &f.id).hash(&mut h);
     Field::Typed(h.finish())
+}
+/// The same for a field in a panel, and with `edit` for a title that is written anew.
+pub fn part_field(at: &ItemRef, edit: bool, id: &str) -> Field {
+    Field::Part(number(&(&at.module, &at.item, edit, id)))
+}
+fn number(of: &impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+/// Which day of a module this is. It has no id, but what it changes is said by its action.
+pub fn day_key(module: &str, a: &Action) -> u64 {
+    number(&(module, &a.command, a.input.to_string()))
+}
+/// A row in what a module shows, by the list it is in.
+pub fn row_key(at: &ItemRef, list: &str, id: &str) -> u64 {
+    number(&(&at.module, &at.item, list, id)).max(1)
+}
+/// A field in what a module shows.
+pub struct Written<'a> {
+    pub at: ItemRef,
+    pub label: &'a str,
+    pub action: &'a Action,
+    /// What was in it at first, if it is the title of a row.
+    pub was: Option<&'a str>,
+}
+/// The month that is open to choose a day of a module from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Picking {
+    pub day: u64,
+    /// Any day of it.
+    pub month: Date,
 }
 /// What became of the text of such a field.
 #[derive(Clone, Debug, Default)]
@@ -316,6 +351,10 @@ pub enum Act {
     StartCore,
     /// Type a new value for a setting of a module.
     EditSetting(String, String),
+    /// Write the title of a row anew.
+    Write(Field),
+    /// Open the month for a day, turn its pages, or close it.
+    Pick(Option<Picking>),
     /// The next keys are for this shortcut.
     Hear(String, String),
 }
@@ -548,6 +587,9 @@ pub struct State {
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub sent: BTreeMap<Field, Sent>,
+    pub picking: Option<Picking>,
+    /// The rows of modules where the pointer and the keyboard are, or 0.
+    pub over: [u64; 2],
     pub results: Vec<Hit>,
     pub looking: smooth_core::looking::Looking,
     /// The last files that came: with words that begin so, and with those letters somewhere else. The next letter chooses among them.
@@ -661,6 +703,8 @@ impl State {
             drafts: Default::default(),
             field: None,
             sent: Default::default(),
+            picking: None,
+            over: [0; 2],
             results: vec![],
             looking: Default::default(),
             near: vec![],
@@ -733,10 +777,77 @@ impl State {
         if text.is_empty() || self.sent.get(&f).is_some_and(|s| s.ask.is_some()) {
             return None;
         }
-        let (at, b) = self.asks(f)?;
-        let ask = Ask::with(&at.module, &b.label, &b.action, text.into());
+        let ask = match f {
+            Field::Part(_) => {
+                let w = self.written(f)?;
+                Ask::with(&w.at.module, w.label, w.action, text.into())
+            }
+            _ => {
+                let (at, b) = self.asks(f)?;
+                Ask::with(&at.module, &b.label, &b.action, text.into())
+            }
+        };
         self.sent.insert(f, Sent { ask: Some(ask.clone()), why: None });
         Some(ask)
+    }
+    /// The field in a panel or a tab, as long as there is one.
+    pub fn written(&self, f: Field) -> Option<Written<'_>> {
+        self.ext.pages().find_map(|(at, parts)| {
+            let (label, action, was) = flat(parts).into_iter().find_map(|p| match p {
+                Part::Field { id, label, action } if part_field(&at, false, id) == f => Some((label, action, None)),
+                Part::Row(r) => r.edit.as_ref().filter(|e| part_field(&at, true, &e.id) == f).map(|e| (&e.label, &e.action, Some(e.text.as_str()))),
+                _ => None,
+            })?;
+            Some(Written { at, label, action, was })
+        })
+    }
+    /// Whether the title of a row is open: somebody writes there, or it could not be saved.
+    pub fn writing(&self, f: Field) -> bool {
+        self.field == Some(f) || self.sent.get(&f).is_some_and(|s| s.why.is_some())
+    }
+    /// Opens the title of a row, with what was begun there or else as it is, to be replaced at once.
+    pub fn write(&mut self, f: Field) {
+        if self.draft(f).is_empty() {
+            let mut t = TextBox::new(self.written(f).and_then(|w| w.was).unwrap_or_default());
+            t.select_all();
+            self.drafts.insert(f, t);
+        }
+    }
+    /// The title goes back to what it was. What is on its way already cannot be taken back.
+    pub fn unwrite(&mut self, f: Field) {
+        if self.sent.get(&f).is_none_or(|s| s.ask.is_none()) {
+            self.sent.remove(&f);
+            self.drafts.remove(&f);
+        }
+    }
+    /// The title of a row is left, or Enter was pressed in it: what to ask for. Without anything new it is as it was.
+    pub fn written_anew(&mut self, f: Field) -> Option<Ask> {
+        let text = self.draft(f).trim().to_string();
+        let was = self.written(f)?.was?.trim().to_string();
+        if text.is_empty() || text == was {
+            self.unwrite(f);
+            return None;
+        }
+        self.send_typed(f)
+    }
+    /// The way back in what this shows, if a section of it has one.
+    pub fn way_back(&self, w: &What) -> Option<Ask> {
+        let at = match (w, &self.tab) {
+            (What::Module(at), _) | (What::Home, Tab::Module(at)) => at,
+            _ => return None,
+        };
+        let (_, parts) = self.ext.pages().find(|(r, _)| r == at)?;
+        parts.iter().find_map(|p| if let Part::Section(s) = p { s.back.as_ref() } else { None }).map(|a| Ask::new(&at.module, tr("Back"), a))
+    }
+    /// After new items: what was open there may be gone.
+    pub fn forget_parts(&mut self) {
+        if self.field.is_some_and(|f| matches!(f, Field::Part(_)) && self.written(f).is_none()) {
+            self.field = None;
+        }
+        let there = |k: u64| self.ext.pages().any(|(at, parts)| flat(parts).into_iter().any(|p| matches!(p, Part::Day { action, .. } if day_key(&at.module, action) == k)));
+        if self.picking.is_some_and(|p| !there(p.day)) {
+            self.picking = None;
+        }
     }
     /// A command has ended. Returns the field it came from.
     pub fn typed_ended(&mut self, ask: &Ask, o: &mantel_protocol::Outcome) -> Option<Field> {
@@ -772,8 +883,13 @@ impl State {
     }
     /// Notices go, and what was typed for them would stay for ever.
     pub fn forget_typed(&mut self) {
-        let gone: Vec<Field> = self.drafts.iter().filter(|(f, t)| matches!(f, Field::Typed(_)) && self.field != Some(**f) && t.is_empty()).map(|(f, _)| *f).collect();
-        let left: Vec<Field> = self.drafts.keys().filter(|f| matches!(f, Field::Typed(_)) && self.field != Some(**f) && !gone.contains(f) && self.asks(**f).is_none()).copied().collect();
+        let gone: Vec<Field> = self.drafts.iter().filter(|(f, t)| matches!(f, Field::Typed(_) | Field::Part(_)) && self.field != Some(**f) && t.is_empty()).map(|(f, _)| *f).collect();
+        let left: Vec<Field> = self
+            .drafts
+            .keys()
+            .filter(|f| matches!(f, Field::Typed(_) | Field::Part(_)) && self.field != Some(**f) && !gone.contains(f) && self.asks(**f).is_none() && self.written(**f).is_none())
+            .copied()
+            .collect();
         let over = left.len().saturating_sub(BEGUN);
         for f in gone.into_iter().chain(left.into_iter().take(over)) {
             self.drafts.remove(&f);
@@ -1436,6 +1552,72 @@ mod tests {
         (0..60).for_each(|i| drop(st.drafts.insert(Field::Typed(i), TextBox::new(if i < 5 { "" } else { "x" }))));
         st.forget_typed();
         assert!(st.drafts.len() == BEGUN + 1 && st.drafts.contains_key(&f));
+    }
+    #[test]
+    fn a_title_and_a_new_line_are_sent_once_and_kept_when_that_fails() {
+        use mantel_protocol::{json, Outcome};
+        use smooth_core::ext::{at, read, News};
+        let mut st = State::new(Default::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let panel = |title: &str, back: bool| {
+            let row = json!({ "part": "row", "id": "t1", "title": title, "edit": { "id": "t1", "label": "Title", "text": title, "action": { "command": "rename", "input": { "id": "t1" } },
+                "parts": [{ "part": "day", "label": "Due", "action": { "command": "due" } }] } });
+            let mut tasks = json!({ "part": "section", "id": "tasks", "title": "Tasks", "parts": [{ "part": "field", "id": "new", "label": "Add a task", "action": { "command": "add" } }, row] });
+            if back {
+                tasks["back"] = json!({ "command": "back" });
+            }
+            read(&json!({ "p": { "item": "panel", "title": "Day", "parts": [tasks] } }))
+        };
+        st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+        st.ext.hear(News::Items("demo".into(), panel("Harbour plan", false)));
+        let p = at("demo", "p");
+        let (title, new) = (part_field(&p, true, "t1"), part_field(&p, false, "new"));
+
+        // The title: nothing new is nothing to send.
+        st.field = Some(title);
+        st.write(title);
+        assert!(st.draft(title) == "Harbour plan" && st.drafts[&title].selected() == "Harbour plan" && st.writing(title));
+        assert!(st.written_anew(title).is_none() && !st.drafts.contains_key(&title));
+        st.write(title);
+        st.drafts.insert(title, TextBox::new("  "));
+        assert!(st.written_anew(title).is_none() && !st.drafts.contains_key(&title), "a title cannot be empty");
+        st.drafts.insert(title, TextBox::new("Harbour plan, new"));
+        // New items come while somebody writes. It belongs to the id.
+        st.ext.hear(News::Items("demo".into(), panel("Harbour plan", true)));
+        st.forget_parts();
+        assert!(st.field == Some(title) && st.draft(title) == "Harbour plan, new");
+        let ask = st.written_anew(title).unwrap();
+        assert_eq!((ask.command.as_str(), &ask.input), ("rename", &json!({ "id": "t1", "value": "Harbour plan, new" })));
+        assert!(st.written_anew(title).is_none() && st.draft(title) == "Harbour plan, new", "it is on its way");
+        st.field = None;
+        assert!(!st.writing(title));
+        assert_eq!(st.typed_ended(&ask, &Outcome::unavailable("No network.")), Some(title));
+        assert!(st.writing(title) && st.sent[&title].why.is_some() && st.draft(title) == "Harbour plan, new", "open again, with the reason");
+        let again = st.written_anew(title).unwrap();
+        st.typed_ended(&again, &Outcome::ok(json!(null)));
+        assert!(!st.writing(title) && st.sent.is_empty() && !st.drafts.contains_key(&title));
+
+        // The line for something new.
+        st.field = Some(new);
+        assert!(st.send_typed(new).is_none());
+        st.drafts.insert(new, TextBox::new("Call Per"));
+        let ask = st.send_typed(new).unwrap();
+        assert!(ask.command == "add" && ask.label == "Add a task" && st.send_typed(new).is_none());
+        st.typed_ended(&ask, &Outcome::unavailable("No network."));
+        assert!(st.draft(new) == "Call Per" && st.sent[&new].why.is_some());
+        let ask = st.send_typed(new).unwrap();
+        st.typed_ended(&ask, &Outcome::ok(json!(null)));
+        assert_eq!(st.draft(new), "");
+
+        // The way back, and what goes with its row.
+        assert_eq!(st.way_back(&What::Module(p.clone())).unwrap().command, "back");
+        assert!(st.way_back(&What::Home).is_none());
+        let day = day_key("demo", &Action::new("due"));
+        (st.field, st.picking) = (Some(title), Some(Picking { day, month: st.today() }));
+        st.forget_parts();
+        assert!(st.picking.is_some());
+        st.ext.hear(News::Items("demo".into(), read(&json!({ "p": { "item": "panel", "title": "Day", "parts": [] } }))));
+        st.forget_parts();
+        assert!(st.picking.is_none() && st.field.is_none() && st.way_back(&What::Module(p)).is_none());
     }
     #[test]
     fn a_notice_stays_while_somebody_types_there() {

@@ -1,6 +1,6 @@
 //! The mouse and the keyboard.
 use crate::acts::At;
-use crate::app::{App, Tick};
+use crate::app::{Again, App, Tick};
 use crate::overlay::{Cargo, Panel, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke};
@@ -259,6 +259,7 @@ impl App {
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
+        self.over_row(0, spot.as_ref().map_or(0, |s| s.row));
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
         if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
@@ -272,6 +273,13 @@ impl App {
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
     }
 
+    /// The pointer or the keyboard is on this row of a module now, which shows its buttons then.
+    fn over_row(&mut self, by: usize, row: u64) {
+        if self.st.over[by] != row {
+            self.st.over[by] = row;
+            self.dirty |= topic::EXT_PANELS | topic::EXT_TABS;
+        }
+    }
     /// Tooltips, and pictures of an app's windows when pointing at it.
     fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
         self.hide_tip();
@@ -369,8 +377,11 @@ impl App {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
-            } else {
+            } else if !self.screens[n].surface(slot).is_some_and(|s| s.page.around(x - s.rect.x, y - s.rect.y)) {
                 self.set_field(self.home_field());
+                if self.st.picking.take().is_some() {
+                    self.dirty |= topic::VIEW;
+                }
             }
             return;
         };
@@ -452,6 +463,11 @@ impl App {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
+                // A click elsewhere saves the title that is open. Not before now, or the places would have moved under the pointer.
+                let beside = self.screens[n].surface(slot).is_some_and(|s| s.page.beside(place));
+                if matches!(self.st.field, Some(Field::Part(_))) && !beside {
+                    self.set_field(None);
+                }
                 match button {
                     Button::Left => self.act(spot.act, at),
                     Button::Right => {
@@ -635,11 +651,29 @@ impl App {
         }
         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
             let what = s.what.clone();
-            s.page.scroll(cx, &what, -delta as f32 / 120.0 * NOTCH)
+            let at = (x - s.rect.x, y - s.rect.y);
+            s.page.scroll(cx, &what, Some(at), |_| -delta as f32 / 120.0 * NOTCH)
         });
         self.hover = None;
         self.point(n, Some((x, y)));
         self.point_clip();
+    }
+    /// The keyboard scrolls the part it is in, or else the one under the pointer. `false` if there is nothing to scroll.
+    fn page(&mut self, by: impl FnOnce(f32) -> f32) -> bool {
+        let Some((n, slot)) = self.front() else { return false };
+        let input = self.screens[n].input;
+        let focus = self.focus.filter(|f| (f.0, f.1) == (input, slot)).map(|f| f.2);
+        let pointer = self.pointer.filter(|p| p.0 == input).map(|p| (p.1, p.2));
+        let done = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+            let what = s.what.clone();
+            let at = focus.and_then(|p| s.page.place(p)).map(|r| r.center_point()).or(pointer.and_then(|(x, y)| s.local(x, y)));
+            s.page.scroll(cx, &what, at, by)
+        });
+        if let Some((x, y)) = pointer {
+            self.hover = None;
+            self.point(n, Some((x, y)));
+        }
+        matches!(done, Some(Ok(true)))
     }
     /// One program louder or quieter. One without sound does nothing. Its icon shows the level once the sound has it: `Msg::Sound`.
     fn app_volume(&mut self, id: String, delta: i32) {
@@ -852,7 +886,16 @@ impl App {
                         self.set_field(None);
                         self.dirty |= topic::VIEW;
                     }
-                    _ => self.close(true),
+                    _ if self.st.picking.is_some() => self.act(Act::Pick(None), self.keyboard()),
+                    Some(f) if self.st.written(f).is_some_and(|w| w.was.is_some()) => {
+                        self.st.unwrite(f);
+                        self.leave_title(f);
+                    }
+                    _ => match self.panel().and_then(|w| self.st.way_back(w)) {
+                        // One step back, before the panel goes.
+                        Some(a) => self.act(Act::Ask(a), self.keyboard()),
+                        None => self.close(true),
+                    },
                 }
                 return;
             }
@@ -895,6 +938,10 @@ impl App {
                 self.key_used = true;
                 return self.press_focus(false);
             }
+            VK_PRIOR | VK_NEXT if !menu && self.of_module() => {
+                self.page(|h| (h - NOTCH / 2.0).max(NOTCH) * if k == VK_PRIOR { -1.0 } else { 1.0 });
+                return;
+            }
             VK_APPS | VK_F10 if (k == VK_APPS || shift) && !menu => return self.press_focus(true),
             _ => {}
         }
@@ -914,6 +961,10 @@ impl App {
             VK_DOWN => self.go(0.0, 1.0),
             _ => {}
         }
+    }
+    /// Whether the open panel shows what a module has to say.
+    fn of_module(&self) -> bool {
+        matches!((self.panel(), &self.st.tab), (Some(What::Module(_)), _) | (Some(What::Home), Tab::Module(_)))
     }
     /// Takes the keys that a shortcut waits for. Those that another program has registered never come here.
     fn hear(&mut self, k: VIRTUAL_KEY) -> bool {
@@ -991,6 +1042,9 @@ impl App {
             .min_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((p, _)) = best {
             self.focus_on(n, slot, p);
+        } else if dy != 0.0 && self.of_module() {
+            // Below the last button there may be more to read.
+            self.page(|_| dy * NOTCH);
         }
     }
     fn focus_on(&mut self, n: usize, slot: Slot, p: Place) {
@@ -1001,7 +1055,12 @@ impl App {
             self.set_field(Some(f));
             return;
         }
-        if self.st.field.is_some() && self.st.field != self.home_field() {
+        let beside = self.screens[n].surface(slot).is_some_and(|s| s.page.beside(p));
+        if self.st.field.is_some() && self.st.field != self.home_field() && !beside {
+            if matches!(self.st.field, Some(Field::Part(_))) {
+                // The title closes, and what is below it moves up.
+                self.again = self.screens[n].spot(slot, p).map(|s| Again::Named(s.0.label.clone()));
+            }
             self.set_field(None);
         }
         self.show_focus(Some((self.screens[n].input, slot, p)));
@@ -1016,12 +1075,14 @@ impl App {
             }
         }
         self.focus = f;
+        let mut row = 0;
         if let Some((w, slot, p)) = f {
             if let Some(n) = self.index(w) {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.focus(cx, &s.what.clone(), Some(p)));
-                self.focus_name = self.screens[n].spot(slot, p).map(|s| s.0.label.clone()).unwrap_or_default();
+                (self.focus_name, row) = self.screens[n].spot(slot, p).map(|s| (s.0.label.clone(), s.0.row)).unwrap_or_default();
             }
         }
+        self.over_row(1, row);
         crate::uia::focused(self);
     }
     fn press_focus(&mut self, menu: bool) {
@@ -1055,6 +1116,21 @@ impl App {
         }
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
             self.hover = None;
+        }
+        if let Some(a) = self.again.take() {
+            if let Some((n, slot)) = self.front() {
+                let found = self.screens[n].surface(slot).and_then(|s| {
+                    let is = |act: &Act, label: &str| match (&a, act) {
+                        (Again::Title(f), Act::Write(g)) => f == g,
+                        (Again::Day(d), Act::Pick(Some(p))) => p.day == *d,
+                        (Again::Named(name), _) => name == label,
+                        _ => false,
+                    };
+                    s.page.stops().into_iter().find(|p| s.page.spot(*p).is_some_and(|s| is(&s.act, &s.label)))
+                });
+                let to = found.map(|p| (self.screens[n].input, slot, p));
+                self.show_focus(to);
+            }
         }
         if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
             if let Some((n, slot)) = self.front() {
