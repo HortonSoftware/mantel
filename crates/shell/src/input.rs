@@ -244,6 +244,9 @@ impl App {
             if let (true, Some((x, _))) = (over_apps, at) {
                 self.screens[n].lens_to(x);
             }
+            // The mouse may have come to where a finger was, and only the mouse shows the buttons there.
+            let row = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map_or(0, |s| s.0.row);
+            self.pointed(row);
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
@@ -283,11 +286,9 @@ impl App {
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
     }
 
-    /// The pointer is on this row now. A finger shows no buttons: they would come up under it and take the tap that was for the row.
+    /// The pointer is on this row now.
     fn pointed(&mut self, row: u64) {
-        if !self.finger || row == 0 {
-            self.over_row(0, row);
-        }
+        self.over_row(0, shows(self.finger, row, self.st.over[0]));
     }
     /// The pointer or the keyboard is on this row of a module now, which shows its buttons then.
     fn over_row(&mut self, by: usize, row: u64) {
@@ -394,7 +395,7 @@ impl App {
             // On an empty part of the bar the right button still means the bar's menu.
             if self.is_island(n, slot) && button == Button::Right {
                 self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
-            } else if !self.screens[n].surface(slot).is_some_and(|s| s.page.around(x - s.rect.x, y - s.rect.y)) {
+            } else if leaves(slot, self.screens[n].surface(slot).is_some_and(|s| s.page.around(x - s.rect.x, y - s.rect.y))) {
                 self.set_field(self.home_field());
                 if self.st.picking.take().is_some() {
                     self.dirty |= topic::VIEW;
@@ -1491,9 +1492,19 @@ fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<P
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
 
-/// Whether going to a place leaves the title that is open. A question about it, or any other menu, does not: it may be answered with no.
+/// Whether going to a place, or a click beside all of them, leaves the title that is open. A question about it, or any other menu,
+/// does not: it may be answered with no.
 fn leaves(slot: Slot, beside: bool) -> bool {
     slot != Slot::Menu && !beside
+}
+/// Which row shows its buttons when the pointer is on `row`; `now`: the one that does so far. A finger brings up none: they would come
+/// up under it and take the tap that was for the row. Those that are there already stay for it.
+fn shows(finger: bool, row: u64, now: u64) -> u64 {
+    if finger && row != now {
+        0
+    } else {
+        row
+    }
 }
 /// Whether what is under the pointer now came up while the button was down: a button of the row that was pressed, which only shows
 /// under the pointer. The click is still for the row then. `within`: it is still on what was pressed.
@@ -1608,6 +1619,12 @@ mod tests {
     fn a_question_does_not_leave_the_title_it_is_about() {
         assert!(leaves(Slot::Pop, false) && !leaves(Slot::Pop, true));
         assert!(!leaves(Slot::Menu, false));
+    }
+    #[test]
+    fn a_finger_brings_up_no_buttons_and_the_mouse_does() {
+        assert_eq!([shows(true, 7, 0), shows(true, 7, 8), shows(true, 0, 8)], [0; 3]);
+        assert_eq!(shows(true, 7, 7), 7, "it can touch what is there");
+        assert_eq!([shows(false, 7, 0), shows(false, 7, 8), shows(false, 0, 8)], [7, 7, 0], "also where the finger was before");
     }
     #[test]
     fn a_click_is_for_the_row_when_its_buttons_come_up_under_it() {
