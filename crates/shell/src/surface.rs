@@ -1,12 +1,13 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::footing::Stop;
+use crate::paper::{self, Sheet, Stage};
 use crate::state::{Field, State, What};
 use crate::ui::Role;
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Pane, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, SoftView, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
@@ -77,6 +78,7 @@ struct Body {
     clip: ContainerVisual,
     scroller: ContainerVisual,
     strips: BTreeMap<i32, Layer>,
+    page: Option<Hung>,
     hover: Frame,
     ring: Option<Frame>,
     focus: Option<Frame>,
@@ -89,6 +91,33 @@ struct Body {
     id: String,
     /// Which of them it is.
     no: usize,
+}
+
+/// The page of a mail in a list.
+struct Hung {
+    page: ContainerVisual,
+    /// In pixels.
+    r: Rect,
+    /// It hangs in this, out of the tree, and is seen through the other.
+    inside: ContainerVisual,
+    shown: SoftView,
+}
+impl Hung {
+    fn has_it(&self) -> bool {
+        self.page.Parent().is_ok_and(|p| self.inside.cast::<Visual>().is_ok_and(|i| p.cast::<Visual>().is_ok_and(|p| p == i)))
+    }
+}
+/// A visual that goes takes everything in it with it, for good, and the page may be seen again.
+impl Drop for Body {
+    fn drop(&mut self) {
+        self.unhang();
+    }
+}
+impl Drop for Page {
+    fn drop(&mut self) {
+        // Before what they hang in.
+        self.bodies.clear();
+    }
 }
 
 impl Body {
@@ -110,7 +139,7 @@ impl Body {
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), id, no })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), page: None, hover, ring: None, focus: None, caret: None, thumb, area, total, scroll: 0.0, out: Out::default(), id, no })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -154,6 +183,7 @@ impl Body {
                 kids.InsertAtBottom(&l.visual)?;
             }
         }
+        self.hang(cx)?;
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -184,6 +214,48 @@ impl Body {
             }
         }
         Ok(())
+    }
+    /// The page goes below what moves. What is painted has nothing in its place.
+    fn hang(&mut self, cx: &Cx) -> Result<()> {
+        let k = cx.scale;
+        let want = self.out.page.as_ref().and_then(|s| {
+            let p = cx.st.paper.as_ref().filter(|p| p.key == s.key && p.stage != Stage::Failed)?;
+            Some((p.visual.clone(), px(s.r, k)))
+        });
+        if want.as_ref().map(|w| &w.0) != self.page.as_ref().map(|p| &p.page) {
+            self.unhang();
+        }
+        let Some((v, r)) = want else { return Ok(()) };
+        if self.page.is_none() {
+            // The list that was here before may still have it.
+            if let Ok(p) = v.Parent() {
+                p.Children()?.Remove(&v)?;
+            }
+            let inside = cx.gfx.compositor.CreateContainerVisual()?;
+            inside.Children()?.InsertAtTop(&v)?;
+            let shown = SoftView::new(cx.gfx, &inside, &self.scroller.cast()?, (self.area.w * k, self.area.h * k), self.total * k, 26.0 * k)?;
+            self.clip.Children()?.InsertBelow(&shown.visual, &self.scroller)?;
+            self.page = Some(Hung { page: v, r: Rect::default(), inside, shown });
+        }
+        let Some(h) = self.page.as_mut().filter(|h| h.r != r) else { return Ok(()) };
+        h.shown.place(&h.page.cast()?, r, (paper::RADIUS * k).min(r.h / 2.0))?;
+        h.r = r;
+        Ok(())
+    }
+    fn unhang(&mut self) {
+        let Some(h) = self.page.take() else { return };
+        let _ = self.clip.Children().and_then(|c| c.Remove(&h.shown.visual));
+        // Another list may have it by now.
+        if h.has_it() {
+            let _ = h.page.StopAnimation(h!("Offset"));
+            let _ = h.inside.Children().and_then(|c| c.Remove(&h.page));
+        }
+    }
+    /// What the eye holds on to when a page above or below gets another size: the first row in sight, or the last one before that.
+    fn anchor(&self) -> Option<(u64, f32)> {
+        let rows = || self.out.spots.iter().filter(|s| s.row != 0).map(|s| (s.row, s.r.y));
+        let seen = self.scroll - 1.0..self.scroll + self.area.h;
+        rows().find(|r| seen.contains(&r.1)).or_else(|| rows().filter(|r| r.1 < seen.start).last())
     }
     /// Scroll no further than it takes to see all of `r`.
     fn show(&mut self, cx: &Cx, w: &What, r: Rect) -> Result<()> {
@@ -368,6 +440,7 @@ impl Page {
                 }
                 old => {
                     let mut b = Body::new(cx, &self.root, pane, no)?;
+                    let hold = old.as_ref().filter(|o| !swap && !other && (o.out.page.is_some() || cx.st.paper.is_some())).and_then(|o| Some((o.anchor()?, o.scroll, o.out.page.is_some())));
                     if swap || had && old.is_none() {
                         fresh = true;
                         fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
@@ -389,6 +462,13 @@ impl Page {
                     }
                     // It must be in its place before it is seen for the first time.
                     b.mark(k, None)?;
+                    if let Some(((row, y), from, paged)) = hold {
+                        b.paint(cx, w, true)?;
+                        let now = b.out.spots.iter().find(|s| s.row == row).map(|s| s.r.y).filter(|_| paged || b.out.page.is_some());
+                        if let Some(to) = now.map(|now| (from + now - y).clamp(0.0, b.limit())).filter(|to| *to != b.scroll) {
+                            b.resume(cx, w, to)?;
+                        }
+                    }
                     b
                 }
             };
@@ -651,7 +731,7 @@ impl Page {
         }
         let time = cx.motion.bloom();
         let Some(((x, y), (r, q))) = at.zip(self.spot(p).and_then(|s| Some((s.r, s.glow?)))).filter(|_| !time.is_zero()) else { return Ok(()) };
-        let c = cx.st.pal.glow;
+        let c = self.glow(cx, p);
         let light = c.alpha((c.a * 3.2).min(0.5));
         // Above what is painted, below what moves.
         let (host, above, x, y): (_, Visual, _, _) = match self.body(p) {
@@ -664,6 +744,14 @@ impl Page {
         Ok(())
     }
 
+    /// What lights up under the pointer there.
+    fn glow(&self, cx: &Cx, p: Place) -> Color {
+        if self.spot(p).is_some_and(|s| s.paper) {
+            paper::GLOW
+        } else {
+            cx.st.pal.glow
+        }
+    }
     pub fn levels(&self, v: &[f32; 5], time: Duration) {
         if let Some(w) = &self.wave {
             let _ = w.2.set(v, time);
@@ -680,6 +768,10 @@ impl Page {
             return on(&b.out.spots, bx, by).map(|i| Place::body(b.no, i));
         }
         on(&self.out.spots, x, y).map(Place::Chrome)
+    }
+    /// The page of a mail on it.
+    pub fn sheet(&self) -> Option<&Sheet> {
+        self.bodies.iter().find_map(|b| b.out.page.as_ref())
     }
     /// The scrolled part with this place.
     fn body(&self, p: Place) -> Option<&Body> {
@@ -770,6 +862,7 @@ impl Page {
             Some((p, r, q)) => {
                 if let Some(b) = self.body(p) {
                     let r = px(r, k);
+                    b.hover.color(cx.gfx, self.glow(cx, p))?;
                     b.hover.go(r, q * k, near(&b.hover, r), time)?;
                     body = Some(b.no);
                 }
@@ -790,6 +883,7 @@ impl Page {
         self.bodies.iter().filter_map(|b| b.focus.as_ref()).try_for_each(|f| f.hide(Duration::ZERO))?;
         let Some((p, r, q)) = p.and_then(|p| self.spot(p).map(|s| (p, s.r, s.glow.unwrap_or(10.0)))) else { return Ok(()) };
         let k = cx.scale;
+        let col = if self.spot(p).is_some_and(|s| s.paper) { paper::RING } else { cx.st.pal.text };
         let make = |w: f32, h: f32| Frame::new(cx.gfx, (w, h), (2.0 * k).round(), cx.st.pal.text);
         match p {
             Place::Chrome(_) => {
@@ -807,7 +901,9 @@ impl Page {
                     b.scroller.Children()?.InsertAtTop(&f.visual)?;
                     b.focus = Some(f);
                 }
-                b.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)?;
+                let f = b.focus.as_ref().unwrap();
+                f.color(cx.gfx, col)?;
+                f.go(px(r, k), q * k, None, Duration::ZERO)?;
                 b.show(cx, w, r)
             }
         }
@@ -878,9 +974,10 @@ pub struct Surface {
     key: views::Key,
     /// The list under the chrome changed since anyone asked: places have new numbers.
     pub swapped: bool,
-    pub glass: Glass,
+    // Before the glass they are in: see `Drop for Body`.
     pub page: Page,
     old: Vec<(Page, Instant)>,
+    pub glass: Glass,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
 }
@@ -1073,6 +1170,106 @@ mod tests {
         // Other colours do not move anything.
         s.redo(&cx(&gfx, &st, &lens, motion, ctx), &style).unwrap();
         assert_eq!(far(&s), [("inbox".to_string(), 300.0), ("tasks".to_string(), 120.0)]);
+    }
+    #[test]
+    fn a_page_stays_in_its_place() {
+        use crate::paper::{Key, Paper};
+        use mantel_protocol::item::Action;
+        use mantel_protocol::json;
+        use smooth_core::ext::{at, read, News};
+        use smooth_core::page::{Link, Look};
+        use smooth_motion::{Speed, Style};
+        use windows::Win32::System::WinRT::*;
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Rc::new(Gfx::new().unwrap());
+        let lens = Lens::new(&gfx).unwrap();
+        let style = GlassStyle::new(&gfx, smooth_compose::glass::Backdrop::Solid, 1.5, 0.5).unwrap();
+        let mut st = State::new(Default::default(), smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        // Three mails, two of them open. The page belongs to the one with this id, the other shows its text.
+        let show = |st: &mut State, paged: &str| {
+            let page = |id: &str| (id == paged).then(|| json!({ "command": "read_page", "input": { "id": id } }));
+            let head = |id: &str| json!({ "part": "row", "id": id, "title": id, "aside": "4:00 PM", "action": { "command": "unfold", "input": { "id": id } } });
+            let text = |id: &str| json!({ "part": "prose", "text": "Words about the tide.\n".repeat(60), "page": page(id) });
+            let main =
+                json!({ "part": "section", "id": "mail:1", "title": "Harbour plan", "main": true, "back": { "command": "back" }, "parts": [head("a"), text("a"), head("b"), text("b"), head("c")] });
+            st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+            st.ext.hear(News::Items("demo".into(), read(&json!({ "p": { "item": "panel", "title": "Mail", "parts": [main, { "part": "section", "id": "day", "title": "Today", "parts": [] }] } }))));
+        };
+        let key = |id: &str| Key { module: "demo".into(), page: Action::with("read_page", json!({ "id": id })) };
+        let look = |high: f32| {
+            Stage::There(Look {
+                high,
+                cut: false,
+                links: vec![Link { link: "https://harbour.example/".into(), site: "harbour.example".into(), label: "Plan".into(), spots: vec![rect(10.0, 20.0, 60.0, 18.0)] }],
+            })
+        };
+        let what = What::Module(at("demo", "p"));
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1280.0, h: 720.0 };
+        let motion = Motion { style: Style::Calm, speed: Speed::Normal, reduced: true };
+        fn cx<'a>(gfx: &'a Rc<Gfx>, st: &'a State, lens: &'a Lens, motion: Motion, ctx: Ctx) -> Cx<'a> {
+            Cx { gfx, st, motion, ctx, scale: 1.5, lens }
+        }
+        show(&mut st, "a");
+        let (w, h) = views::size(&st, &gfx.shared, ctx, &what);
+        let r = rect(0.0, 0.0, w, h);
+        let mut s = Surface::new(&cx(&gfx, &st, &lens, motion, ctx), &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap();
+        let fill = |s: &mut Surface, st: &State| s.fill(&cx(&gfx, st, &lens, motion, ctx), &what, r, u32::MAX).unwrap();
+        let row = |s: &Surface, id: &str| {
+            let b = &s.page.bodies[0];
+            b.on_page(b.out.spots.iter().find(|s| s.label == id).unwrap().r).y
+        };
+        let hangs = |s: &Surface, v: &ContainerVisual| s.page.bodies[0].page.as_ref().is_some_and(|h| h.page == *v && h.has_it());
+        // Asked for before it is painted there. The room for it comes with it.
+        assert!(s.page.sheet().is_some_and(|p| p.key == key("a") && p.r.w == 528.0) && s.page.bodies[0].page.is_none());
+        let paper = Paper::made(&gfx, key("a"), Stage::Loading(0.0));
+        let first = paper.visual.clone();
+        st.paper = Some(paper);
+        fill(&mut s, &st);
+        assert!(hangs(&s, &first));
+        let head = row(&s, "a");
+        st.paper.as_mut().unwrap().stage = look(2000.0);
+        fill(&mut s, &st);
+        let b = &s.page.bodies[0];
+        let sheet = b.out.page.as_ref().unwrap().r;
+        assert!(hangs(&s, &first) && b.total > 2400.0 && row(&s, "a") == head && b.scroll == 0.0);
+        let z = first.Size().unwrap();
+        assert_eq!((b.page.as_ref().unwrap().r, z.X, z.Y), (px(sheet, 1.5), 792.0, 3000.0));
+        // It scrolls with the rest, and its links with it. Pictures make it higher: what is read stays where it is.
+        assert!(s.page.scroll(&cx(&gfx, &st, &lens, motion, ctx), &what, None, |_| 700.0).unwrap());
+        st.paper.as_mut().unwrap().stage = look(2300.0);
+        fill(&mut s, &st);
+        assert!(s.page.bodies[0].scroll == 700.0 && first.Size().unwrap().Y == 3450.0);
+        s.redo(&cx(&gfx, &st, &lens, motion, ctx), &style).unwrap();
+        assert!(s.page.bodies[0].scroll == 700.0 && hangs(&s, &first), "other colours");
+        let link = s.page.bodies[0].out.spots.iter().position(|s| s.label == "Plan").unwrap();
+        s.page.focus(&cx(&gfx, &st, &lens, motion, ctx), &what, Some(Place::Body(link))).unwrap();
+        assert!(s.page.in_view(Place::Body(link)) && s.page.bodies[0].scroll < 200.0);
+        s.page.hover(&cx(&gfx, &st, &lens, motion, ctx), Some(Place::Body(link))).unwrap();
+
+        // The other mail is unfolded: the first one is a short text again, and the head that was pressed is still under the pointer.
+        assert!(s.page.scroll(&cx(&gfx, &st, &lens, motion, ctx), &what, None, |_| 2100.0).unwrap());
+        let pressed = row(&s, "b");
+        assert!(pressed > 0.0 && pressed < s.page.bodies[0].area.h, "{pressed}");
+        show(&mut st, "b");
+        fill(&mut s, &st);
+        assert!(!hangs(&s, &first), "a page of another mail is not on the screen, not even until the new one is asked for");
+        assert!((row(&s, "b") - pressed).abs() < 1.0);
+        let paper = Paper::made(&gfx, key("b"), look(1500.0));
+        let second = paper.visual.clone();
+        st.paper = Some(paper);
+        fill(&mut s, &st);
+        assert!(hangs(&s, &second) && !hangs(&s, &first) && (row(&s, "b") - pressed).abs() < 1.0);
+        // The panel goes and comes back with the same page in it.
+        drop(s);
+        let mut s = Surface::new(&cx(&gfx, &st, &lens, motion, ctx), &style, (1920.0, 1080.0), &what, r, (0.5, 1.0)).unwrap();
+        assert!(hangs(&s, &second) && second.Size().unwrap().Y == 2250.0);
+        // It fails: nothing white is left.
+        st.paper.as_mut().unwrap().stage = Stage::Failed;
+        fill(&mut s, &st);
+        assert!(!hangs(&s, &second) && s.page.bodies[0].page.is_none());
     }
     #[test]
     fn a_place_says_which_part_it_is_in() {

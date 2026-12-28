@@ -27,6 +27,8 @@ windows-numerics = "0.3"
 rust-toast = { git = "https://github.com/StephenSHorton/rust-toast", tag = "v0.8.0" }
 windows-collections = "0.3"
 windows-core = "=0.62.2"
+# The browser that is part of Windows, for pages of HTML such as mails. Built against the same `windows`.
+webview2-com = "=0.39.1"
 
 # Pinned: 0.100+ reorganised the whole Win32 surface. Migrate in one go, not by accident.
 [workspace.dependencies.windows]

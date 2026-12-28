@@ -32,6 +32,8 @@ pub enum Told {
     Found(String, String, Vec<Row>),
     /// What a module has from one day to before another. `None`: it did not say.
     Looked(String, Date, Date, Option<Known>),
+    /// A piece of a page, or of a picture in it: for which asking, and the number of the picture.
+    Page(u64, Option<u64>, Outcome),
 }
 type Tell = Arc<dyn Fn(Told) + Send + Sync>;
 
@@ -90,19 +92,21 @@ impl Client {
     pub fn dismiss(&self, at: ItemRef, time: u64, a: &Ask) {
         self.call(a, false, move |o| Told::Dismissed(at.clone(), time, o));
     }
-    fn call(&self, a: &Ask, confirmed: bool, end: impl Fn(Outcome) -> Told + Send + 'static) {
+    /// Gives the number to stop it with.
+    fn call(&self, a: &Ask, confirmed: bool, end: impl Fn(Outcome) -> Told + Send + 'static) -> Option<u64> {
         let conn = self.inner.lock().conn.clone();
         let Some(conn) = conn else {
-            return (self.inner.tell)(end(Outcome::unavailable("")));
+            (self.inner.tell)(end(Outcome::unavailable("")));
+            return None;
         };
         let mut call = Call::new(&a.module, &a.command, a.input.clone());
         call.confirmed = confirmed;
         let tell = self.inner.tell.clone();
-        conn.call_then(call, move |u| {
+        Some(conn.call_then(call, move |u| {
             if let Update::Done(o) = u {
                 tell(end(o));
             }
-        });
+        }))
     }
     /// Ask a module for other days than those it tells of by itself.
     pub fn look_days(&self, module: String, from: Date, until: Date) {
@@ -177,6 +181,18 @@ impl Client {
         };
         if let Some(c) = conn {
             c.visible(items);
+        }
+    }
+}
+
+impl crate::paper::Fetch for Client {
+    fn page(&self, ask: Ask, asking: u64, picture: Option<u64>) -> Option<u64> {
+        self.call(&ask, false, move |o| Told::Page(asking, picture, o))
+    }
+    fn stop(&self, call: u64) {
+        let conn = self.inner.lock().conn.clone();
+        if let Some(c) = conn {
+            c.cancel(call);
         }
     }
 }

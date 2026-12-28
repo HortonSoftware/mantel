@@ -14,6 +14,9 @@ mod install;
 mod jobs;
 mod layout;
 mod overlay;
+mod paper;
+#[cfg(test)]
+mod photos;
 mod pick;
 mod render;
 mod search;

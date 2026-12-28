@@ -1,0 +1,36 @@
+<!--== refresh ==--><meta http-equiv=refresh content="0;url=http://HOST/a.html">
+<!--== refresh-data ==--><meta http-equiv=refresh content="0;url=data:text/html,<img src='http://HOST/a'>">
+<!--== refresh-scheme ==--><meta http-equiv=refresh content="0;url=mailto:kim@harbour.example?subject=CASE">
+<!--== refresh-in-body ==--><body><p>a</p><META HTTP-EQUIV="Refresh" CONTENT="0; URL='http://HOST/a.html'">
+<!--== refresh-in-noscript ==--><head><noscript><meta http-equiv=refresh content="0;url=http://HOST/a.html"><link rel=stylesheet href="http://HOST/b.css"></noscript></head>
+<!--== meta-csp ==--><meta http-equiv=Content-Security-Policy content="default-src * 'unsafe-inline'; img-src *; report-uri http://HOST/a; report-to b"><img src="http://HOST/c">
+<!--== meta-others ==--><meta name=referrer content=unsafe-url><meta http-equiv=x-dns-prefetch-control content=on><meta http-equiv=set-cookie content="a=b"><meta http-equiv=delegate-ch content="sec-ch-ua http://HOST"><meta http-equiv=origin-trial content=a><meta property=og:image content="http://HOST/a"><a href="http://names.HOST/">b</a><img src="http://HOST/c">
+<!--== meta-charset ==--><meta charset=utf-7>+ADw-img src=+ACI-http://HOST/a+ACI-+AD4-<meta http-equiv=content-type content="text/html;charset=iso-2022-jp"><img src="http://HOST/b">
+<!--== base ==--><base href="http://HOST/"><img src=a><style>p{background:url(b)}</style><p>c</p>
+<!--== base-target ==--><base href="http://HOST/" target=_blank><a id=c href="d.html">open</a>
+<!--== form-get ==--><form action="http://HOST/a"><input name=password value=secret><button id=c>Sign in</button></form>
+<!--== form-post-blank ==--><form action="http://HOST/a" method=post target=_blank><input name=a value=secret><button id=c>Go</button></form>
+<!--== form-button ==--><form id=f><input type=hidden name=a value=secret></form><button id=c form=f formaction="http://HOST/a" formmethod=post>Go</button>
+<!--== form-image ==--><form action="http://HOST/a"><input id=c type=image src="http://HOST/b" alt="Go on"></form>
+<!--== form-dialog ==--><form method=dialog action="http://HOST/a"><button id=c formaction="javascript:document.documentElement.dataset.ran=1">Go</button></form>
+<!--== link ==--><a id=c href="http://HOST/a.html">open</a>
+<!--== link-blank ==--><a id=c target=_blank rel=opener href="http://HOST/a.html">open</a>
+<!--== link-ping ==--><a id=c href="#x" ping="http://HOST/a https://HOST/b">open</a>
+<!--== link-attribution ==--><a id=c href="#x" attributionsrc="http://HOST/a">open</a><img attributionsrc="http://HOST/b" src="http://HOST/c">
+<!--== link-download ==--><a id=c download=a.exe href="http://HOST/a.zip">open</a>
+<!--== link-to-zip ==--><a id=c href="http://HOST/a.zip">open</a>
+<!--== link-data ==--><a id=c href="data:text/html,<script>document.title=1</script>">open</a>
+<!--== link-data-download ==--><a id=c download=a.exe href="data:application/octet-stream;base64,TVo=">open</a>
+<!--== link-javascript ==--><a id=c href="javascript:document.documentElement.dataset.ran=1;void(new Image().src='http://HOST/a')">open</a>
+<!--== link-file ==--><a id=c href="file:///C:/Windows/win.ini">open</a><img src="file:///C:/Windows/Web/Wallpaper/Windows/img0.jpg">
+<!--== link-share ==--><a id=c href="file://HOST/share/a">open</a><img src="file://HOST/share/b.png"><img src="\\HOST\share\c.png">
+<!--== link-scheme ==--><a id=c href="ms-settings:privacy">open</a>
+<!--== link-mailto ==--><a id=c href="mailto:kim@harbour.example">write</a>
+<!--== link-area ==--><map name=m><area id=c shape=rect coords="0,0,50,50" href="http://HOST/a.html" ping="http://HOST/b"></map><img usemap="#m" width=60 height=60 src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+<!--== link-svg ==--><svg width=99 height=99><a id=c href="http://HOST/a.html"><rect width=50 height=50 /></a></svg>
+<!--== frame-scheme ==--><iframe src="mailto:kim@harbour.example"></iframe><iframe src="ms-settings:privacy"></iframe>
+<!--== popover ==--><button id=c popovertarget=p>open</button><div popover id=p><img src="http://HOST/a" loading=lazy>I am on top</div>
+<!--== command ==--><button id=c commandfor=d command=show-modal>open</button><dialog id=d><img src="http://HOST/a" loading=lazy>b</dialog>
+<!--== select ==--><select id=c><option>a<option>b</select>
+<!--== file-field ==--><input id=c type=file><input type=color><input type=date>
+<!--== permission ==--><geolocation id=c>where</geolocation><permission type=camera>b</permission><button onclick="navigator.geolocation.getCurrentPosition(()=>0)">c</button>

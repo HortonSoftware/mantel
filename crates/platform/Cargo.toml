@@ -12,7 +12,12 @@ smooth-core.workspace = true
 windows.workspace = true
 windows-core.workspace = true
 windows-collections.workspace = true
+windows-numerics.workspace = true
+webview2-com.workspace = true
 
 [dev-dependencies]
 # Its hook for Win+Shift+S sits in the same chain as ours. Only to test the two together.
 mantel-hub.workspace = true
+# A desktop that nobody sees with a job around it, and pictures of what is painted there.
+windows = { workspace = true, features = ["Win32_Networking_WinSock", "Win32_Storage_Xps", "Win32_System_JobObjects", "Win32_System_StationsAndDesktops"] }
+serde_json.workspace = true

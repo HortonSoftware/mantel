@@ -8,6 +8,7 @@ use crate::guard;
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
 use crate::overlay::{in_the_middle, Overlay, Panel, Scene, Shown, Side, Slot};
+use crate::paper::Pages;
 use crate::state::*;
 use crate::surface::{Place, Poke, LEAP};
 use crate::views::{module, topic};
@@ -31,6 +32,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
+use smooth_platform::webview::Web;
 use smooth_platform::{audio, keys, media, net, notify, power, taskbar, tray, util, wins};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -197,6 +199,7 @@ pub struct App {
     pub to: Services,
     pub modules: ext::Client,
     pub core: Companion,
+    pages: Pages,
     /// What Core was told about that.
     seen: smooth_core::ext::Seen,
     /// What of it can be seen now.
@@ -327,6 +330,9 @@ fn bits(c: smooth_core::ext::Changed) -> u32 {
     all.into_iter().filter(|x| x.0).fold(0, |a, x| a | x.1)
 }
 
+/// Where the page of a mail may be.
+const PAGED: u32 = topic::EXT_PANELS | topic::EXT_TABS | topic::EXT_PILL;
+
 pub fn file(name: &str) -> PathBuf {
     util::data_dir().join(name)
 }
@@ -376,6 +382,7 @@ impl App {
         let edges = os::mouse::Edges::new(link.post(Msg::Over));
         let mut a = App {
             core: Companion::new(),
+            pages: Pages::new(Web::new(file("web"), move || win::nudge(host))),
             cards: Cards::new(&link),
             gfx,
             st,
@@ -554,6 +561,9 @@ impl App {
                 self.cancel(t);
                 self.tick(t);
             }
+            if self.pages.turn(&mut self.st.paper, &self.modules, self.motion.content_in()) {
+                self.dirty |= PAGED;
+            }
         }
         self.leave();
     }
@@ -577,7 +587,7 @@ impl App {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         }
-        self.timers.iter().map(|t| t.1).chain(next).min()
+        self.timers.iter().map(|t| t.1).chain(next).chain(self.pages.due()).min()
     }
 
     fn refresh(&mut self, dirty: u32) {
@@ -656,6 +666,10 @@ impl App {
         }
         // Modules measure only what can be seen, and time runs only there.
         self.on_show = if self.visible && (!self.game || self.shown.panel.is_some()) { self.screens.iter().flat_map(|s| s.items()).collect() } else { vec![] };
+        let page = if self.on_show.is_empty() { None } else { self.screens.iter().find_map(|s| s.page()) };
+        if self.pages.want(&mut self.st.paper, &self.modules, &self.gfx.compositor, page) {
+            self.dirty |= PAGED;
+        }
         if let Some(list) = self.seen.now(self.on_show.clone()) {
             self.modules.visible(list);
         }
@@ -1308,6 +1322,11 @@ impl App {
                     self.dirty |= topic::SEARCH;
                 }
             }
+            Msg::Module(Told::Page(asking, picture, o)) => {
+                if self.pages.hear(&mut st.paper, &self.modules, asking, picture, o) {
+                    self.dirty |= PAGED;
+                }
+            }
             Msg::Module(Told::Looked(module, from, until, answer)) => self.dirty |= bits(st.ext.looked(&module, from, until, answer)),
             Msg::Module(Told::News(mut n)) => {
                 let from = if let smooth_core::ext::News::Items(id, items) = &mut n {
@@ -1547,6 +1566,7 @@ impl App {
         all.iter().zip(&known).zip(on).map(|((m, k), bar)| Screen { id: m.id, key: k.0.clone(), model: k.1.clone(), main: m.primary, bar, at: at(m) }).collect()
     }
     fn build(&mut self) -> Result<()> {
+        self.pages.close(&mut self.st.paper, &self.modules);
         self.screens.clear();
         for m in self.monitors() {
             self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
@@ -2719,6 +2739,7 @@ impl App {
         audio::stop_listening();
         keys::stop();
         tray::stop();
+        self.pages.end(&mut self.st.paper, &self.modules);
         self.screens.clear();
         if !self.run.trial {
             guard::give_back(Duration::from_secs(2));
