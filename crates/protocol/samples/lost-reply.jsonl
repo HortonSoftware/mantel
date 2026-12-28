@@ -1,5 +1,5 @@
 {"about":"The other side dies in the middle of a call. Nobody knows whether it was done.","side":"client"}
-{"we":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Bar","version":"0.6.0","role":"bar"}}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":2},"name":"Bar","version":"0.6.0","role":"bar"}}
 {"they":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Core","version":"0.1.0","role":"core"}}
 {"do":{"call":{"to":"library","command":"delete","input":{"id":7},"confirmed":true}}}
 {"we":{"kind":"call","id":1,"to":"library","command":"delete","input":{"id":7},"confirmed":true}}

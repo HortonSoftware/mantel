@@ -20,7 +20,7 @@ The side that connects speaks first. The other answers with its own hello, or re
 ```json
 {"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}
 {"kind":"hello","protocol":{"major":1,"minor":0},"name":"Capture","version":"1.0.0","role":"module","module":"capture","token":"5f0c…"}
-{"kind":"refused","code":"version","message":"Core speaks protocol 1.1 and Bar speaks 2.0. Update Core."}
+{"kind":"refused","code":"version","message":"Core speaks protocol 1.2 and Bar speaks 2.0. Update Core."}
 ```
 
 - `role`: `core`, `bar`, `tool` or `module`. Only a module has `module` and `token`.
@@ -97,7 +97,7 @@ From Core to a module: tidy up and end the process. After `within_ms` Core ends 
 A line that cannot be used is answered, never quoted, and an error is never answered.
 
 ```json
-{"kind":"error","id":5,"code":"unknown_kind","message":"Protocol 1.1 has no such kind of message."}
+{"kind":"error","id":5,"code":"unknown_kind","message":"Protocol 1.2 has no such kind of message."}
 ```
 
 - `unknown_kind`, `bad_message`: the conversation goes on. If the line had an `id` of its sender, so has the error, and a call with it has failed.

@@ -1,8 +1,8 @@
 {"about":"The other side is newer: unknown fields are ignored, an unknown kind is answered, and the conversation goes on.","side":"server"}
 {"they":{"kind":"hello","protocol":{"major":1,"minor":7},"name":"Bar","version":"9.0.0","role":"bar","mood":"good"}}
-{"we":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Core","version":"0.1.0","role":"core"}}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":2},"name":"Core","version":"0.1.0","role":"core"}}
 {"they":{"kind":"dance","id":5,"steps":3}}
-{"we":{"kind":"error","id":5,"code":"unknown_kind","message":"Protocol 1.1 has no such kind of message."}}
+{"we":{"kind":"error","id":5,"code":"unknown_kind","message":"Protocol 1.2 has no such kind of message."}}
 {"they":{"kind":"call","id":6,"to":"capture"}}
 {"we":{"kind":"error","id":6,"code":"bad_message","message":"Bad call: missing field `command`."}}
 {"they":{"kind":"cancel","id":"private words"}}

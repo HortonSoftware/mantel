@@ -1,6 +1,6 @@
 {"about":"A call is cancelled. One that is done already is not, and its result stands.","side":"server"}
 {"they":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}}
-{"we":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Core","version":"0.1.0","role":"core"}}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":2},"name":"Core","version":"0.1.0","role":"core"}}
 {"they":{"kind":"call","id":1,"to":"capture","command":"wait"}}
 {"they":{"kind":"call","id":2,"to":"capture","command":"echo","input":"meanwhile"}}
 {"we":{"kind":"result","id":2,"status":"ok","value":"meanwhile"}}

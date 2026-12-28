@@ -1,6 +1,6 @@
 {"about":"The bar follows the modules, says what can be seen and calls a command.","side":"server"}
 {"they":{"kind":"hello","protocol":{"major":1,"minor":0},"name":"Bar","version":"0.6.0","role":"bar"}}
-{"we":{"kind":"hello","protocol":{"major":1,"minor":1},"name":"Core","version":"0.1.0","role":"core"}}
+{"we":{"kind":"hello","protocol":{"major":1,"minor":2},"name":"Core","version":"0.1.0","role":"core"}}
 {"do":{"set":"core/modules","data":{"capture":{"state":"starting","name":"Capture","version":"1.0.0"}}}}
 {"they":{"kind":"subscribe","topic":"core/modules"}}
 {"we":{"kind":"snapshot","topic":"core/modules","revision":1,"data":{"capture":{"state":"starting","name":"Capture","version":"1.0.0"}}}}
