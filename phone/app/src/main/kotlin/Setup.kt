@@ -92,9 +92,9 @@ private fun Dots(n: Int, at: Int) = Row(Modifier.padding(top = 26.dp).semantics(
 
 @Composable
 private fun Welcome(go: () -> Unit) {
-    Glyph(Icons.Monitor)
+    Glyph(Icons.Mantel)
     Words("Your PC, at hand", Type.display, Modifier.semantics { heading() }, center = true)
-    Card(Modifier.padding(top = 18.dp, bottom = 12.dp), space = 6.dp) {
+    Lines(Modifier.padding(top = 18.dp, bottom = 12.dp)) {
         Line("What is playing", text = "Pause, skip, louder", icon = Icons.Note)
         Line("Pictures and clips", text = "All that you capture there", icon = Icons.Picture)
         Line("Files and text", text = "Both ways, from the share menu", icon = Icons.ToPc)
@@ -116,7 +116,7 @@ private fun Pair(m: Model) {
                 Pill("Cancel", Modifier.padding(top = 22.dp).fillMaxWidth()) { m.host.same(false) }
                 return
             }
-            title(if (p is Pairing.Compare) "The same on ${p.name}?" else "Now on the PC")
+            title(if (p is Pairing.Compare) "Same code on ${p.name}?" else "Now on the PC")
             Box(Modifier.padding(vertical = 18.dp).fillMaxWidth().glass(c).padding(horizontal = 16.dp, vertical = 30.dp), Alignment.Center) {
                 BasicText(
                     code.chunked(3).joinToString(" "), Modifier.semantics { contentDescription = code.toList().joinToString(" ") },
@@ -162,29 +162,29 @@ fun Settings(m: Model, below: Dp) {
     Column(Modifier.fillMaxSize()) {
         Top("Settings", "Back", onBack = { m.page = Page.Home })
         Scrolling(Modifier.weight(1f).padding(horizontal = 16.dp), below = below + 20.dp) {
-            if (l.missing.isNotEmpty()) Card(space = 0.dp) {
+            if (l.missing.isNotEmpty()) Lines {
                 for (n in l.missing) { val s = step(n); Line(s.title, text = s.text, icon = s.icon) { Pill("Allow", strong = true) { m.host.allow(n) } } }
             }
-            Card(space = 0.dp) {
+            Lines {
                 Line(l.pin.orEmpty(), text = if (m.here) "Connected" else "Not connected", icon = Icons.Monitor) { Pill("Forget") { forget = true } }
                 l.trouble?.let { Words(it, Type.caption, Modifier.padding(start = 70.dp, end = 16.dp, bottom = 14.dp), c.bad) }
                 if (!m.here && l.addresses.isNotEmpty()) Line("This phone", text = l.addresses.joinToString("\n"), icon = Icons.Phone)
             }
-            if (m.here || l.ringing) Card(space = 0.dp) {
-                if (l.ringing) Line("Ringing", icon = Icons.Bell) { Pill("Stop ringing", strong = true) { m.host.silence() } }
-                if (m.here) Line("What was copied", icon = Icons.Copy) { Pill("Copy to the PC") { m.host.copy() } }
+            if (m.here || l.ringing) Lines {
+                if (l.ringing) Line("Ringing", icon = Icons.Bell) { Pill("Stop", strong = true) { m.host.silence() } }
+                if (m.here) Line("Copy to the PC", text = "What was copied last", icon = Icons.Copy) { Pill("Copy") { m.host.copy() } }
             }
-            Card(space = 0.dp) {
+            Lines {
                 Choice("Playing on the PC", "In the notification shade", l.media, m.host::media)
                 Choice("Volume keys", "Turn the PC while this is open", l.keys, m.host::keys)
             }
             Heading("Quick settings")
-            Card(space = 0.dp) {
+            Lines {
                 Line("Save clip", icon = Icons.Clip) { Pill("Add") { m.host.tile("clip") } }
                 Line("Lock PC", icon = Icons.Lock) { Pill("Add") { m.host.tile("lock") } }
                 Line("Copy to the PC", icon = Icons.Copy) { Pill("Add") { m.host.tile("copy") } }
             }
-            Card(space = 0.dp) {
+            Lines {
                 Box(Modifier.press(shape = RoundedCornerShape(Round)) { m.page = Page.Here }) { Line("On this phone", text = "Files from the PC", icon = Icons.Phone) { Icon(Icons.Chevron, size = 20.dp, color = c.dim) } }
             }
             Words("Mantel ${m.host.version}", Type.caption, Modifier.fillMaxWidth().padding(top = 8.dp), c.dim, center = true)

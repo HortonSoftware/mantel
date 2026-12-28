@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -61,14 +62,14 @@ fun Status(m: Model, wide: Boolean) {
         Words(if (m.here) l.pc.orEmpty() else "${l.pin} is away", Type.strong, Modifier.padding(start = 10.dp).weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, lines = 1)
         if (!wide || m.page != Page.Settings) Box {
             Sign(Icons.Settings, if (l.missing.isEmpty()) "Settings" else "Settings, something is still to be allowed", ink = c.dim) { m.page = Page.Settings }
-            if (l.missing.isNotEmpty()) Box(Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 10.dp).size(8.dp).clip(CircleShape).background(c.warn))
+            if (l.missing.isNotEmpty()) Box(Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp).size(8.dp).clip(CircleShape).background(c.warn))
         }
     }
 }
 
 /** What is to be had without the pictures: on a small screen the upper part of the home page, on a large one the left side. */
 @Composable
-fun Controls(m: Model) {
+fun Controls(m: Model, tall: Boolean = false) {
     val c = colours
     if (m.link.ringing) Card {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -80,7 +81,7 @@ fun Controls(m: Model) {
     AnimatedVisibility(m.going.isNotEmpty()) { Going(m) }
     if (!m.here) return Away(m)
     if (m.can.isEmpty()) return Card { Empty(Icons.Monitor, "Update Mantel on ${m.link.pc}", "Then what is playing, its buttons and its pictures are here.") }
-    if (MEDIA in m.can) Song(m)
+    if (MEDIA in m.can) Song(m, tall)
     if (DO in m.can) m.state?.let { Buttons(m, it) }
 }
 
@@ -137,14 +138,14 @@ private fun readable(t: Color, c: Colours): Color {
     repeat(10) {
         val a = out.luminance() + .05f
         val b = c.ground.luminance() + .05f
-        if (maxOf(a, b) / minOf(a, b) >= 4f) return out
+        if (maxOf(a, b) / minOf(a, b) >= if (c.dark) 7.5f else 4f) return out
         out = lerp(out, if (c.dark) Color.White else Color.Black, .12f)
     }
     return out
 }
 
 @Composable
-private fun Song(m: Model) {
+private fun Song(m: Model, tall: Boolean) {
     val c = colours
     val p = m.playing
     val shape = RoundedCornerShape(Round)
@@ -158,7 +159,11 @@ private fun Song(m: Model) {
             Words("Nothing is playing", Type.strong, color = c.dim)
         } else {
             val color = tint?.let { readable(it, c) } ?: c.accent
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            if (tall) Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(3.dp), Alignment.CenterHorizontally) {
+                Cover(m, 224.dp)
+                Words(p.title, Type.title, Modifier.padding(top = 13.dp), lines = 1)
+                Words(p.artist.ifEmpty { p.app }, color = c.dim, lines = 1)
+            } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
                 Cover(m, 112.dp)
                 Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
                     Words(p.app, Type.caption, color = c.dim, lines = 1)
@@ -177,7 +182,8 @@ private fun Song(m: Model) {
                     v, "Position", { "${spoken((it * p.length).toLong())} of ${spoken(p.length)}" }, Modifier.padding(top = 6.dp), p.seek, color = color,
                     moved = { held = it }, done = { held = -1f; asked = it; m.press("seek", (it * p.length).toDouble()) },
                 )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), Arrangement.SpaceBetween) {
+                // Close to the line: the finger needs the room around it, the eye does not.
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp).offset(y = (-10).dp), Arrangement.SpaceBetween) {
                     Words(span(if (held >= 0) (held * p.length).toLong() else (v * p.length).toLong()), Type.caption, color = c.dim)
                     Words(span(p.length), Type.caption, color = c.dim)
                 }
@@ -234,7 +240,7 @@ private fun Buttons(m: Model, s: Pc) {
     }
     if (s.workspaces.size > 1) {
         val scroll = rememberScrollState()
-        Row(Modifier.fillMaxWidth().horizontalScroll(scroll), Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().softSides(scroll).horizontalScroll(scroll), Arrangement.spacedBy(8.dp)) {
             for (w in s.workspaces) Pill(w.name, Modifier.semantics { contentDescription = "Workspace ${w.name}" }) { m.act("workspace", w.id) }
         }
     }
@@ -267,7 +273,7 @@ private fun Newest(m: Model) {
     }
     if (!m.here && m.saved.isNotEmpty()) Column {
         Heading("On this phone", more = "All files from the PC", act = { m.page = Page.Here })
-        Card(space = 0.dp) { m.saved.take(4).forEach { SavedLine(m, it) } }
+        Lines { m.saved.take(4).forEach { SavedLine(m, it) } }
     }
 }
 

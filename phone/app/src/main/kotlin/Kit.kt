@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -98,6 +99,10 @@ fun Modifier.glass(c: Colours, shape: Shape = RoundedCornerShape(Round), fill: C
 fun Card(modifier: Modifier = Modifier, space: Dp = 16.dp, content: @Composable ColumnScope.() -> Unit) =
     Column(modifier.fillMaxWidth().glass(colours).padding(space), content = content)
 
+/** The same for a list of lines, which have their own room at the sides. */
+@Composable
+fun Lines(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) = Column(modifier.fillMaxWidth().glass(colours).padding(vertical = 6.dp), content = content)
+
 /** Gives way a little under the finger. */
 @Composable
 fun Modifier.press(label: String? = null, on: Boolean = true, role: Role = Role.Button, shape: Shape = CircleShape, act: () -> Unit): Modifier {
@@ -147,7 +152,7 @@ fun Tile(icon: ImageVector, text: String, modifier: Modifier = Modifier, on: Boo
 fun Heading(text: String, modifier: Modifier = Modifier, more: String? = null, act: (() -> Unit)? = null) {
     val c = colours
     Row(
-        modifier.fillMaxWidth().then(if (act != null) Modifier.press(more, shape = RoundedCornerShape(14.dp), act = act) else Modifier).heightIn(min = 48.dp).padding(horizontal = 6.dp),
+        modifier.fillMaxWidth().then(if (act != null) Modifier.press(more, shape = RoundedCornerShape(14.dp), act = act) else Modifier).heightIn(min = if (act != null) 48.dp else 40.dp).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Words(text, Type.strong, Modifier.weight(1f).semantics { heading() })
@@ -267,6 +272,14 @@ fun Modifier.soft(above: () -> Boolean, below: () -> Boolean, far: Dp = 28.dp) =
     val f = far.toPx()
     if (above()) drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black), 0f, f), size = Size(size.width, f), blendMode = BlendMode.DstIn)
     if (below()) drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), size.height - f, size.height), Offset(0f, size.height - f), Size(size.width, f), blendMode = BlendMode.DstIn)
+}
+
+/** The same for a row that goes on to the side. */
+fun Modifier.softSides(s: ScrollState, far: Dp = 28.dp) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+    drawContent()
+    val f = far.toPx()
+    if (s.canScrollBackward) drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), 0f, f), size = Size(f, size.height), blendMode = BlendMode.DstIn)
+    if (s.canScrollForward) drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), size.width - f, size.width), Offset(size.width - f, 0f), Size(f, size.height), blendMode = BlendMode.DstIn)
 }
 
 @Composable

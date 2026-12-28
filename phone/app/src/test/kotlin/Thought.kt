@@ -154,6 +154,17 @@ class Thought {
         assertEquals(61_000, p.position)
     }
 
+    @Test fun what_we_show_ourselves_does_not_go_to_the_pc() {
+        val l = org.robolectric.Robolectric.buildService(Listener::class.java).get()
+        fun from(pkg: String): Boolean {
+            val n = android.app.Notification.Builder(l, "playing").setContentTitle("Harbour").setSmallIcon(R.drawable.sign).build()
+            @Suppress("DEPRECATION")
+            return l.seen(android.service.notification.StatusBarNotification(pkg, pkg, 1, "playing", 10_123, 0, 0, n, android.os.Process.myUserHandle(), 0), null)!!.leftOut
+        }
+        assertTrue(from(l.packageName))
+        assertFalse(from("made.up.messages"))
+    }
+
     // The model, with a PC that is made up.
 
     private fun model(pc: MadeUpPc.() -> Unit = {}) = MadeUpHost(MadeUpPc().apply(pc)).let { it to Model(it) }

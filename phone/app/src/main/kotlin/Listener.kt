@@ -54,7 +54,7 @@ class Listener : NotificationListenerService() {
     }
 
     /** Only what matters. None: an app may put anything into a notification, also what cannot be read. */
-    private fun seen(s: StatusBarNotification, ranking: RankingMap?): Seen? = runCatching {
+    internal fun seen(s: StatusBarNotification, ranking: RankingMap?): Seen? = runCatching {
         val n = s.notification
         val x = n.extras
         val own = s.packageName == packageName

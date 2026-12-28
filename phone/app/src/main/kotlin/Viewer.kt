@@ -98,8 +98,8 @@ fun Viewer(m: Model, first: String) {
                 ) {
                     Sign(Icons.Back, "Back") { m.open = null }
                     Column(Modifier.weight(1f).padding(start = 6.dp)) {
-                        Words(day(s.time, m.host.now()), Type.strong, lines = 1)
-                        Words("${clock(s.time)} · ${s.width} × ${s.height} · ${size(s.bytes)}", Type.caption, color = Dark.dim, lines = 1)
+                        Words("${day(s.time, m.host.now())}, ${clock(s.time)}", Type.strong, lines = 1)
+                        Words("${s.width} × ${s.height} · ${size(s.bytes)}", Type.caption, color = Dark.dim, lines = 1)
                     }
                 }
             }
@@ -211,7 +211,7 @@ private fun Still(m: Model, s: Shot, now: Boolean, zoom: Zoom, tap: () -> Unit) 
 private fun Note(text: String) = Words(text, Type.label, Modifier.clip(CircleShape).background(Color(0xCC101014)).padding(horizontal = 18.dp, vertical = 10.dp))
 
 @Composable
-private fun Ring(part: Float?, modifier: Modifier) = Box(modifier.clip(CircleShape).background(Color(0x99101014)).drawBehind {
+private fun Ring(part: Float?, modifier: Modifier) = Box(modifier.clip(CircleShape).background(Color(0xCC101014)).drawBehind {
     val w = 3.dp.toPx()
     val pad = 7.dp.toPx()
     val s = Size(size.width - 2 * pad, size.height - 2 * pad)
@@ -231,13 +231,15 @@ private fun Video(m: Model, s: Shot, now: Boolean, bars: Boolean, tap: () -> Uni
         when {
             full is Full.Ready && wanted && now -> Film(full.where, bars, tap)
             full is Full.Coming -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Ring(full.part, Modifier.size(76.dp))
+                Box(contentAlignment = Alignment.Center) {
+                    Ring(full.part, Modifier.size(76.dp))
+                    full.id?.let { id -> Sign(Icons.Close, "Stop", size = 76.dp, glyph = 28.dp) { wanted = false; m.stop(id) } }
+                }
                 val part = full.part
                 Note(if (part != null) "${size((part * s.bytes).toLong())} of ${size(s.bytes)}" else size(s.bytes))
-                full.id?.let { id -> Pill("Stop", Modifier.background(Color(0x99101014), CircleShape)) { wanted = false; m.stop(id) } }
             }
             else -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Sign(Icons.Play, "Play", size = 76.dp, glyph = 36.dp, fill = Color(0xE6F6F6F8), ink = Color(0xFF101014), on = m.here || full is Full.Ready) {
+                Sign(Icons.Play, "Play", size = 76.dp, glyph = 36.dp, fill = Color(0xCC101014), on = m.here || full is Full.Ready) {
                     wanted = true
                     if (full is Full.Failed) m.full -= s.key
                     m.bring(s)

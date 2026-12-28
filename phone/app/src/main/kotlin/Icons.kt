@@ -18,6 +18,8 @@ object Icons {
     private fun circle(x: Float, y: Float, r: Float) = "M${x - r} ${y}a$r $r 0 1 0 ${2 * r} 0a$r $r 0 1 0 ${-2 * r} 0z"
     private const val SPEAKER = "M4 9.5v5h3.2l4.3 3.8V5.7L7.2 9.5z"
 
+    /** The same as `drawable/sign.xml`. */
+    val Mantel = icon(filled = "M3 14h18v3h-18z M6 7h4v6h-4z M12 9h6v4h-6z")
     val Play = icon(filled = "M8 5.6v12.8a1 1 0 0 0 1.5 .86l10.4 -6.4a1 1 0 0 0 0 -1.72L9.5 4.74A1 1 0 0 0 8 5.6z")
     val Pause = icon(filled = "M7.6 5h1.4a1.3 1.3 0 0 1 1.3 1.3v11.4a1.3 1.3 0 0 1 -1.3 1.3H7.6a1.3 1.3 0 0 1 -1.3 -1.3V6.3A1.3 1.3 0 0 1 7.6 5z M15 5h1.4a1.3 1.3 0 0 1 1.3 1.3v11.4a1.3 1.3 0 0 1 -1.3 1.3H15a1.3 1.3 0 0 1 -1.3 -1.3V6.3A1.3 1.3 0 0 1 15 5z")
     val Next = icon(filled = "M5.6 6.1v11.8a.9 .9 0 0 0 1.4 .75l8.3 -5.9a.9 .9 0 0 0 0 -1.5L7 5.35A.9 .9 0 0 0 5.6 6.1z M17.4 5.2a.9 .9 0 0 1 .9 .9v11.8a.9 .9 0 0 1 -1.8 0V6.1a.9 .9 0 0 1 .9 -.9z")

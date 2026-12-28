@@ -1,6 +1,7 @@
 package app.mantel.phone
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -23,14 +24,18 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 
 /** From here on there is room for the pictures beside the buttons. */
 private val WIDE = 660.dp
@@ -42,12 +47,15 @@ fun App(m: Model) = Ground {
         val wide = maxWidth >= WIDE
         // Nearly square is a phone that is unfolded: half of it for each, so that nothing lies on the hinge.
         val left = if (maxWidth / maxHeight in .8f..1.25f) maxWidth / 2 else (maxWidth * .4f).coerceIn(340.dp, 420.dp)
+        // Room for a large cover above the buttons, without having to scroll for them.
+        val tall = maxHeight >= 800.dp && LocalDensity.current.fontScale <= 1.2f
+        Edges(!colours.dark && m.open == null)
         when {
             m.link.pin == null -> First(m)
             wide -> Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(top = true))) {
                 Column(Modifier.width(left).fillMaxHeight().padding(start = 20.dp, end = 12.dp)) {
                     Status(m, true)
-                    Scrolling(Modifier.weight(1f), below = below + 16.dp) { Controls(m) }
+                    Scrolling(Modifier.weight(1f), below = below + 16.dp) { Controls(m, tall) }
                 }
                 Box(Modifier.weight(1f).fillMaxHeight().padding(end = 4.dp)) { Pages(m, true, below) }
             }
@@ -60,6 +68,16 @@ fun App(m: Model) = Ground {
             last?.let { Viewer(m, it) }
         }
         Box(Modifier.fillMaxSize().padding(bottom = below)) { Said(m) }
+    }
+}
+
+/** Whether what Android writes at the edges has to be dark. */
+@Composable
+private fun Edges(light: Boolean) {
+    val view = LocalView.current
+    val window = LocalActivity.current?.window ?: return
+    SideEffect {
+        WindowCompat.getInsetsController(window, view).run { isAppearanceLightStatusBars = light; isAppearanceLightNavigationBars = light }
     }
 }
 

@@ -27,7 +27,7 @@ class Looks {
 
     @OptIn(ExperimentalRoborazziApi::class)
     private fun shot(name: String, m: Model, size: String = folded, dark: Boolean = true, font: Float = 1f, then: () -> Unit = {}) {
-        RuntimeEnvironment.setQualifiers("$size-${if (dark) "night" else "notnight"}")
+        RuntimeEnvironment.setQualifiers("${size.substringBeforeLast('-')}-${if (dark) "night" else "notnight"}-${size.substringAfterLast('-')}")
         RuntimeEnvironment.setFontScale(font)
         ActivityScenario.launch(ComponentActivity::class.java).use { s ->
             s.onActivity { it.setContent { Theme { App(m) } } }
