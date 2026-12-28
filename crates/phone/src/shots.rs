@@ -54,8 +54,10 @@ impl Shelf {
     }
 
     fn all(&self) -> Vec<(Place, usize, &File)> {
-        let of = |(m, p): (usize, &'_ Part)| p.files.iter().enumerate().map(|(i, (time, f))| ((std::cmp::Reverse(*time), m, i), m, f)).collect::<Vec<_>>();
-        let mut all: Vec<_> = self.0.iter().enumerate().flat_map(of).collect();
+        let mut all = Vec::new();
+        for (m, part) in self.0.iter().enumerate() {
+            all.extend(part.files.iter().enumerate().map(|(i, (time, f))| ((std::cmp::Reverse(*time), m, i), m, f)));
+        }
         all.sort_by_key(|a| a.0);
         all
     }

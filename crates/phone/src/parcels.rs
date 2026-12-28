@@ -85,8 +85,8 @@ impl Batch {
     }
 }
 
+#[derive(Default)]
 struct Lines {
-    way: Way,
     now: Option<Parcel>,
     /// Somebody has stopped the one that is under way. Its lane still has to say so.
     stopped: Option<Why>,
@@ -94,9 +94,6 @@ struct Lines {
     batch: Option<Batch>,
 }
 impl Lines {
-    fn new(way: Way) -> Self {
-        Self { way, now: None, stopped: None, wait: VecDeque::new(), batch: None }
-    }
     fn next(&mut self) -> Option<Parcel> {
         if self.now.is_none() {
             self.now = self.wait.pop_front();
@@ -120,15 +117,11 @@ pub enum Go {
     Say(Say),
 }
 
+#[derive(Default)]
 pub struct Parcels {
     lines: [Lines; 2],
     past: VecDeque<Batch>,
     count: u64,
-}
-impl Default for Parcels {
-    fn default() -> Self {
-        Self { lines: [Lines::new(Way::In), Lines::new(Way::Out)], past: VecDeque::new(), count: 0 }
-    }
 }
 
 fn good(id: &str) -> bool {

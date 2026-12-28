@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "mantel-phone"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "mantel-check",
  "mantel-kit",
@@ -540,6 +540,7 @@ dependencies = [
  "serde",
  "serde_json",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
