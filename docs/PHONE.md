@@ -2,7 +2,7 @@
 
 The notifications of an Android phone in Mantel. Dismissed on one side, gone on the other, and answered from the PC. Android 13 or newer.
 
-Built and tried against a made-up phone on one computer. **Not yet tried with a real one**; the test below is for that.
+Built and tried against a made-up phone on one computer. Used with one real phone since; replies and ringing have not been tried with it yet.
 
 ## Set up
 
