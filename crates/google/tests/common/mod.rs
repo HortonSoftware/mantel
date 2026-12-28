@@ -707,9 +707,17 @@ fn world(google: &Arc<Mutex<Google>>, places: &Places, now: &Arc<AtomicU64>, fol
             }
             Ok(())
         }),
-        picture: Box::new(move |address, _| {
-            let mut g = web.lock().unwrap();
-            g.log.push(format!("WEB {address}"));
+        picture: Box::new(move |address, over| {
+            web.lock().unwrap().log.push(format!("WEB {address}"));
+            if address.contains("silent") {
+                // It takes what it is asked and says nothing, until the time is up.
+                let from = std::time::Instant::now();
+                while !over() && from.elapsed().as_secs() < 10 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                return Err(Refused::Time);
+            }
+            let g = web.lock().unwrap();
             let bytes = g.web.get(address).cloned().ok_or(Refused::Answer)?;
             Ok(Picture { kind: pictures::kind(&bytes).ok_or(Refused::Kind)?, bytes })
         }),

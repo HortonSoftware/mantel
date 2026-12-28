@@ -1,7 +1,7 @@
 use super::*;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -56,7 +56,7 @@ fn web(says: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Web {
 }
 impl Web {
     fn fetch(&self, address: &str) -> Result<Picture, Refused> {
-        fetch_by(&self.way, address, &AtomicBool::new(false))
+        fetch_by(&self.way, address, &|| false)
     }
     fn asked(&self) -> Vec<String> {
         self.log.lock().unwrap().drain(..).map(|r| r.split(' ').nth(1).unwrap().to_string()).collect()
@@ -203,13 +203,20 @@ fn a_slow_picture_is_given_up() {
             std::thread::sleep(Duration::from_millis(200));
             stop.store(true, Ordering::Relaxed);
         });
-        assert_eq!(fetch_by(&web.way, "https://pictures.example/silent", &stop), Err(Refused::Time));
+        assert_eq!(fetch_by(&web.way, "https://pictures.example/silent", &|| stop.load(Ordering::Relaxed)), Err(Refused::Time));
     });
     assert!(from.elapsed() < Duration::from_secs(4), "{:?}", from.elapsed());
     // Stopped before it began: nobody is asked.
     web.asked();
-    assert_eq!(fetch_by(&web.way, "https://pictures.example/late", &stop), Err(Refused::Time));
-    assert!(web.asked().is_empty());
+    let names = Arc::new(AtomicUsize::new(0));
+    let count = names.clone();
+    web.way.find = Arc::new(move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        vec![HERE]
+    });
+    assert_eq!(fetch_by(&web.way, "https://pictures.example/late", &|| true), Err(Refused::Time));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(web.asked().is_empty() && names.load(Ordering::Relaxed) == 0, "not even for its name");
 }
 
 #[test]
@@ -425,7 +432,7 @@ fn a_certificate_sends_windows_nowhere() {
     let mut server = openssl(&format!("s_server -accept 127.0.0.1:{port} -cert leaf.pem -key leaf.key -quiet")).spawn().unwrap();
     std::thread::sleep(Duration::from_secs(1));
     let running = server.try_wait().unwrap().is_none();
-    let said = fetch_by(&Way { port, secure: true, ..web(|_| vec![]).way }, "https://pictures.example/logo", &AtomicBool::new(false));
+    let said = fetch_by(&Way { port, secure: true, ..web(|_| vec![]).way }, "https://pictures.example/logo", &|| false);
     std::thread::sleep(Duration::from_millis(500));
     let _ = server.kill();
     let _ = server.wait();
@@ -440,9 +447,9 @@ fn a_certificate_sends_windows_nowhere() {
 #[ignore]
 fn a_real_picture_comes_with_the_certificate_of_its_name() {
     let logo = "http://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png";
-    let picture = fetch(logo, &AtomicBool::new(false)).unwrap();
+    let picture = fetch(logo, &|| false).unwrap();
     assert_eq!((picture.kind, size(&picture.bytes)), ("image/png", Some((272, 92))));
     // The same name at somebody else's address.
     let wrong = Way { find: Arc::new(|_| look_up("github.com")), fits: public, port: 443, secure: true, time: TIME };
-    assert_eq!(fetch_by(&wrong, logo, &AtomicBool::new(false)), Err(Refused::Answer));
+    assert_eq!(fetch_by(&wrong, logo, &|| false), Err(Refused::Answer));
 }

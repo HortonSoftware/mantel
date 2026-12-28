@@ -277,12 +277,8 @@ fn letter(s: &State, l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
             parts.extend(newest.map(|p| sign("Mark unread", "mail", Action::with("mark_unread", json!({ "id": p.mail.id })))));
             parts.push(gmail());
             if let Some((id, _)) = paged.filter(|p| p.1.has_web()) {
-                let which = json!({ "id": id });
-                let sender = l.pages.iter().find(|p| p.mail.id == *id).and_then(|p| sender(&p.mail));
                 if !s.pictures_on(id) {
-                    parts.push(sign("Show pictures", "picture", Action::with("show_pictures", which)));
-                } else if sender.is_some_and(|a| !s.kept.senders.contains(&a)) {
-                    parts.push(sign("Always from this sender", "picture", Action::with("always_pictures", which)));
+                    parts.push(sign("Show pictures", "picture", Action::with("show_pictures", json!({ "id": id }))));
                 }
             }
         }
@@ -313,7 +309,12 @@ fn letter(s: &State, l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
             // The page needs a text to stand for, also if there are no words in it.
             all.push(Text { text: if m.text.is_empty() { "No text".into() } else { m.text.clone() }, ..Text::default() });
         }
-        if all.is_empty() && !cut && !p.cut {
+        let cut = cut || p.cut;
+        if cut && sheet.is_some() {
+            // Only the text ends here, and the page may have all of it. So it goes with the text and is seen when that is.
+            all.push(Text { text: "The rest is in Gmail.".into(), ..Text::default() });
+        }
+        if all.is_empty() && !cut {
             parts.push(text("No text", TextRole::Caption));
         }
         let mut input = json!({ "id": m.id });
@@ -322,9 +323,20 @@ fn letter(s: &State, l: &Letter, now: u64, zone: Zone, room: usize) -> Section {
         }
         let mut page = sheet.map(|_| Action::with("read_page", input));
         parts.extend(all.into_iter().map(|t| Part::Prose { text: t.text, links: t.links, page: page.take() }));
-        if cut || p.cut {
+        if sheet.is_some_and(|p| p.has_web()) && s.pictures_on(&m.id) {
+            // Not where "Show pictures" was: this one lasts, and the second click of two would land on it.
+            parts.extend(sender(m).map(|a| Part::Switch {
+                label: "Always show pictures from this sender".into(),
+                on: s.kept.senders.contains(&a),
+                action: Action::with("always_pictures", json!({ "id": m.id })),
+            }));
+        }
+        if sheet.is_some() {
+            continue;
+        }
+        if cut {
             parts.extend([plain_note("The rest is in Gmail."), gmail()]);
-        } else if sheet.is_none() && p.text.left_out {
+        } else if p.text.left_out {
             parts.push(text("Earlier text is in Gmail.", TextRole::Caption));
         }
     }

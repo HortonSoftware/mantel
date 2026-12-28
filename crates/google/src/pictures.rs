@@ -13,7 +13,6 @@ use mantel_protocol::page::MAX_PAGE_PICTURE;
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,7 +29,7 @@ pub enum Refused {
     Kind,
     /// Too many bytes or pixels, or so few that it can only be there to be counted.
     Size,
-    /// It took too long, or `stop` was set.
+    /// It took too long, or `stop` said so.
     Time,
     /// Nobody answered, or not with a picture.
     Answer,
@@ -60,8 +59,8 @@ const DOT: u32 = 3;
 const WINHTTP_OPTION_SERVER_CERT_CHAIN_BUILD_FLAGS: u32 = 148;
 const WINHTTP_SERVER_CERT_CHAIN_DISABLE_AIA: u32 = 0x2000;
 
-/// Blocks until it is here or refused.
-pub fn fetch(address: &str, stop: &AtomicBool) -> Result<Picture, Refused> {
+/// Blocks until it is here or refused, or `stop` says that nobody wants it any more.
+pub fn fetch(address: &str, stop: &dyn Fn() -> bool) -> Result<Picture, Refused> {
     fetch_by(&Way { find: Arc::new(look_up), fits: public, port: 443, secure: true, time: TIME }, address, stop)
 }
 
@@ -80,10 +79,14 @@ fn look_up(name: &str) -> Vec<IpAddr> {
     (name, 443).to_socket_addrs().map(|a| a.map(|a| a.ip()).collect()).unwrap_or_default()
 }
 
-fn fetch_by(way: &Way, address: &str, stop: &AtomicBool) -> Result<Picture, Refused> {
+fn fetch_by(way: &Way, address: &str, stop: &dyn Fn() -> bool) -> Result<Picture, Refused> {
     let until = Instant::now() + way.time;
     let mut at = Place::read(address).ok_or(Refused::Address)?;
     for _ in 0..=REDIRECTS {
+        // Before the name is looked up, as that alone tells somebody.
+        if stop() {
+            return Err(Refused::Time);
+        }
         let (tell, told) = channel();
         let (find, name) = (way.find.clone(), at.host.clone());
         // Windows cannot be told to stop looking up a name, so a slow one is left behind on a thread that ends by itself.
@@ -114,10 +117,10 @@ fn in_turn(found: &[IpAddr]) -> Vec<IpAddr> {
     out
 }
 
-fn next<T>(told: &Receiver<T>, until: Instant, stop: &AtomicBool) -> Result<T, Refused> {
+fn next<T>(told: &Receiver<T>, until: Instant, stop: &dyn Fn() -> bool) -> Result<T, Refused> {
     loop {
         let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() || stop.load(Ordering::Relaxed) {
+        if left.is_zero() || stop() {
             return Err(Refused::Time);
         }
         match told.recv_timeout(left.min(LOOK)) {
@@ -301,7 +304,7 @@ fn connected_to(request: &Handle) -> Option<IpAddr> {
 }
 
 /// Asks at the first of these addresses that can be reached.
-fn ask(way: &Way, at: &Place, ips: &[IpAddr], until: Instant, stop: &AtomicBool) -> Result<Said, Refused> {
+fn ask(way: &Way, at: &Place, ips: &[IpAddr], until: Instant, stop: &dyn Fn() -> bool) -> Result<Said, Refused> {
     for ip in ips {
         if let Some(said) = ask_at(way, at, *ip, until, stop)? {
             return Ok(said);
@@ -311,7 +314,7 @@ fn ask(way: &Way, at: &Place, ips: &[IpAddr], until: Instant, stop: &AtomicBool)
 }
 
 /// None: there was no connection.
-fn ask_at(way: &Way, at: &Place, ip: IpAddr, until: Instant, stop: &AtomicBool) -> Result<Option<Said>, Refused> {
+fn ask_at(way: &Way, at: &Place, ip: IpAddr, until: Instant, stop: &dyn Fn() -> bool) -> Result<Option<Said>, Refused> {
     let made = |h| handle(h).map_err(|_| Refused::Answer);
     let failed = |_: Error| Refused::Answer;
     let (tell, told) = channel();
