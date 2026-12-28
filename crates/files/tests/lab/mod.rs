@@ -188,7 +188,13 @@ impl Scratch {
         while let Some(d) = todo.pop() {
             for e in std::fs::read_dir(d).unwrap() {
                 let p = e.unwrap().path();
-                let (name, m) = (p.strip_prefix(&root).unwrap().to_string_lossy().into_owned(), std::fs::symlink_metadata(&p).unwrap());
+                // Some look while files are on their way out.
+                let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+                let name = p.strip_prefix(&root).unwrap().to_string_lossy().into_owned();
+                let m = match std::fs::symlink_metadata(&p) {
+                    Err(e) if gone(&e) => continue,
+                    m => m.unwrap(),
+                };
                 if m.is_symlink() {
                     out.insert(name + "@", ());
                 } else if m.is_dir() {
@@ -197,7 +203,10 @@ impl Scratch {
                 } else if m.file_size() > 100 {
                     out.insert(format!("{name}:{}", m.file_size()), ());
                 } else {
-                    out.insert(format!("{name}={}", String::from_utf8_lossy(&std::fs::read(&p).unwrap())), ());
+                    match std::fs::read(&p) {
+                        Err(e) if gone(&e) => continue,
+                        text => out.insert(format!("{name}={}", String::from_utf8_lossy(&text.unwrap())), ()),
+                    };
                 }
             }
         }
