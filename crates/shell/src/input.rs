@@ -97,6 +97,7 @@ impl App {
         }
         let x = self.screens[n].point(self.last.0 - self.screens[n].m.x, 0).0;
         self.screens[n].touched(&self.st, self.motion, x);
+        self.touched = Some(self.screens[n].m.id);
         self.after(Tick::Reveal, 30);
     }
     fn moved(&mut self, h: isize, sx: i32, sy: i32) {
@@ -674,6 +675,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Settings(_) => Some(Field::Settings),
             _ => None,
         }
     }
@@ -830,7 +832,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Settings) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -851,6 +853,15 @@ impl App {
                 return;
             }
             _ if self.clips_key(k, ctrl) => return,
+            VK_F if ctrl && !menu && matches!(self.panel(), Some(What::Settings(_))) => {
+                self.show_focus(None);
+                self.set_field(Some(Field::Settings));
+                if let Some(t) = self.st.drafts.get_mut(&Field::Settings) {
+                    t.select_all();
+                }
+                self.dirty |= topic::EDIT;
+                return;
+            }
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {
@@ -902,7 +913,7 @@ impl App {
     }
     /// Takes the keys that a shortcut waits for. Those that another program has registered never come here.
     fn hear(&mut self, k: VIRTUAL_KEY) -> bool {
-        let Some(h) = self.st.hearing.clone().filter(|_| self.panel() == Some(&What::Settings(Page::Modules)) && self.shown.menu.is_none()) else { return false };
+        let Some(h) = self.st.hearing.clone().filter(|_| matches!(self.panel(), Some(What::Settings(_))) && self.shown.menu.is_none()) else { return false };
         // No sign of it may end up anywhere.
         self.key_used = true;
         let held = [VK_CONTROL, VK_MENU, VK_SHIFT].map(win::held);

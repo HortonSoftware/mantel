@@ -253,6 +253,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Settings(Page::Modules)
             }
         }
+        // `settings-search-dark`: what the settings find for these words.
+        _ if name.starts_with("settings-search-") => {
+            found(st);
+            st.drafts.insert(Field::Settings, TextBox::new(&name["settings-search-".len()..].replace('-', " ")));
+            st.field = Some(Field::Settings);
+            What::Settings(Page::General)
+        }
         "settings-found" => {
             found(st);
             st.at = Some(("menu".into(), Some("on".into())));

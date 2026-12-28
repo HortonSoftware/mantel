@@ -112,8 +112,9 @@ pub fn topics(w: &What) -> u32 {
         What::Menu(_) => VIEW | EXT_MENU | ICONS,
         What::Tip(_) | What::ClearCards => 0,
         What::Card(_) => ICONS,
-        What::Settings(Page::Modules) => VIEW | EDIT | EXT_SETTINGS | EXT_MENU,
-        What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS,
+        // The search finds what belongs to modules on every page.
+        What::Settings(_) => VIEW | EDIT | ICONS | EXT_SETTINGS | EXT_MENU,
+        What::Welcome(_) => VIEW | EDIT | ICONS,
     }
 }
 
@@ -161,6 +162,7 @@ pub fn key(st: &State, w: &What) -> Key {
         What::Clips => ("clips".into(), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).is_empty()), String::new()),
+        What::Settings(_) if settings::looking(st) => ("settings".into(), "found".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
         What::Card(no) => (st.card(*no).map_or(String::new(), |c| format!("card{}{}{:?}", c.note.title, c.note.body, c.buttons())), String::new()),
         w => (format!("{w:?}"), String::new()),
@@ -295,6 +297,61 @@ mod tests {
         assert_eq!(offers(&st), [2, 1, 1]);
         st.tried = true;
         assert_eq!(offers(&st), [0, 0, 1]);
+    }
+
+    #[test]
+    fn the_settings_find_what_is_on_any_page() {
+        use windows::Win32::System::WinRT::*;
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = smooth_compose::Gfx::new().unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.installed = true;
+        // The height of the list, and what can be pressed in it.
+        let list = |st: &State, page: Page| {
+            let mut found = (0.0, vec![]);
+            gfx.offscreen(1000, 9000, 1.0, |p| {
+                let mut ui = Ui::new(p, st, Ctx { apps: 0, monitor: 0, w: 1000.0, h: 9000.0 });
+                draw(&mut ui, &What::Settings(page));
+                found.0 = ui.out.body.map_or(0.0, |b| b.1);
+                ui.out.spots.clear();
+                if found.0 > 0.0 {
+                    body(&mut ui, &What::Settings(page));
+                }
+                found.1 = ui.out.spots.iter().map(|s| format!("{} {}", s.detail, s.label)).collect();
+            })
+            .unwrap();
+            found
+        };
+        let all: Vec<_> = Page::ALL.iter().flat_map(|p| list(&st, *p).1).collect();
+        let mut find = |q: &str| {
+            st.drafts.insert(Field::Settings, smooth_core::edit::TextBox::new(q));
+            list(&st, Page::General)
+        };
+        for (q, what) in [
+            ("auto-hide", "Hide by itself"),
+            ("DARK", "Theme"),
+            ("font", "Typeface"),
+            ("colour", "As in Windows"),
+            ("color", "As in Windows"),
+            ("start with", "Start with Windows"),
+            ("bar position", "Place on the screen"),
+            ("fahrenheit", "Units"),
+            ("update", "Look for new versions"),
+        ] {
+            let (h, spots) = find(q);
+            assert!(h > 0.0 && spots.iter().any(|s| s.contains(what)), "{q}: {spots:?}");
+            assert!(spots.len() < all.len() / 2, "{q} finds too much: {}", spots.len());
+        }
+        assert_eq!(find("no such thing"), (0.0, vec![]));
+        assert_eq!(find("  ").1, list(&State::new(Default::default(), look), Page::General).1, "nothing to look for is the page itself");
+        // Whatever stands on a page is found by its own words.
+        for words in &all {
+            let q = words.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+            assert!(find(&q).1.contains(words), "{words}");
+        }
     }
 
     #[test]

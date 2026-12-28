@@ -178,6 +178,12 @@ The bar reserves its strip as an ordinary app bar, so maximised windows end abov
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
 
+## Searching the settings
+
+Typing anywhere in the settings, or Ctrl+F, looks for a setting on all pages. What is found are the rows themselves, so they work right there. Nothing is
+listed twice for that: the pages are laid out as always, and a row that does not fit is left out (`Seek` in `views/settings.rs`). A row is found by its
+title, the line below it and its choices, by what else people call it (`ALSO`), and after those by its page and section.
+
 ## Hiding
 
 What a screen shows of the bar is one of four things (`Side` in `shell/overlay.rs`): all of it, only the pill, only a panel in the middle
@@ -189,6 +195,9 @@ reaches it), whether the pointer called it back, whether something of it is open
 - With nothing to show, the window is hidden too, so the system can hand the screen to a video or a game directly.
 - The input window keeps a thread of two pixels along the edge. Touching it lights up the place at once, and 30 ms later the bar comes out
   from there. It leaves once the pointer is 80 units away.
+- Where another screen begins right behind that edge, the pointer does not stop at it, and a quick one jumps over the thread. While the bar is
+  hidden there, a thread of its own therefore listens to the mouse (`platform/mouse.rs`, `core/brink.rs`): leaving the screen over the edge calls
+  the bar too, which then stays for a second, so that one can turn round. Coming in from the other screen does not call it, nor does dragging.
 - What is full screen has the edge to itself, without the thread. A video has buttons down there, and in many games the pointer wanders about
   unseen while the mouse turns the view.
 - The space between an island and the edge belongs to the island. The pointer that called the bar is right there, so it already points at something,

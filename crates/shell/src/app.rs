@@ -17,6 +17,7 @@ use mantel_protocol::pipe::PipeName;
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::beside::{self, Stand};
+use smooth_core::brink::{self, Brink};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
@@ -113,6 +114,8 @@ struct TrayMenu {
 const LONG: usize = 2;
 /// After this many failures the taskbar comes back while we keep trying.
 const GIVE_BACK: u32 = 3;
+/// Long enough to see that the bar has come, and to turn round on the next screen.
+const COME_BACK: Duration = Duration::from_millis(1000);
 /// How long a login code is offered.
 const CODE: Duration = Duration::from_secs(45);
 
@@ -235,6 +238,14 @@ pub struct App {
     reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
+    /// The edges with another screen behind them.
+    brinks: Vec<Brink>,
+    /// Hears the pointer go over one of them.
+    edges: os::mouse::Edges,
+    /// The pointer went over that edge there, and has until then to come back to the bar.
+    over: Option<(isize, i32, Instant)>,
+    /// Where the pointer was last seen at the edge.
+    pub touched: Option<isize>,
     pub game: bool,
     visible: bool,
     /// The player whose sound moves the bars.
@@ -336,6 +347,7 @@ impl App {
         };
         let tell = Mutex::new(link.clone());
         let modules = ext::Client::start(PipeName::current().ok(), move |t| tell.lock().unwrap().send(Msg::Module(t)));
+        let edges = os::mouse::Edges::new(link.post(Msg::Over));
         let mut a = App {
             core: Companion::new(),
             cards: Cards::new(&link),
@@ -381,6 +393,10 @@ impl App {
             covered: vec![],
             reached: vec![],
             revealed: None,
+            brinks: vec![],
+            edges,
+            over: None,
+            touched: None,
             game: false,
             visible: true,
             listening: None,
@@ -736,6 +752,9 @@ impl App {
                 if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
+                } else if let Some(b) = self.brinks.iter().find(|b| Some(b.screen()) == self.touched && b.beyond(self.pointer())) {
+                    // It was at the edge, and has gone on to the next screen since.
+                    self.went_over(b.screen(), self.pointer().0);
                 }
             }
             Tick::Hop => self.hop(),
@@ -1175,6 +1194,7 @@ impl App {
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
             }
+            Msg::Over((screen, x)) => self.went_over(screen, x),
             Msg::Looked(found) => {
                 use crate::versions::Answer;
                 // Who asked sees it where they did, if they are still there.
@@ -1445,6 +1465,7 @@ impl App {
         for m in self.monitors() {
             self.screens.push(Overlay::new(&self.gfx, &self.st, &m)?);
         }
+        self.find_brinks();
         for s in &self.screens {
             crate::drop::accept(s.input);
         }
@@ -1463,6 +1484,7 @@ impl App {
     }
     /// Screens came, went or changed size.
     fn rebuild(&mut self) {
+        self.find_brinks();
         let same = {
             let now = self.monitors();
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
@@ -1729,13 +1751,18 @@ impl App {
         }
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && self.near(s));
+            // Where the pointer does not stop at the edge, it gets the time to come back.
+            let back = self.over.is_some_and(|o| o.0 == m && Instant::now() < o.2);
+            let near = !covered.contains(&m) && (back || self.screens.iter().any(|s| s.m.id == m && self.near(s)));
             let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
             if !near && !busy {
                 self.revealed = None;
             } else {
                 self.after(Tick::Look, 400);
             }
+        }
+        if self.over.is_some_and(|o| Instant::now() >= o.2) {
+            self.over = None;
         }
         self.covered = covered;
         // The settings stay open next to other windows, but not on top of a video.
@@ -1785,6 +1812,30 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
+        // Nobody pretends to have a mouse in automatic checks.
+        let away = |b: &&Brink| self.screens.iter().any(|s| s.m.id == b.screen() && s.side != Side::Here) && !self.full(b.screen());
+        let hidden = if self.run.hands_off { vec![] } else { self.brinks.iter().filter(away).copied().collect() };
+        self.edges.listen(hidden);
+    }
+    /// The pointer left a screen over the edge where the bar is hidden. That calls it as well as staying there does.
+    fn went_over(&mut self, id: isize, x: i32) {
+        if self.full(id) || matches!(self.grab, crate::input::Grab::Window) {
+            return;
+        }
+        let Some(s) = self.screens.iter_mut().find(|s| s.m.id == id && s.side != Side::Here) else { return };
+        let along = s.point(x - s.m.x, 0).0;
+        s.touched(&self.st, self.motion, along);
+        self.cancel(Tick::Reveal);
+        self.over = Some((id, x, Instant::now() + COME_BACK));
+        self.revealed = Some(id);
+        self.look_around();
+    }
+    /// Which edges have another screen behind them, also one without a bar.
+    fn find_brinks(&mut self) {
+        let place = |m: &util::Monitor| brink::Place { id: m.id, x: m.x, y: m.y, w: m.w, h: m.h };
+        let all: Vec<_> = util::monitors().iter().map(place).collect();
+        let bottom = self.st.cfg.bar.edge == Edge::Bottom;
+        self.brinks = self.screens.iter().filter_map(|s| Brink::of(place(&s.m), &all, bottom)).collect();
     }
     /// Something urgent in a module brings the pill out, once and for as long as a notification.
     fn called(&mut self) {
@@ -1823,7 +1874,8 @@ impl App {
     /// Where along the bar the pointer is, if it is on that screen.
     fn along(&self, s: &Overlay) -> Option<f32> {
         let (x, y) = self.pointer();
-        (util::monitor_at(x, y) == s.m.id).then(|| s.point(x - s.m.x, 0).0)
+        let x = if util::monitor_at(x, y) == s.m.id { x } else { self.over.filter(|o| o.0 == s.m.id)?.1 };
+        Some(s.point(x - s.m.x, 0).0)
     }
     pub fn at_edge(&self, s: &Overlay) -> bool {
         self.depth(s).is_some_and(|d| (d as f32) <= (6.0 * s.scale).max(4.0))
@@ -1920,6 +1972,10 @@ impl App {
         self.st.monitor = monitor;
         self.focus = None;
         self.set_field(None);
+        if matches!(what, What::Settings(_)) {
+            // Whoever chooses a page has done with searching.
+            self.st.drafts.remove(&Field::Settings);
+        }
         if fresh {
             self.st.whole = None;
             self.switch_cursor = matches!(what, What::Switcher).then(|| self.pointer());

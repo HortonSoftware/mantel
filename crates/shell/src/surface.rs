@@ -321,12 +321,13 @@ impl Page {
             views::draw(&mut ui, w);
             out = ui.out;
         })?;
+        let other = self.out.list != out.list;
         self.out = out;
         self.parts(cx)?;
         self.sprites(cx)?;
         match self.out.body {
             Some((area, total)) => {
-                if swap || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
+                if swap || other || self.body.as_ref().is_none_or(|b| b.area != area || b.total != total) {
                     let was = self.body.take();
                     let mut b = Body::new(cx, &self.root, area, total)?;
                     if swap {
@@ -337,7 +338,7 @@ impl Page {
                         }
                     } else if let Some(old) = was {
                         self.drop_part(&old.clip);
-                        b.scroll = old.scroll.clamp(0.0, b.limit());
+                        b.scroll = if other { 0.0 } else { old.scroll.clamp(0.0, b.limit()) };
                         glide(&b.scroller, 0.0, -(b.scroll * k).round(), None)?;
                     }
                     // It must be in its place before it is seen for the first time.

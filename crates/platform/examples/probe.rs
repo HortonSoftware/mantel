@@ -22,6 +22,17 @@ fn main() {
                 }
                 println!("local-utc {} idle {} name set: {}", util::local_now() - util::now(), util::idle_seconds(), !util::user_name().is_empty());
             }
+            // What the bar hears of the real pointer, for a minute. It moves nothing.
+            "edges" => {
+                use smooth_core::brink::{Brink, Place};
+                // Each screen counts as two, one above the other, so that this can be tried with any number of them.
+                let all: Vec<_> = util::monitors().iter().flat_map(|m| [0, 1].map(|n| Place { id: m.id + n, x: m.x, y: m.y + m.h / 2 * n as i32, w: m.w, h: m.h / 2 })).collect();
+                let brinks: Vec<_> = all.iter().flat_map(|p| [true, false].map(|b| Brink::of(*p, &all, b))).flatten().collect();
+                println!("{} edges have a screen behind them", brinks.len());
+                let mut e = mouse::Edges::new(show("over"));
+                e.listen(brinks);
+                wait(60_000);
+            }
             "wins" => {
                 let l = wins::Lister::default();
                 for w in l.list() {

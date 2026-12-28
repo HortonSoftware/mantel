@@ -133,6 +133,8 @@ pub enum Field {
     Filter,
     /// The search in what was copied.
     Clips,
+    /// The search in the settings.
+    Settings,
     /// The setting of a module that `State::editing` names.
     Module,
     /// What a button of a notice asks for; see [`typed`].

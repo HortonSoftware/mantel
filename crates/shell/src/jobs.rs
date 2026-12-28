@@ -60,6 +60,8 @@ pub enum Msg {
     Module(crate::ext::Told),
     /// The newer version of Mantel, empty if there is none, or why nobody knows.
     Looked(Result<String, String>),
+    /// The pointer left this screen over the edge of the bar, and where.
+    Over((isize, i32)),
     /// It could not be installed, and why. If it could, nobody is here to hear it.
     NotUpdated(String),
     Weather(Option<Weather>),

@@ -48,9 +48,14 @@ pub fn draw(ui: &mut Ui, p: Page) {
     top.cut_left(10.0);
     ui.text(smooth_core::APP, top, 15.0, 600, c.text);
     nav.cut_top(6.0);
+    ui.field(nav.cut_top(34.0), Field::Settings, tr("Search"), Some(g::SEARCH), 13.0);
+    nav.cut_top(8.0);
+    let q = ui.st.draft(Field::Settings).trim().to_string();
+    let found = looking(ui.st);
+    let each = (nav.h / Page::ALL.len() as f32).min(40.0);
     for x in Page::ALL {
-        let r = nav.cut_top(40.0).inset(0.0, 1.5);
-        let on = x == p;
+        let r = nav.cut_top(each).inset(0.0, 1.5);
+        let on = x == p && !found;
         let (gl, name) = page(x);
         if on {
             ui.out.ring = Some((r, 12.0));
@@ -65,20 +70,99 @@ pub fn draw(ui: &mut Ui, p: Page) {
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
-    ui.text(page(p).1, head, 20.0, 600, c.text);
+    ui.text(if found { tr("Search") } else { page(p).1 }, head, 20.0, 600, c.text);
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
     let h = {
-        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, aimed: false };
-        rows(&mut l, p);
+        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, aimed: false, also: String::new(), seek: None };
+        l.fill(p);
         1e5 - l.a.h
     };
+    if found {
+        if h == 0.0 {
+            return ui.empty(a, g::SEARCH, tr("Nothing found"), &q);
+        }
+        // Other words, another list: it starts at the top.
+        ui.out.list = q;
+    }
     ui.out.body = Some((a, h + 12.0));
 }
 
 pub fn body(ui: &mut Ui, p: Page) {
     let a = ui.p.area();
-    rows(&mut List { ui, a, dry: false, aimed: false }, p);
+    List { ui, a, dry: false, aimed: false, also: String::new(), seek: None }.fill(p);
+}
+
+/// Whether there is something to look for, instead of a page.
+pub fn looking(st: &State) -> bool {
+    !st.draft(Field::Settings).trim().is_empty()
+}
+
+/// What people also call things, by the title in English.
+const ALSO: [(&str, &str); 26] = [
+    ("Accent", "color"),
+    ("App icon size", "bigger smaller"),
+    ("Background", "blur transparent transparency"),
+    ("Character", "animation bounce"),
+    ("Clock", "time am pm"),
+    ("Colour from the album cover", "color music"),
+    ("Do not disturb", "silent quiet mute"),
+    ("Hide by itself", "auto-hide autohide automatically taskbar"),
+    ("Keep space for the bar", "reserve taskbar"),
+    ("Look for new versions", "update automatically"),
+    ("New version", "update"),
+    ("New versions", "update"),
+    ("On every screen", "monitor display multiple"),
+    ("Open apps", "monitor taskbar"),
+    ("Place on the screen", "position edge taskbar"),
+    ("Remember what I copy", "clipboard history"),
+    ("Replace the taskbar", "hide"),
+    ("Show as cards", "popup toast banner"),
+    ("Show names while pointing", "label tooltip"),
+    ("Size", "scale zoom bigger smaller"),
+    ("Speed", "animation"),
+    ("Start with Windows", "autostart startup boot"),
+    ("Step aside for games", "fullscreen gaming"),
+    ("Tint", "color transparency opacity"),
+    ("Typeface", "font"),
+    ("Units", "temperature celsius fahrenheit"),
+];
+/// Whether each of the words is somewhere in `text`: at the start of a word, or anywhere if it is not too short for that.
+fn has(words: &str, text: &str) -> bool {
+    // Both ways to write it, whichever the title has.
+    let plain = |s: &str| s.chars().map(smooth_core::search::fold).collect::<String>().replace("colour", "color");
+    let text = plain(text);
+    plain(words).split_whitespace().all(|w| {
+        // One sign can be a whole word in Chinese or Japanese.
+        let short = w.is_ascii() && w.len() < 3;
+        if short {
+            text.split(|c: char| !c.is_alphanumeric()).any(|t| t.starts_with(w))
+        } else {
+            text.contains(w)
+        }
+    })
+}
+
+/// Only the rows that fit are laid out, each under the name of its page and section.
+struct Seek {
+    words: String,
+    /// The second time round: what is found only by where it stands.
+    by_place: bool,
+    page: &'static str,
+    section: String,
+    named: bool,
+}
+impl Seek {
+    fn fits(&self, title: &str, rest: &str) -> bool {
+        let known = ALSO.iter().filter(|a| tr(a.0) == title).map(|a| a.1);
+        let own = known.fold(format!("{title} {rest}"), |s, a| s + " " + a);
+        let direct = has(&self.words, &own);
+        if self.by_place {
+            !direct && has(&self.words, &format!("{own} {} {}", self.page, self.section))
+        } else {
+            direct
+        }
+    }
 }
 
 struct List<'u, 'a, 'p> {
@@ -86,12 +170,35 @@ struct List<'u, 'a, 'p> {
     a: Rect,
     dry: bool,
     aimed: bool,
+    /// More that the next row can be found by.
+    also: String,
+    seek: Option<Seek>,
 }
 
 type Pick<'x> = (&'x str, bool, Change);
 
 impl List<'_, '_, '_> {
+    /// The rows of a page, or what is looked for on all of them.
+    fn fill(&mut self, p: Page) {
+        if !looking(self.ui.st) {
+            return rows(self, p);
+        }
+        let words = self.ui.st.draft(Field::Settings).to_string();
+        for by_place in [false, true] {
+            for p in Page::ALL {
+                self.seek = Some(Seek { words: words.clone(), by_place, page: page(p).1, section: String::new(), named: false });
+                rows(self, p);
+            }
+        }
+        self.seek = None;
+    }
     fn section(&mut self, s: &str) {
+        match &mut self.seek {
+            Some(k) => (k.section, k.named) = (s.into(), false),
+            None => self.heading(s),
+        }
+    }
+    fn heading(&mut self, s: &str) {
         self.a.cut_top(8.0);
         let r = self.a.cut_top(28.0);
         if !self.dry {
@@ -100,7 +207,7 @@ impl List<'_, '_, '_> {
     }
     /// The next row is what the page was opened for, if this is it.
     fn aim(&mut self, module: &str, key: Option<&str>) {
-        if self.ui.st.at.as_ref().is_some_and(|(m, k)| m == module && k.as_deref() == key) {
+        if self.seek.is_none() && self.ui.st.at.as_ref().is_some_and(|(m, k)| m == module && k.as_deref() == key) {
             self.aimed = true;
         }
     }
@@ -109,6 +216,16 @@ impl List<'_, '_, '_> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
+        let also = std::mem::take(&mut self.also);
+        if let Some(k) = &mut self.seek {
+            if !k.fits(title, &format!("{sub} {also}")) {
+                return None;
+            }
+            if !std::mem::replace(&mut k.named, true) {
+                let at = if k.section.is_empty() || k.section == k.page { k.page.to_string() } else { format!("{} \u{b7} {}", k.page, k.section) };
+                self.heading(&at);
+            }
+        }
         let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
         let aimed = std::mem::take(&mut self.aimed);
         if self.dry {
@@ -144,6 +261,7 @@ impl List<'_, '_, '_> {
     fn choose(&mut self, title: &str, sub: &str, items: &[(String, bool, Act)]) {
         let w = items.iter().map(|i| self.ui.p.measure(&i.0, 12.5, 600)).fold(0.0, f32::max) + 26.0;
         let w = (w * items.len() as f32).min((self.a.w - 2.0 * ROW_PAD) * 0.62);
+        self.also = items.iter().map(|i| i.0.as_str()).collect::<Vec<_>>().join(" ");
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 17.0, w, 34.0);
         let from = self.ui.out.spots.len();
@@ -161,6 +279,7 @@ impl List<'_, '_, '_> {
     }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
+        self.also = label.into();
         if let Some(q) = self.row(title, sub, w) {
             self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
@@ -176,6 +295,9 @@ impl List<'_, '_, '_> {
         }
     }
     fn note(&mut self, s: &str) {
+        if self.seek.is_some() {
+            return;
+        }
         let w = self.a.w - 8.0;
         let h = self.ui.p.shared().measure(s, 12.5, 400, Some(w)).1;
         let r = self.a.cut_top(h + 12.0);
@@ -377,6 +499,7 @@ fn rows(l: &mut List, p: Page) {
                 ("Ctrl + ↵", tr("Open a result as administrator")),
                 ("Esc", tr("Close")),
             ] {
+                l.also = format!("{k} {}", k.replace(" + ", "+"));
                 if let Some(q) = l.row(t, "", 190.0) {
                     let w = l.ui.p.measure(k, 12.5, 600) + 20.0;
                     let r = rect(q.right() - w, q.cy() - 13.0, w, 26.0);
