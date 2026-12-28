@@ -20,10 +20,13 @@ const NONE: usize = usize::MAX;
 pub struct Text {
     pub text: String,
     pub links: Vec<ProseLink>,
+    /// Text of an earlier mail was in it, and is not in `text`.
+    pub left_out: bool,
 }
 
-pub fn from_html(html: &str) -> Text {
-    let mut flow = Flow::default();
+/// Only in a `reply` is an earlier mail left out. Elsewhere it is nowhere else to be read.
+pub fn from_html(html: &str, reply: bool) -> Text {
+    let mut flow = Flow { reply, ..Flow::default() };
     let mut reader = Reader { html, at: 0 };
     while let Some(t) = reader.next() {
         match t {
@@ -572,6 +575,17 @@ enum Earlier {
     Line,
 }
 
+/// How far a mail is in what Gmail puts around all that it quotes. Who answers line by line writes in there, too.
+#[derive(Clone, Copy, PartialEq)]
+enum Between {
+    No,
+    Begun,
+    /// A quote in it has ended.
+    Quoted,
+    /// There are words behind that quote, so all of it is needed.
+    Answered,
+}
+
 struct Element {
     key: u64,
     kind: Kind,
@@ -607,11 +621,32 @@ struct Flow {
     links: u32,
     /// The last link that got a name from us.
     nameless: String,
+    /// A block has ended the paragraph around a link that had no words yet, so they are still to come. How many elements were open then.
+    loose: Option<usize>,
+    /// Such a block is just beginning.
+    keep: bool,
+    reply: bool,
+    between: Between,
     cut: Option<Cut>,
 }
 impl Default for Flow {
     fn default() -> Self {
-        Flow { out: Out::default(), stack: vec![], over: 0, state: State::default(), list: List::default(), row: RowState::default(), fresh: NONE, links: 0, nameless: String::new(), cut: None }
+        Flow {
+            out: Out::default(),
+            stack: vec![],
+            over: 0,
+            state: State::default(),
+            list: List::default(),
+            row: RowState::default(),
+            fresh: NONE,
+            links: 0,
+            nameless: String::new(),
+            loose: None,
+            keep: false,
+            reply: false,
+            between: Between::No,
+            cut: None,
+        }
     }
 }
 
@@ -634,8 +669,15 @@ impl Flow {
         }
         let before = self.out.seen;
         self.out.letter(c);
+        if self.out.seen == before {
+            return;
+        }
+        if self.state.within == 1 && self.between == Between::Quoted {
+            self.between = Between::Answered;
+        }
         // An answer below an earlier mail makes no sense without it.
-        if self.out.seen != before && self.state.within == 0 && self.cut.as_ref().is_some_and(|c| !c.all) {
+        let answer = self.state.within == 0 || self.state.within == 1 && self.between == Between::Answered;
+        if answer && self.cut.as_ref().is_some_and(|c| !c.all) {
             self.cut = None;
         }
     }
@@ -660,7 +702,9 @@ impl Flow {
 
     fn open(&mut self, name: &str, kind: Kind, a: &Attrs) {
         if kind.ends_paragraph() {
+            self.keep = true;
             self.end_open(|k| k == Kind::Paragraph, |k| matches!(k, Kind::Cell | Kind::Table | Kind::Item));
+            self.keep = false;
         }
         match kind {
             Kind::Item => self.end_open(|k| k == Kind::Item, |k| matches!(k, Kind::List | Kind::Cell)),
@@ -746,6 +790,10 @@ impl Flow {
             return self.set(state);
         }
         self.apart(breaks);
+        // A heading in a cell of its own is told from the part above it only by an empty line.
+        if kind == Kind::Heading && breaks == 2 && self.out.chars == self.fresh && self.out.chars == self.row.from && self.out.breaks > 0 {
+            self.out.breaks = 2;
+        }
         if e.aside {
             self.out.spaces = self.out.spaces.max(1);
         }
@@ -797,16 +845,23 @@ impl Flow {
             _ => {}
         }
         let cited = kind == Kind::Quote && a.kind.is_some_and(|k| k.trim().eq_ignore_ascii_case("cite"));
-        if a.id.is_some_and(|i| i.ends_with("divRplyFwdMsg")) {
+        // In a quote it is from a mail before that one, and answers may still follow.
+        if state.within == 0 && a.id.is_some_and(|i| i.ends_with("divRplyFwdMsg")) {
             self.earlier(e.from, true);
         } else if a.has_class(|c| matches!(c, "gmail_quote" | "yahoo_quoted" | "protonmail_quote")) {
-            e.earlier = Earlier::Class;
+            // Gmail's button for a quote gives the same class to one that somebody makes by hand.
+            e.earlier = if kind == Kind::Quote { Earlier::Cite } else { Earlier::Class };
         } else if cited {
             e.earlier = Earlier::Cite;
         } else if kind == Kind::Block && css.line {
             e.earlier = Earlier::Line;
         }
         if matches!(e.earlier, Earlier::Class | Earlier::Cite) {
+            if state.within == 0 {
+                // Yahoo has the earlier mail itself in there, and nobody can say whose words those are.
+                let around = e.earlier == Earlier::Class && !a.has_class(|c| c == "yahoo_quoted");
+                self.between = if around { Between::Begun } else { Between::No };
+            }
             state.within = state.within.saturating_add(1);
         }
         self.stack.push(e);
@@ -833,6 +888,9 @@ impl Flow {
                 self.apart(1);
             }
             return;
+        }
+        if kind == Kind::Link && self.loose.is_some() {
+            return self.end_link();
         }
         let key = key(name);
         let wall = |k: Kind| match kind {
@@ -862,10 +920,21 @@ impl Flow {
     }
 
     fn ended(&mut self, e: &Element) {
+        let at = self.stack.len();
+        if self.loose.is_some_and(|l| at < l) {
+            // Not further than the cell or item that the link began in.
+            if matches!(e.kind, Kind::Cell | Kind::Item) {
+                self.end_link();
+            } else {
+                self.loose = Some(at);
+            }
+        }
         if !self.state.gone {
             let some = self.out.chars > e.from.char;
             match e.kind {
+                Kind::Link if self.keep && self.out.link.as_ref().is_some_and(|l| l.number == e.link && l.from.is_none()) => self.loose = Some(at),
                 Kind::Link if self.out.link.as_ref().is_some_and(|l| l.number == e.link) => self.end_link(),
+                Kind::Quote if e.earlier != Earlier::No && e.before.within == 1 && self.between == Between::Begun && self.out.seen > e.seen => self.between = Between::Quoted,
                 Kind::Item => {
                     self.fresh = e.fresh;
                     // The number of the next one, and nothing else.
@@ -908,7 +977,7 @@ impl Flow {
 
     /// Is what has just ended an earlier mail?
     fn judge(&mut self, e: &Element) {
-        if e.earlier == Earlier::No {
+        if e.earlier == Earlier::No || !self.reply {
             return;
         }
         let inside = &self.out.text[e.from.byte..];
@@ -917,6 +986,7 @@ impl Flow {
         match e.earlier {
             // Somebody hands it on, so it is what the mail is about.
             _ if first.starts_with("-----") => {}
+            Earlier::Class if self.between == Between::Answered => {}
             Earlier::Line => {
                 if about(inside) {
                     self.earlier(e.from, true);
@@ -935,12 +1005,13 @@ impl Flow {
         }
     }
     fn earlier(&mut self, at: Mark, all: bool) {
-        if self.cut.as_ref().is_none_or(|c| all && !c.all) {
+        if self.reply && self.cut.as_ref().is_none_or(|c| all && !c.all) {
             self.cut = Some(Cut { at, all });
         }
     }
 
     fn end_link(&mut self) {
+        self.loose = None;
         let Some(l) = &self.out.link else { return };
         let link = l.link.clone();
         let site = site(&link).to_string();
@@ -957,15 +1028,12 @@ impl Flow {
             self.out.spaces = 1;
             return;
         }
-        let from = self.finish_link(link);
-        if from.is_some_and(|f| fools(&self.out.text[f.byte..], &site)) {
-            self.out.raws(&format!(" ({site})"));
-        }
+        self.finish_link(link);
     }
-    fn finish_link(&mut self, link: String) -> Option<Mark> {
-        let from = self.out.link.take()?.from?;
-        self.out.links.push(ProseLink { from: from.char, to: self.out.chars, link });
-        Some(from)
+    fn finish_link(&mut self, link: String) {
+        if let Some(from) = self.out.link.take().and_then(|l| l.from) {
+            self.out.links.push(ProseLink { from: from.char, to: self.out.chars, link });
+        }
     }
 
     fn image(&mut self, a: &Attrs) {
@@ -995,19 +1063,22 @@ impl Flow {
             text.pop();
             text.push('…');
         }
+        let mut left_out = false;
         if let Some(cut) = self.cut.filter(|c| !text[..c.at.byte].trim().is_empty()) {
+            left_out = !text[cut.at.byte..].trim().is_empty();
             text.truncate(cut.at.byte);
             let end = text.trim_end();
             chars = cut.at.char - text[end.len()..].chars().count();
             text.truncate(end.len());
         }
         links.retain(|l| l.from < l.to && l.to <= chars);
+        let text = with_sites(text, &mut links);
         // Mails also have addresses that are only written down.
         let bare: Vec<_> = addresses(&text).into_iter().filter(|b| links.get(links.partition_point(|l| l.to <= b.from)).is_none_or(|l| l.from >= b.to)).collect();
         links.extend(bare);
         links.sort_by_key(|l| l.from);
         links.truncate(MAX_PROSE_LINKS);
-        Text { text, links }
+        Text { text, links, left_out }
     }
 }
 
@@ -1054,12 +1125,39 @@ fn says_who(line: &str) -> bool {
     let l = line.trim();
     l.ends_with([':', '：']) && l.chars().count() <= 300 && (l.contains("wrote") || l.contains('@') || l.chars().any(|c| c.is_ascii_digit()))
 }
-/// From, sent, to and subject, in any language: lines with a word and a colon.
+fn is_in(names: &str, name: &str) -> bool {
+    names.split('|').any(|n| n == name)
+}
+/// What stands before the lines about a mail, in the languages of the bar and some others.
+const FROM: &str = "from|von|de|da|från|fra|van|od|от|від|kimden|gönderen|feladó|từ|lähettäjä|expéditeur|remitente|mittente|afzender|差出人|送信者|보낸 사람|发件人|\
+    寄件者|寄件人";
+/// What only mails have. Orders and journeys have a date, and the latter also "from" and "to".
+const SENT_SUBJECT: &str = "sent|gesendet|envoyé|envoyé le|enviado|enviado el|enviado em|enviada em|inviato|skickat|sendt|verzonden|lähetetty|wysłano|wysłane|\
+    odesláno|odoslané|отправлено|надіслано|gönderildi|gönderme tarihi|elküldve|đã gửi|送信日時|보낸 날짜|发送时间|寄件日期|傳送時間|subject|betreff|objet|\
+    asunto|assunto|oggetto|ämne|emne|onderwerp|aihe|temat|předmět|predmet|subiect|тема|konu|tárgy|chủ đề|件名|제목|主题|主旨|主題";
+const DATE_TO: &str = "date|datum|fecha|data|dato|päivämäärä|дата|tarih|dátum|ngày|日付|날짜|日期|to|an|à|a|para|til|till|aan|vastaanottaja|do|komu|кому|kime|\
+    címzett|đến|tới|宛先|받는 사람|收件人|收件者";
+/// The lines about an earlier mail: from, sent, to and subject. Others are kept, such as those about an order, and those in a language
+/// that is not known here.
 fn about(s: &str) -> bool {
     let s = s.trim_start_matches(['\n', '>', ' ']);
     let s = upto(s, 2000);
-    let mut lines = s.lines().take_while(|l| !l.trim().is_empty());
-    lines.by_ref().take(3).filter(|l| l.split_once(':').is_some_and(|(w, _)| (1..=25).contains(&w.trim().chars().count()))).count() == 3
+    let mut lines = s.lines().take_while(|l| !l.trim().is_empty()).take(8).filter_map(|l| {
+        let (name, value) = l.split_once([':', '：'])?;
+        Some((name.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '>')).to_lowercase(), value))
+    });
+    let Some((first, value)) = lines.next() else { return false };
+    let address = value.contains('@');
+    if !address && !is_in(FROM, &first) {
+        return false;
+    }
+    let (mut known, mut sure) = (0, address);
+    for (name, _) in lines {
+        let mail = is_in(SENT_SUBJECT, &name);
+        sure |= mail;
+        known += usize::from(mail || is_in(DATE_TO, &name));
+    }
+    known >= 2 && sure
 }
 
 // ---- Links ----
@@ -1095,13 +1193,94 @@ fn fools(words: &str, site: &str) -> bool {
     let site = site.to_ascii_lowercase();
     words.split_whitespace().filter_map(looks_like).any(|w| w != site && !site.strip_suffix(w.as_str()).is_some_and(|s| s.ends_with('.')))
 }
+/// Dots of other scripts, which browsers take for one.
+fn wide_dot(c: char) -> bool {
+    matches!(c, '。' | '．' | '｡')
+}
+/// Whether the letter at this place ends the word before it. Chinese and Japanese have no spaces, so a wide dot between their letters does as well.
+fn ends_word(text: &str, at: usize, c: char) -> bool {
+    let far = |c: Option<char>| c.is_none_or(|c| c >= '\u{2e80}');
+    c.is_whitespace() || wide_dot(c) && (far(text[..at].chars().next_back()) || far(text[at + c.len_utf8()..].chars().next()))
+}
+/// Puts the website of a link behind words that look like another one. What a person reads there is the whole word, also if only a part
+/// of it is the link.
+fn with_sites(text: String, links: &mut Vec<ProseLink>) -> String {
+    struct Note {
+        word: usize,
+        at: usize,
+        sites: Vec<String>,
+    }
+    if links.is_empty() {
+        return text;
+    }
+    let places: Vec<usize> = text.char_indices().map(|c| c.0).chain([text.len()]).collect();
+    let mut room = MAX.saturating_sub(places.len() - 1);
+    let mut notes: Vec<Note> = vec![];
+    links.retain(|l| {
+        let (from, to) = (places[l.from], places[l.to]);
+        let site = site(&l.link);
+        // Longer than any name of a website.
+        let mut start = from;
+        for (i, c) in text[..from].char_indices().rev().take(2000) {
+            if ends_word(&text, i, c) {
+                break;
+            }
+            start = i;
+        }
+        let end = text[to..].char_indices().find(|(i, c)| ends_word(&text, to + i, *c)).map_or(text.len(), |(i, _)| to + i);
+        // The name around it, without what stands before and behind it in the same word.
+        let other = |c: char| !(c.is_alphanumeric() || matches!(c, '-' | '.' | '@') || wide_dot(c));
+        let near = text[start..from].rfind(other).map_or(start, |i| start + i + text[start + i..].chars().next().map_or(0, char::len_utf8));
+        let until = text[to..end].find(other).map_or(end, |i| to + i);
+        if ![&text[from..to], &text[near..until], &text[start..end]].into_iter().any(|w| fools(w, site)) {
+            return true;
+        }
+        let at = to.max(start + closed(&text[start..end]).len());
+        let same = notes.last_mut().filter(|n| n.word == end);
+        if same.as_ref().is_some_and(|n| n.sites.iter().any(|s| s == site)) {
+            return true;
+        }
+        let long = site.chars().count() + 3;
+        if long > room {
+            // Nobody could be told.
+            return false;
+        }
+        room -= long;
+        match same {
+            Some(n) => {
+                n.at = n.at.max(at);
+                n.sites.push(site.into());
+            }
+            None => notes.push(Note { word: end, at, sites: vec![site.into()] }),
+        }
+        true
+    });
+    let mut out = String::with_capacity(text.len() + 64 * notes.len());
+    // Where each one goes, and how many characters it has.
+    let mut added = vec![];
+    let mut done = 0;
+    for n in &notes {
+        let note: String = n.sites.iter().map(|s| format!(" ({s})")).collect();
+        out.push_str(&text[done..n.at]);
+        out.push_str(&note);
+        done = n.at;
+        added.push((places.partition_point(|p| *p < n.at), note.chars().count()));
+    }
+    out.push_str(&text[done..]);
+    for l in links {
+        let before = |f: &dyn Fn(usize) -> bool| added.iter().filter(|a| f(a.0)).map(|a| a.1).sum::<usize>();
+        let (from, to) = (before(&|at| at <= l.from), before(&|at| at < l.to));
+        (l.from, l.to) = (l.from + from, l.to + to);
+    }
+    out
+}
 /// The website that somebody reads in this word.
 fn looks_like(word: &str) -> Option<String> {
     let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
     let word = word.split_once("://").map_or(word, |w| w.1);
     let word = &word[..word.find(['/', '\\', '?', '#', ':', '>', ')', ']', ',', ';', '"']).unwrap_or(word.len())];
     let word = word.rsplit('@').next().unwrap_or("");
-    let name: String = word.chars().map(|c| if matches!(c, '。' | '．' | '｡' | '․') { '.' } else { c }).flat_map(char::to_lowercase).collect();
+    let name: String = word.chars().map(|c| if wide_dot(c) || c == '․' { '.' } else { c }).flat_map(char::to_lowercase).collect();
     let name = name.trim_matches(|c: char| !c.is_alphanumeric());
     let name = name.strip_prefix("www.").filter(|n| n.contains('.')).unwrap_or(name);
     let parts: Vec<&str> = name.split('.').take(130).collect();
@@ -1255,10 +1434,13 @@ const OTHERS: &str = "amp=26 lt=3C gt=3E quot=22 AMP=26 LT=3C GT=3E QUOT=22 COPY
 
 // ---- Mails without HTML ----
 
-pub fn from_plain(text: &str) -> Text {
+/// `reply` as in [`from_html`].
+pub fn from_plain(text: &str, reply: bool) -> Text {
     let clean = sifted(text);
     let mut lines: Vec<&str> = clean.split('\n').map(str::trim_end).collect();
-    without_earlier(&mut lines);
+    let left_out = reply && without_earlier(&mut lines);
+    let end = lines.iter().rposition(|l| !l.trim().is_empty()).map_or(0, |i| i + 1);
+    lines.truncate(end);
     // A soft end of a line shows only where the ends are still there.
     let soft: std::collections::HashSet<*const u8> = clean.split('\n').filter(|l| l.ends_with(' ') && !l.ends_with("  ") && *l != "-- ").map(str::as_ptr).collect();
     let mut out = Out::default();
@@ -1291,7 +1473,7 @@ pub fn from_plain(text: &str) -> Text {
         out.text.push('…');
     }
     let links = addresses(&out.text);
-    Text { text: out.text, links }
+    Text { text: out.text, links, left_out }
 }
 
 /// Without what cannot be seen, and with one kind of new line and space.
@@ -1319,11 +1501,12 @@ fn sifted(text: &str) -> String {
     out
 }
 
-/// Takes the earlier mail at the end away, unless there is nothing else.
-fn without_earlier(lines: &mut Vec<&str>) {
+/// Takes the earlier mail at the end away, unless there is nothing else. True if there was one.
+fn without_earlier(lines: &mut Vec<&str>) -> bool {
+    let mut some = false;
     let words = |l: &&str| !l.trim().is_empty();
     // "-----Original Message-----", or a long line, and then who and when.
-    let header = |i: usize| lines[i + 1..].iter().take(3).filter(|l| l.split_once(": ").is_some_and(|(w, _)| (1..=25).contains(&w.chars().count()))).count() == 3;
+    let header = |i: usize| about(&lines[i + 1..].iter().take(9).map(|l| upto(l, 600)).collect::<Vec<_>>().join("\n"));
     let begins = |l: &str| {
         let own = l.starts_with("-----") && !l.starts_with("------") && l.ends_with("-----") && l.len() > 10;
         own || l.len() >= 20 && l.bytes().all(|b| b == b'_')
@@ -1331,6 +1514,7 @@ fn without_earlier(lines: &mut Vec<&str>) {
     if let Some(i) = (0..lines.len()).find(|i| begins(lines[*i]) && header(*i)) {
         if lines[..i].iter().any(words) {
             lines.truncate(i);
+            some = true;
         }
     }
     let end = lines.iter().rposition(|l| words(l) && !l.starts_with('>')).map_or(0, |i| i + 1);
@@ -1346,10 +1530,10 @@ fn without_earlier(lines: &mut Vec<&str>) {
         }
         if lines[..from].iter().any(words) {
             lines.truncate(from);
+            some = true;
         }
     }
-    let end = lines.iter().rposition(words).map_or(0, |i| i + 1);
-    lines.truncate(end);
+    some
 }
 
 /// Whether these lines are one paragraph that a program has broken, and not a person.
@@ -1378,6 +1562,27 @@ fn wrapped(block: &[&str], soft: impl Fn(&str) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Most of them are replies. Those that are none say so.
+    fn from_html(s: &str) -> Text {
+        super::from_html(s, true)
+    }
+    fn from_plain(s: &str) -> Text {
+        super::from_plain(s, true)
+    }
+    /// Read as a reply and as the first mail of a conversation, nothing is missing.
+    fn whole(s: &str) -> String {
+        let (reply, first) = (from_html(s), super::from_html(s, false));
+        assert!(!reply.left_out && reply == first, "{:?}", reply.text);
+        first.text
+    }
+    /// The lines that Outlook puts before an earlier mail.
+    fn outlook(names: [&str; 4]) -> String {
+        let [from, sent, to, subject] = names;
+        format!(
+            "<div><div style='border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in'><p class=MsoNormal><b>{from}</b> Per Olsen<br><b>{sent}</b> 21.12.2026<br><b>{to}</b> Ola<br><b>{subject}</b> Harbour plan</p></div></div>"
+        )
+    }
 
     /// The words of each link, and where it leads.
     fn links(t: &Text) -> Vec<(String, &str)> {
@@ -1433,7 +1638,7 @@ mod tests {
         );
         assert_eq!(
             t.text,
-            "Harbour News\nBoats are back\n\nThe boats have come back to the harbour, and there is room for three more of them this year.\n\nRead on\n\
+            "Harbour News\n\nBoats are back\n\nThe boats have come back to the harbour, and there is room for three more of them this year.\n\nRead on\n\
              Left has a story that is a little longer than a cell of a table with numbers.\n\nRight has one as well.\n\nsocial.example pictures.example"
         );
         assert_eq!(
@@ -1517,6 +1722,171 @@ mod tests {
     }
 
     #[test]
+    fn a_first_mail_keeps_all_that_it_hands_on() {
+        let desk = format!("<p>FYI</p>{}<p>The plan is attached. Meet at 9.</p>", outlook(["From:", "Sent:", "To:", "Subject:"]));
+        let web = "<div>Please handle this</div><hr><div id=\"x_divRplyFwdMsg\"><b>From:</b> Per<br><b>Subject:</b> Gate</div><div>The gate code is 4711</div>";
+        let gmail = "FYI<div class=\"gmail_quote\"><div class=\"gmail_attr\">On 21.12.2026 16:00, Per wrote:</div><blockquote class=\"gmail_quote\">Noon</blockquote></div>";
+        let apple = "<div>FYI</div><blockquote type=\"cite\"><div>On Dec 21, 2026, at 4:00 PM, Per wrote:</div><div>Noon</div></blockquote>";
+        for (mail, own, last) in [(desk.as_str(), "FYI", "Meet at 9."), (web, "Please handle this", "4711"), (gmail, "FYI", "Noon"), (apple, "FYI", "Noon")] {
+            let t = super::from_html(mail, false);
+            assert!(t.text.starts_with(own) && t.text.ends_with(last) && !t.left_out, "{:?}", t.text);
+            let t = from_html(mail);
+            assert_eq!((t.text.as_str(), t.left_out), (own, true));
+        }
+        let header = "From: Per\nSent: Monday\nTo: Ola\nSubject: Plan\n\nThe plan is attached.";
+        for plain in [format!("FYI\n\n-----Original Message-----\n{header}"), format!("FYI\n\n{}\n{header}", "_".repeat(32)), "FYI\n\nOn 21.12.2026 16:00, Per wrote:\n> Noon".to_string()] {
+            let t = super::from_plain(&plain, false);
+            assert_eq!((t.text.as_str(), t.left_out), (plain.as_str(), false));
+            let t = from_plain(&plain);
+            assert_eq!((t.text.as_str(), t.left_out), ("FYI", true));
+        }
+    }
+
+    #[test]
+    fn a_mail_handed_on_from_gmail_or_apple_stays_also_in_a_conversation() {
+        let gmail = "FYI<div class=\"gmail_quote\"><div class=\"gmail_attr\">---------- Forwarded message ---------<br>From: Per</div>The plan\
+            <div class=\"gmail_quote\"><div class=\"gmail_attr\">On 20.12.2026 16:00, Ola wrote:</div><blockquote class=\"gmail_quote\">Where?</blockquote></div>At the gate</div>";
+        assert_eq!(whole(gmail), "FYI\n---------- Forwarded message ---------\nFrom: Per\nThe plan\nOn 20.12.2026 16:00, Ola wrote:\n\n> Where?\n\nAt the gate");
+        let apple = "<div>FYI</div><blockquote type=\"cite\"><div>Begin forwarded message:</div><br><div><b>From: </b>Per</div><div><b>Subject: </b>Gate</div><br><div>4711</div></blockquote>";
+        assert!(whole(apple).ends_with("4711"));
+    }
+
+    #[test]
+    fn the_header_of_outlook_is_known_in_several_languages() {
+        let names = [
+            ["From:", "Sent:", "To:", "Subject:"],
+            ["Von:", "Gesendet:", "An:", "Betreff:"],
+            ["De:", "Enviado el:", "Para:", "Asunto:"],
+            ["De&nbsp;:", "Envoy&eacute;&nbsp;:", "&Agrave;&nbsp;:", "Objet&nbsp;:"],
+            ["发件人:", "发送时间:", "收件人:", "主题:"],
+        ];
+        for n in names {
+            let t = from_html(&format!("<p class=MsoNormal>Yes.</p>{}<p>Is it ready?</p>", outlook(n)));
+            assert_eq!((t.text.as_str(), t.left_out), ("Yes.", true), "{n:?}");
+        }
+        for h in ["Von: Per\nGesendet: Montag\nAn: Ola\nBetreff: Plan", "De: Per\nEnviado: lunes\nPara: Ola\nAsunto: Plano", "*From:* per@example.com\n*Date:* Monday\n*To:* Ola"] {
+            assert_eq!(from_plain(&format!("Yes.\n\n-----Mail-----\n{h}\n\nIs it ready?")).text, "Yes.", "{h}");
+        }
+        assert!(!about("From: Oslo\nTo: Bergen\nDate: 3 May") && !about("Order: 12\nSent: today\nTo: Ola") && !about("From: the harbour\nSent: today\nWeight: 2"));
+    }
+
+    #[test]
+    fn an_order_and_a_code_are_never_an_earlier_mail() {
+        let order = "<p>Thank you for your order.</p><div style=\"border-top:1px solid #ddd\">Order: 1234<br>Date: 21 December<br>Total: 42.50</div>\
+            <table><tr><td>Rope</td><td>2</td></tr></table><p>Pick it up at gate 4 with code 9911.</p>";
+        assert_eq!(whole(order), "Thank you for your order.\n\nOrder: 1234\nDate: 21 December\nTotal: 42.50\nRope · 2\n\nPick it up at gate 4 with code 9911.");
+        let lines = "<p>Thank you.</p><div style=\"border-top:1px solid\"><div>Order: 1234</div><div>Date: today</div><div>Total: 5</div></div><p>Code 9911</p>";
+        assert_eq!(whole(lines), "Thank you.\n\nOrder: 1234\nDate: today\nTotal: 5\n\nCode 9911");
+        let code = "<p>Somebody signs in.</p><div style=\"border-top:1px solid #ddd\">Code: 471100<br>Device: Laptop<br>Valid until: 4:00 PM</div><p>Tell nobody.</p>";
+        assert_eq!(whole(code), "Somebody signs in.\n\nCode: 471100\nDevice: Laptop\nValid until: 4:00 PM\n\nTell nobody.");
+        let plain = format!("Thank you.\n{}\nOrder: 12\nDate: today\nTotal: 5\n\nCode 9911", "_".repeat(30));
+        assert_eq!(from_plain(&plain), super::from_plain(&plain, false));
+        assert_eq!(from_plain(&plain).text, plain);
+    }
+
+    #[test]
+    fn answers_between_the_lines_of_a_quote_stay() {
+        let quote = |s: &str| format!("<blockquote class=\"gmail_quote\">{s}</blockquote>");
+        let mail = |inside: &str| format!("<div>See my answers below.</div><br><div class=\"gmail_quote\"><div class=\"gmail_attr\">On 21.12.2026 16:00, Per wrote:<br></div>{inside}</div>");
+        let t = whole(&mail(&format!("{}<div>At nine.</div>{}<div>At the gate.</div>", quote("When?"), quote("Where?"))));
+        assert_eq!(t, "See my answers below.\n\nOn 21.12.2026 16:00, Per wrote:\n\n> When?\n\nAt nine.\n\n> Where?\n\nAt the gate.");
+        // One answer, and the rest of the quote below it.
+        assert!(whole(&mail(&format!("{}<div>At nine.</div>{}", quote("When?"), quote("Where?")))).ends_with("At nine.\n\n> Where?"));
+        // The earlier mail has answers of its own.
+        let deep = quote(&format!("Fine.<div class=\"gmail_quote\"><div class=\"gmail_attr\">On 20.12.2026 16:00, Ola wrote:</div>{}<div>At noon.</div></div>Per", quote("When?")));
+        for inside in [quote("When?"), format!("{}<div><br></div>\n&nbsp;", quote("When?")), deep] {
+            let t = from_html(&mail(&inside));
+            assert_eq!((t.text.as_str(), t.left_out), ("See my answers below.", true));
+        }
+        let yahoo = "Yes.<div class=yahoo_quoted><div>On 21.12.2026 16:00, Per wrote:</div><blockquote type=cite>When?</blockquote>At noon, says Per</div>";
+        assert_eq!((html(yahoo).as_str(), from_html(yahoo).left_out), ("Yes.", true));
+    }
+
+    #[test]
+    fn a_header_of_outlook_in_a_quote_takes_no_answers_away() {
+        let old = "When?<div id=\"m_1divRplyFwdMsg\"><b>From:</b> Ola<br><b>Subject:</b> Gate</div><div>Hello</div>";
+        let gmail = format!(
+            "See below.<div class=\"gmail_quote\"><div class=\"gmail_attr\">On 21.12.2026 16:00, Per wrote:</div><blockquote class=\"gmail_quote\">{old}</blockquote><div>At nine.</div></div>"
+        );
+        let apple = format!("See below.<div>On 21.12.2026 16:00, Per wrote:</div><blockquote type=cite>{old}</blockquote><div>At nine.</div>");
+        let on = format!("FYI<div class=\"gmail_quote\"><div class=\"gmail_attr\">---------- Forwarded message ---------<br>From: Per</div>{old}<div>At nine.</div></div>");
+        for mail in [&gmail, &apple, &on] {
+            let t = whole(mail);
+            assert!(t.contains("Hello") && t.ends_with("At nine."), "{t:?}");
+        }
+        // Without an answer all of the quote goes, as ever.
+        let t = from_html(&gmail.replace("<div>At nine.</div>", ""));
+        assert_eq!((t.text.as_str(), t.left_out), ("See below.", true));
+    }
+
+    #[test]
+    fn a_quote_made_by_hand_in_gmail_stays() {
+        let quote = "<blockquote class=\"gmail_quote\">Closed on Monday</blockquote>";
+        assert_eq!(whole(&format!("<div>The sign says:</div>{quote}")), "The sign says:\n\n> Closed on Monday");
+        // Older mails of Gmail have no wrapper around it.
+        let t = from_html(&format!("Yes.<br><span class=\"gmail_quote\">On 21.12.2026 16:00, Per wrote:</span>{quote}"));
+        assert_eq!((t.text.as_str(), t.left_out), ("Yes.", true));
+    }
+
+    #[test]
+    fn a_button_in_a_paragraph_keeps_its_link() {
+        let table = "<table><tr><td>Reset password</td></tr></table>";
+        for button in ["<div>Reset password</div>", table, "<div><img src=x.png alt='Reset password'></div>"] {
+            let t = from_html(&format!("<p>Hello <a href=https://shop.example/x>{button}</a></p><p>Or not.</p>"));
+            assert_eq!(links(&t), [("Reset password".to_string(), "https://shop.example/x")], "{button}");
+            assert_eq!(t.text, "Hello\n\nReset password\n\nOr not.", "{button}");
+            sound(&t);
+        }
+        // Without an end it goes no further than its cell, its item or the next link.
+        for (mail, words) in [
+            ("<table><tr><td><p><a href=https://shop.example/x><div>Reset</div><td>Other</table>", vec!["Reset"]),
+            ("<ul><li><p><a href=https://shop.example/x><div>Reset</div><li>Other</ul>", vec!["Reset"]),
+            ("<p><a href=https://shop.example/x><div>Reset</div><a href=https://shop.example/y>Help</a> Other", vec!["Reset", "Help"]),
+            ("<p><a href=https://shop.example/x>Reset<div>Other</div></a>", vec!["Reset"]),
+            ("<p><a href=https://shop.example/x><div></div></a></p>Other", vec!["shop.example"]),
+        ] {
+            let t = from_html(mail);
+            assert_eq!(links(&t).into_iter().map(|l| l.0).collect::<Vec<_>>(), words, "{mail} {:?}", t.text);
+            sound(&t);
+        }
+    }
+
+    #[test]
+    fn a_link_on_a_part_of_an_address_says_where_it_leads() {
+        let (evil, other) = ("<a href=https://evil.example/>", "<a href=https://other.example/>");
+        for (mail, text) in [
+            (format!("Go to {evil}bank</a>.com/login or https://bank.{evil}com</a>/login."), "Go to bank.com/login (evil.example) or https://bank.com/login (evil.example)."),
+            (format!("Go to {evil}bank</a>.{evil}com</a>/login now"), "Go to bank.com/login (evil.example) now"),
+            (format!("Go to {evil}bank</a>.{other}com</a>/login now"), "Go to bank.com/login (evil.example) (other.example) now"),
+            (format!("Site:{evil}bank.com</a>, (bank.{evil}com</a>)!"), "Site:bank.com (evil.example), (bank.com) (evil.example)!"),
+            (format!("https://x.example/{evil}bank</a>。com"), "https://x.example/bank。com (evil.example)"),
+            (format!("Go to {evil}bank</a>.{evil}com or here</a> now"), "Go to bank.com (evil.example) or here (evil.example) now"),
+            ("<a href=https://www.bank.com/>bank</a>.com and <a href=https://bank.com/>here</a>.".to_string(), "bank.com and here."),
+            (format!("詳細は{evil}こちら</a>をご覧ください。次の案内"), "詳細はこちらをご覧ください。次の案内"),
+        ] {
+            let t = from_html(&mail);
+            assert_eq!(t.text, text);
+            sound(&t);
+        }
+        let t = from_html(&format!("Go to {evil}bank</a>.com or <a href=https://harbour.example/>the harbour</a> or www.boats.example"));
+        assert_eq!(links(&t).into_iter().map(|l| l.0).collect::<Vec<_>>(), ["bank", "the harbour", "www.boats.example"]);
+        // Where there is no room to say so, there is no link.
+        let t = from_html(&format!("{} {evil}bank</a>.com", "x ".repeat((MAX - 10) / 2)));
+        assert!(t.text.ends_with("bank.com") && t.links.is_empty());
+        sound(&t);
+        let long = format!("{evil}x</a>.a").repeat(20_000);
+        sound(&from_html(&long));
+    }
+
+    #[test]
+    fn a_heading_in_a_cell_stands_apart() {
+        let mail = |h: &str| format!("<table><tr><td>The Tide Letter</td></tr></table><table><tr><td>{h}</td></tr><tr><td>By the sea.</td></tr></table>");
+        assert_eq!(html(&mail("<h1>Five walks</h1>")), "The Tide Letter\n\nFive walks\n\nBy the sea.");
+        assert_eq!(html(&mail("<h1 style='display:inline'>Five walks</h1>")), "The Tide Letter\nFive walks\nBy the sea.");
+        assert_eq!(html("<table><tr><td><h2>Rope</h2></td><td><h2>2</h2></td></tr></table>"), "Rope · 2");
+    }
+
+    #[test]
     fn what_a_browser_would_not_show_is_left_out() {
         let hidden = [
             "style='display:none'",
@@ -1564,6 +1934,12 @@ mod tests {
         assert_eq!(links(&t), [("https://plans.example/a_(b)".to_string(), "https://plans.example/a_(b)"), ("www.harbour.example/x".to_string(), "https://www.harbour.example/x")]);
         assert_eq!(from_plain("> only this\n> is there").text, "> only this\n> is there");
         assert_eq!(from_plain("> Is it?\nYes.").text, "> Is it?\nYes.");
+        assert_eq!(from_plain("Yes.\n\nOn Sunday, Ola\n<ola@example.com> wrote:\n> Noon?\n>\n> Ola\n").text, "Yes.");
+        for all in ["Yes.\n> Noon?\nNo.", "On Sunday Ola wrote:\n> Noon?"] {
+            let t = from_plain(all);
+            assert_eq!((t.text.as_str(), t.left_out), (all, false));
+        }
+        assert_eq!(from_plain("Please look at this:\n> Noon?").text, "Please look at this:", "that line is from the person");
         assert_eq!(from_plain("Yes.\n\n-----Original Message-----\nFrom: Per\nSent: Monday\nTo: Ola\n\nIs it?").text, "Yes.");
         assert_eq!(from_plain("a\u{202e}b\u{200b}c\u{0}\t\u{1f469}\u{200d}\u{1f680}").text, "abc    \u{1f469}\u{200d}\u{1f680}");
         sound(&t);

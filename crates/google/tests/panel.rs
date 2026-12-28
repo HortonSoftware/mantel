@@ -208,6 +208,26 @@ fn a_mail_without_text_says_so() {
 }
 
 #[test]
+fn an_open_mail_says_that_earlier_text_was_left_out() {
+    let quote = "<div style='border:none;border-top:solid 1pt'>From: Per<br>Sent: Monday<br>To: Ola<br>Subject: Gate</div><p>The code is 4711.</p>";
+    let t = seen("left-out", |g| {
+        for (id, thread, own) in [("m1", "t-1", "FYI"), ("m2", "t-1", "Fine."), ("m3", "t-2", "Hello"), ("m4", "t-2", "See below")] {
+            g.now.fetch_add(1000, std::sync::atomic::Ordering::SeqCst);
+            g.write(id, thread, OLA, part("text/html", &format!("<p>{own}</p>{quote}")));
+        }
+        g.mails.get_mut("m4").unwrap().subject = "WG: Gate".into();
+    });
+    let said = |t: &Test| t.main().parts.iter().filter(|p| matches!(p, Part::Text { text, .. } if text == "Earlier text is in Gmail.")).count();
+    t.open("t-1");
+    assert_eq!((t.text().trim(), said(&t)), ("Fine.", 1));
+    // The first one of a conversation is whole: what it quotes is nowhere else.
+    t.ok("unfold", json!({ "id": "m1" }));
+    assert!(t.text().contains("FYI") && t.text().contains("4711") && said(&t) == 1, "{}", t.text());
+    t.open("t-2");
+    assert!(t.text().contains("See below") && t.text().contains("4711") && said(&t) == 0, "{}", t.text());
+}
+
+#[test]
 fn a_mail_that_does_not_come_can_be_tried_again() {
     let t = seen("again-mail", |g| g.write("m1", "t-1", OLA, part("text/plain", "Boats at noon")));
     t.g().error("GET", "/threads/t-1?format=full", 503, "backendError");
