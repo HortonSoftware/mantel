@@ -771,6 +771,9 @@ fn work_pastes_what_was_cut_or_copied() {
     use mantel_files::out::{cut_is_done, pasted, put_cut};
     use mantel_kit::window::Handle;
     let window = Handle::of(windows::Win32::Foundation::HWND(owner() as _));
+    // The test before may have left files there: all of them share one clipboard.
+    let words = || mantel_kit::out::put(window, windows::Win32::System::Ole::CF_UNICODETEXT, &[65, 0, 0, 0]).unwrap();
+    words();
     assert_eq!(apart(pasted), None);
     // Nobody looks for them, so they need not be there.
     let files = [PathBuf::from("C:\\made up\\zw\u{f6}lf \u{1F6A2}.txt"), PathBuf::from("C:\\made up\\Harbour")];
@@ -787,7 +790,7 @@ fn work_pastes_what_was_cut_or_copied() {
     let p = apart(pasted).unwrap();
     assert!(p.cut && apart(|| cut_is_done(window, &p)));
     assert_eq!((apart(pasted), apart(|| cut_is_done(window, &p))), (None, false));
-    mantel_kit::out::put(window, windows::Win32::System::Ole::CF_UNICODETEXT, &[65, 0, 0, 0]).unwrap();
+    words();
     assert_eq!(apart(pasted), None);
 }
 
