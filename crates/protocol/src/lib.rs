@@ -10,6 +10,7 @@
 //! - [`names`]: the commands and topics of Core itself. [`launch`]: what Core hands a module at its start.
 
 pub mod connection;
+pub mod days;
 pub mod ends;
 pub mod events;
 pub mod files;
@@ -37,7 +38,7 @@ pub use pipe::Server;
 pub use serde_json::{json, Map, Value};
 
 /// The version spoken here. The major one changes when an older program would misunderstand; the minor one when something is added.
-pub const PROTOCOL: Protocol = Protocol { major: 1, minor: 1 };
+pub const PROTOCOL: Protocol = Protocol { major: 1, minor: 2 };
 
 /// A lock that a panic elsewhere does not turn into a second panic here.
 pub(crate) fn lock<T: ?Sized>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {

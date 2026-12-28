@@ -16,6 +16,11 @@ pub const MAX_ITEMS_BYTES: usize = 256 * 1024;
 pub const MAX_PARTS: usize = 500;
 pub const MAX_POINTS: usize = 240;
 pub const MAX_TEXT: usize = 4000;
+/// Of one `prose`, and its links.
+pub const MAX_PROSE: usize = 20_000;
+pub const MAX_PROSE_LINKS: usize = 200;
+/// Side by side in one panel.
+pub const MAX_SECTIONS: usize = 3;
 /// Notices of one module. The bar keeps the newest.
 pub const MAX_NOTICES: usize = 100;
 pub const MAX_NOTICE_BUTTONS: usize = 3;
@@ -322,9 +327,76 @@ pub enum Part {
         #[serde(default)]
         role: Tone,
     },
+    /// A part of a panel or a tab with a list of its own. Sections stand side by side where there is room, and scroll apart.
+    Section(Section),
+    /// A line to write in. Enter sends it as `value` and empties the field once the call has ended with `ok`.
+    Field {
+        /// What the text is for, as in [`NoticeField`].
+        id: String,
+        label: String,
+        action: Action,
+    },
+    /// A day that can be chosen or taken away. The bar adds it as `value`: `2026-12-27`, or nothing for none.
+    Day {
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day: Option<String>,
+        action: Action,
+    },
+    /// Text to read, with line breaks and links in it.
+    Prose {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        links: Vec<ProseLink>,
+    },
     /// From a newer version. The bar passes over it.
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    /// How far it was scrolled belongs to this id. Has to be unique in its panel.
+    pub id: String,
+    pub title: String,
+    /// The one that the panel is for. It gets the most room.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
+    /// The way back to what was here before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub back: Option<Action>,
+    /// Anything but sections.
+    pub parts: Vec<Part>,
+}
+
+/// From and to in characters (not bytes) of the text, `to` not included. Only what [`host`] lets through is opened.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProseLink {
+    pub from: usize,
+    pub to: usize,
+    pub link: String,
+}
+
+/// A box before the title that is ticked or not. The bar adds the new state as `value`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    pub on: bool,
+    pub action: Action,
+}
+
+/// The title of a row can be written anew in its place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Edit {
+    /// What the text is for, as in [`NoticeField`].
+    pub id: String,
+    pub label: String,
+    /// What is in the field at first.
+    pub text: String,
+    /// Gets the text as `value`.
+    pub action: Action,
+    /// Below the field while it is open: buttons, days, switches and choices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
 }
 
 /// A line of a list.
@@ -337,6 +409,19 @@ pub struct Row {
     pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<Mark>,
+    /// Below the detail, in one line, such as the first words of a mail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Short, at the end of the line of the title, such as a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<String>,
+    /// Stands out from the others, such as something unread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strong: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<Edit>,
     /// At its end: anything but rows and notes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part>,
@@ -482,6 +567,16 @@ pub fn check_results(results: &Results, manifest: &Manifest) -> Vec<Finding> {
     c.found
 }
 
+/// Where parts stand, and so which of them fit.
+#[derive(Clone, Copy, PartialEq)]
+enum Room {
+    Line,
+    /// Below what is being written.
+    Edit,
+    Section,
+    Whole,
+}
+
 struct Checker<'a> {
     manifest: &'a Manifest,
     items: &'a Items,
@@ -594,13 +689,39 @@ impl Checker<'_> {
             self.label(&at, &r.title);
             r.detail.iter().for_each(|t| self.text(&at, t));
             r.icon.iter().for_each(|i| self.mark(&at, i));
+            r.text.iter().chain(&r.aside).for_each(|t| self.text(&at, t));
+            if let Some(c) = &r.check {
+                self.action(&at, &c.action, Some(Value::Bool(!c.on)));
+            }
+            if let Some(e) = &r.edit {
+                self.field(&at, &e.id, &e.label, &e.action);
+                self.text(&at, &e.text);
+                self.parts_in(&format!("{at}.edit"), &e.parts, Room::Edit);
+            }
             self.parts(&at, &r.parts, false);
             r.action.iter().for_each(|a| self.action(&at, a, None));
         }
     }
 
-    /// `tall`: there is room for rows and notes.
     fn parts(&mut self, at: &str, parts: &[Part], tall: bool) {
+        self.parts_in(at, parts, if tall { Room::Whole } else { Room::Line });
+    }
+    fn field(&mut self, at: &str, id: &str, label: &str, action: &Action) {
+        self.label(at, label);
+        if id.trim().is_empty() {
+            self.error(at, "a field needs an id that says what its text is for");
+        }
+        self.action(at, action, Some(json!("Some text")));
+    }
+    fn parts_in(&mut self, at: &str, parts: &[Part], room: Room) {
+        let tall = matches!(room, Room::Whole | Room::Section);
+        let sections: Vec<&str> = parts.iter().filter_map(|p| if let Part::Section(s) = p { Some(s.id.as_str()) } else { None }).collect();
+        if sections.len() > MAX_SECTIONS {
+            self.error(at, format!("more than {MAX_SECTIONS} sections"));
+        }
+        if sections.iter().enumerate().any(|(i, id)| id.is_empty() || sections[..i].contains(id)) {
+            self.error(at, "a section needs an id that no other section has");
+        }
         if parts.len() > MAX_PARTS {
             self.error(at, format!("more than {MAX_PARTS} parts"));
         }
@@ -648,6 +769,32 @@ impl Checker<'_> {
                     }
                     for o in options {
                         self.action(at, action, Some(Value::String(o.id.clone())));
+                    }
+                }
+                Part::Section(_) if room != Room::Whole => self.error(at, "sections only fit in panels and tabs, and not in each other"),
+                Part::Section(s) => {
+                    self.label(at, &s.title);
+                    s.back.iter().for_each(|a| self.action(at, a, None));
+                    self.parts_in(&format!("{at}.{}", s.id), &s.parts, Room::Section);
+                }
+                Part::Field { .. } | Part::Prose { .. } if !tall => self.error(at, "fields and prose only fit in panels and tabs"),
+                Part::Field { id, label, action } => self.field(at, id, label, action),
+                Part::Day { .. } if room == Room::Line => self.error(at, "a day only fits in panels, tabs and below what is being written"),
+                Part::Day { label, day, action } => {
+                    self.label(at, label);
+                    if day.as_ref().is_some_and(|d| !crate::days::is_day(d)) {
+                        self.error(at, "a day is written like 2026-12-27");
+                    }
+                    self.action(at, action, Some(json!("2026-12-27")));
+                    self.action(at, action, Some(json!("")));
+                }
+                Part::Prose { text, links } => {
+                    let long = text.chars().count();
+                    if long > MAX_PROSE || links.len() > MAX_PROSE_LINKS {
+                        self.error(at, format!("prose has at most {MAX_PROSE} characters and {MAX_PROSE_LINKS} links"));
+                    }
+                    if links.iter().any(|l| l.from >= l.to || l.to > long || host(&l.link).is_none()) || links.windows(2).any(|l| l[0].to > l[1].from) {
+                        self.error(at, "a link has a place in the text, does not overlap the one before, and is a website that may be opened");
                     }
                 }
                 Part::Unknown => self.found.push(Finding::warning(at, "not a part this version knows")),
@@ -853,6 +1000,44 @@ mod tests {
         assert!(found.len() == 2 && found.iter().all(|f| f.text.contains("destructive")), "{found:?}");
         let many: Items = (0..=MAX_NOTICES).map(|i| (format!("n{i}"), serde_json::from_value(notices()["m8"].clone()).unwrap())).collect();
         assert!(check(&many, &manifest()).iter().any(|f| f.text.contains("more than 100")));
+    }
+
+    #[test]
+    fn a_panel_with_sections_keeps_its_shape_and_is_checked() {
+        let m: Manifest = serde_json::from_value(json!({
+            "id": "demo", "name": "Demo", "version": "1.0.0", "protocol": { "major": 1, "minor": 2 }, "program": "demo.exe", "data_version": 1,
+            "commands": [
+                { "name": "back", "about": "Goes back." },
+                { "name": "tick", "about": "Ticks.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "boolean" } } } },
+                { "name": "write", "about": "Writes.", "input": { "type": "object", "required": ["value"], "properties": { "value": { "type": "string" } } } }
+            ],
+            "events": [{ "name": "items", "about": "What it shows." }]
+        }))
+        .unwrap();
+        let good = json!({ "panel": { "item": "panel", "title": "Demo", "parts": [
+            { "part": "section", "id": "letter", "title": "Harbour plan", "main": true, "back": { "command": "back" }, "parts": [
+                { "part": "prose", "text": "S\u{e9}e the plan", "links": [{ "from": 8, "to": 12, "link": "https://harbour.example/" }] }
+            ] },
+            { "part": "section", "id": "tasks", "title": "Tasks", "parts": [
+                { "part": "field", "id": "new", "label": "Add a task", "action": { "command": "write" } },
+                { "part": "row", "id": "a", "title": "Water the garden", "text": "More", "aside": "Mon", "strong": true, "check": { "on": false, "action": { "command": "tick" } },
+                  "edit": { "id": "a", "label": "Task", "text": "Water the garden", "action": { "command": "write" }, "parts": [{ "part": "day", "label": "Day", "day": "2026-12-27", "action": { "command": "write" } }] } }
+            ] }
+        ] } });
+        let items: Items = serde_json::from_value(good.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&items).unwrap(), good);
+        assert_eq!(check(&items, &m), []);
+        let mut bad = good.clone();
+        let parts = &mut bad["panel"]["parts"];
+        parts[0]["parts"][0]["links"][0]["to"] = json!(14);
+        parts[1]["id"] = json!("letter");
+        parts[1]["parts"][1]["edit"]["parts"][0]["day"] = json!("27.12.");
+        parts[1]["parts"][0] = good["panel"]["parts"][0].clone();
+        let found = check(&serde_json::from_value(bad).unwrap(), &m);
+        for part in ["a place in the text", "no other section", "2026-12-27", "not in each other"] {
+            assert!(found.iter().any(|f| f.text.contains(part)), "{part}: {found:?}");
+        }
+        assert_eq!(found.len(), 4, "{found:?}");
     }
 
     #[test]

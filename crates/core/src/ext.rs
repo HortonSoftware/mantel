@@ -135,8 +135,27 @@ fn tidy(i: &mut Item) -> bool {
     }
 }
 
+/// The bar opens the links, so it looks at them itself. Whatever has no place in the text goes.
+fn prose(text: &mut String, links: &mut Vec<ProseLink>) -> bool {
+    // Nothing may be taken out before a link, or its place would be wrong.
+    *text = text.chars().take(MAX_PROSE).map(|c| if c != '\n' && c.is_control() { ' ' } else { c }).collect();
+    let (long, mut end) = (text.chars().count(), 0);
+    links.retain(|l| {
+        let good = l.from >= end && l.from < l.to && l.to <= long && host(&l.link).is_some();
+        end = if good { l.to } else { end };
+        good
+    });
+    links.truncate(MAX_PROSE_LINKS);
+    !text.trim().is_empty()
+}
+
 /// `tall`: there is room for rows and notes.
 fn parts(all: &mut Vec<Part>, tall: bool) {
+    parts_in(all, tall, tall);
+}
+/// `whole`: this is not in a section already.
+fn parts_in(all: &mut Vec<Part>, tall: bool, whole: bool) {
+    let mut sections = std::collections::HashSet::new();
     let mut ids = std::collections::HashSet::new();
     all.retain_mut(|p| match p {
         Part::Text { text, .. } => words_only(text, if tall { MAX_TEXT } else { LINE }, tall),
@@ -172,6 +191,16 @@ fn parts(all: &mut Vec<Part>, tall: bool) {
             options.truncate(OPTIONS);
             line(label) && !options.is_empty()
         }
+        Part::Section(s) => {
+            parts_in(&mut s.parts, true, false);
+            whole && line(&mut s.title) && !s.id.is_empty() && sections.len() < MAX_SECTIONS && sections.insert(s.id.clone())
+        }
+        Part::Field { id, label, .. } => tall && !id.is_empty() && line(label),
+        Part::Day { label, day, .. } => {
+            day.take_if(|d| !mantel_protocol::days::is_day(d));
+            line(label)
+        }
+        Part::Prose { text, links } => tall && prose(text, links),
         Part::Unknown => false,
     });
     all.truncate(if tall { MAX_PARTS } else { FEW });
@@ -181,6 +210,13 @@ fn row(r: &mut Row) -> bool {
     parts(&mut r.parts, false);
     r.icon.take_if(|i| !mark(i));
     r.detail.take_if(|d| !line(d));
+    r.text.take_if(|t| !words_only(t, 2 * LINE, false));
+    r.aside.take_if(|t| !line(t));
+    if let Some(e) = &mut r.edit {
+        parts(&mut e.parts, false);
+        e.text = e.text.chars().take(MAX_TEXT).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    }
+    r.edit.take_if(|e| e.id.is_empty() || !line(&mut e.label));
     line(&mut r.title) && !r.id.is_empty()
 }
 
@@ -708,7 +744,8 @@ pub fn words(parts: &[Part], now: u64) -> String {
         Part::Chart { label, .. } | Part::Dot { label, .. } => Some(label.clone()),
         Part::Choice { label, options, chosen, .. } => Some(options.iter().find(|o| o.id == *chosen).map_or(label.clone(), |o| format!("{label}: {}", o.label))),
         // These have places of their own.
-        Part::Row(_) | Part::Button { .. } | Part::Switch { .. } | Part::Unknown => None,
+        Part::Prose { text, .. } => Some(text.clone()),
+        Part::Row(_) | Part::Button { .. } | Part::Switch { .. } | Part::Section(_) | Part::Field { .. } | Part::Day { .. } | Part::Unknown => None,
     });
     let mut out: Vec<String> = vec![];
     for w in all {
@@ -973,6 +1010,23 @@ mod tests {
         let rows: Vec<Value> = [json!({ "id": "x", "title": "Nothing to do" }), json!(3)].into_iter().chain((0..20).map(row)).collect();
         assert_eq!(found(&json!({ "results": rows })).len(), FOUND);
         assert!(found(&json!({ "rows": [] })).is_empty() && found(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn a_panel_with_sections_is_brought_within_the_limits() {
+        let row = json!({ "part": "row", "id": "a", "title": "Water the garden", "aside": " ", "edit": { "id": "", "label": "Task", "text": "x", "action": { "command": "c" } } });
+        let links = json!([{ "from": 0, "to": 3, "link": "https://harbour.example/" }, { "from": 2, "to": 5, "link": "https://harbour.example/" }, { "from": 4, "to": 7, "link": "file:///C:/a" }, { "from": 4, "to": 70, "link": "https://harbour.example/" }]);
+        let section = |id: &str, parts: Value| json!({ "part": "section", "id": id, "title": "S", "parts": parts });
+        let inner = json!([section("deep", json!([])), row, { "part": "prose", "text": "The\tplan", "links": links }, { "part": "day", "label": "Day", "day": "soon", "action": { "command": "c" } }]);
+        let all = json!([section("a", inner), section("a", json!([])), section("b", json!([])), section("c", json!([])), section("d", json!([]))]);
+        let items =
+            read(&json!({ "p": { "item": "panel", "title": "P", "parts": all }, "i": { "item": "island", "label": "I", "parts": [section("a", json!([])), { "part": "text", "text": "x" }] } }));
+        let (Item::Panel(p), Item::Island(i)) = (&items["p"], &items["i"]) else { panic!() };
+        assert_eq!((p.parts.len(), i.parts.len()), (3, 1));
+        let Part::Section(s) = &p.parts[0] else { panic!() };
+        let [Part::Row(r), Part::Prose { text, links }, Part::Day { day: None, .. }] = &s.parts[..] else { panic!("{s:?}") };
+        assert!(r.edit.is_none() && r.aside.is_none());
+        assert_eq!((text.as_str(), links.len(), links[0].to), ("The plan", 1, 3));
     }
 
     #[test]

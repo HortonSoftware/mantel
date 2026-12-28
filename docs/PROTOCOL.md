@@ -241,7 +241,11 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 | `ring`, `progress` | `label`, `level`: from 0 to 1, or `{"from":…,"until":…}` to fill by itself. Without it: busy |
 | `chart` | `label`, `points` (up to 240, oldest first), `top` |
 | `dot` | `label`, `role`: `neutral`, `active`, `good`, `warning`, `bad` |
-| `row` | `id`, `title`, `detail`, `icon`, `parts` at its end, `action` |
+| `row` | `id`, `title`, `detail`, `text` below that, `aside` (short, such as a time), `strong` (stands out, such as something unread), `icon`, `check`, `edit`, `parts` at its end, `action` |
+| `section` | `id`, `title`, `main`, `back`, `parts` |
+| `field` | `id`, `label`, `action` |
+| `day` | `label`, `day` such as `2026-12-27`, `action` |
+| `prose` | `text` (up to 20,000 characters), `links`: `from`, `to`, `link` |
 | `button` | `label`, `icon`, `role`: `normal`, `primary`, `danger`, `action` or `open` |
 | `switch` | `label`, `on`, `action` |
 | `choice` | `label`, `options` (`id`, `label`), `chosen`, `action` |
@@ -251,6 +255,9 @@ The data of `<module>/items`: every item by its id, 256 KB in all. A module says
 - `action` is `{"command":…,"input":…}` of the same module. For a switch and a choice the bar adds the new state as `value`.
 - The names of glyphs are in `crates/protocol/src/glyph.rs`. One that the bar does not know is a dot.
 - Rows and notes only stand in panels, tabs and `more`.
+- A `section` is a part of a panel or a tab with a list of its own, up to three of them and none in another. They stand side by side where there is room. `main` is the one the panel is for. `back` is the way to what was in its place before. How far it was scrolled belongs to its `id`.
+- `check` in a row is a box to tick, `{"on":…,"action":…}`. `edit` lets its title be written anew: `{"id":…,"label":…,"text":…,"action":…,"parts":[…]}`, with buttons, days, switches and choices as `parts` below the text while it is open. `field` is an empty line to write in, such as for something new. All of these, and `day`, add what was chosen or written as `value`; for a day that was taken away it is empty.
+- The places of the links in `prose` are counted in characters, not bytes. They do not overlap, and only websites are opened, as with `leads`.
 
 ### Notices
 
@@ -265,6 +272,26 @@ Something that has happened, in the history of notifications. What goes on right
 - `leads` says where a click leads outside of the module, for a notice without an `action`: `{"to":[{"app":"com.example.chat"},{"link":"https://chat.example/"}],"settles":true}`. The bar opens the first that is there. `app` is an installed program: its id under `shell:AppsFolder`, its package, or exactly its name in the Start menu. `link` is `http` or `https` with a plain name on the internet, at most 2000 characters; anything else is passed over. With `settles` the bar calls `dismiss` once it is open, unless the notice says something else by then or an answer is begun. A bar from before `leads` passes over it.
 - A click on a notice with neither shows all of its text in the history. One that opens something has a small arrow.
 - The module keeps the list, up to 100. Of more, the bar has the newest.
+
+## Days
+
+A module that knows a calendar has the event `days`. The bar shows it in the calendar of its home panel, with that of the others.
+
+```json days
+{
+  "from": "2026-12-01", "until": "2027-03-01",
+  "events": [
+    { "id": "a1", "title": "Harbour tour", "start": "2026-12-27T16:00", "end": "2026-12-27T17:00", "calendar": "Trips", "action": { "command": "open_event", "input": { "id": "a1" } } },
+    { "id": "a2", "title": "Market", "start": "2026-12-28", "end": "2026-12-29" }
+  ],
+  "add": { "command": "add_event" }
+}
+```
+
+- `from` and `until` are the days it knows, `until` not included. For others the bar calls `look_days` with `from` and `until`, which answers in the same form.
+- Times are those of the computer. An event of whole days has days as `start` and `end`, and `end` is the day after the last one.
+- With `add` new events can be made there: the bar calls it with `title`, `start` and, if there is one, `end`. `delete` in an event takes it away.
+- At most 1500 events. They are not in `items`, so they do not count there.
 
 ## Files
 
