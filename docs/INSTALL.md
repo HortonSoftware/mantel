@@ -43,7 +43,7 @@ While something is going on that would be cut off, such as a recording, a transf
 **From GitHub.** Once a day the bar lets `mantel-setup look` ask for a newer release, and says it in one line; the menu of the bar and *Settings > About* then offer to install it. The switch is there too. Nothing is installed unasked.
 
 - A release has `mantel.zip`, `mantel.json` (version, size, checksum) and `mantel.json.sig`. A checksum from the same place as the file would not help against somebody who can change both, so the signature decides: ECDSA P-256 by Windows itself, checked against `crates/setup/keys.txt`, which is built into the program. A key that is not there means that nobody is asked and nothing is fetched. An older release is never taken, however well it is signed.
-- The repository is private for now. The plain address is tried first; if it has nothing, `gh` fetches the files as whoever is signed in there. Mantel sees and keeps no token. On the day the repository is public, the plain address simply answers.
+- The plain address of GitHub is tried first. If it has nothing, `gh` fetches the files as whoever is signed in there, which a copy with a private repository needs. Mantel sees and keeps no token.
 - A folder has no signature, only checksums: the person chose it.
 
 ## Making a release
