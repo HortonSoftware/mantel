@@ -14,7 +14,7 @@ use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
 use std::os::windows::io::AsRawSocket;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Networking::WinSock::*;
 use windows::Win32::System::IO::CancelIoEx;
@@ -87,10 +87,19 @@ impl ServerCertVerifier for Known {
 pub struct Wire {
     tcp: TcpStream,
     tls: Mutex<ClientConnection>,
-    /// What came and is not a whole line yet. Only for the thread that reads.
-    rest: Mutex<Vec<u8>>,
+    /// Only for the thread that reads.
+    rest: Mutex<Rest>,
     /// How the phone is known.
     pub print: String,
+    /// Where it is.
+    pub at: SocketAddr,
+}
+/// What came and has not been taken yet.
+#[derive(Default)]
+struct Rest {
+    bytes: Vec<u8>,
+    /// Nothing comes after it.
+    over: Option<Fail>,
 }
 
 const HANDSHAKE: Duration = Duration::from_secs(10);
@@ -126,15 +135,19 @@ impl Wire {
         }
         let print = tls.peer_certificates().and_then(|c| c.first()).map(|c| tls::print(c)).ok_or(Fail::Stranger)?;
         tcp.set_read_timeout(None)?;
-        Ok(Wire { tcp, tls: Mutex::new(tls), rest: Mutex::default(), print })
+        Ok(Wire { tcp, tls: Mutex::new(tls), rest: Mutex::default(), print, at })
     }
 
     pub fn say(&self, what: &Say) -> Result<(), Fail> {
         let mut line = serde_json::to_vec(what).map_err(|_| Fail::Ended)?;
         line.push(b'\n');
+        self.send(&line)
+    }
+    /// Bytes as they are.
+    pub fn send(&self, bytes: &[u8]) -> Result<(), Fail> {
         let mut tls = lock(&self.tls);
-        // rustls keeps no more than 64 KB, so a long line goes piece by piece.
-        for piece in line.chunks(32 * 1024) {
+        // rustls keeps no more than 64 KB, so much goes piece by piece.
+        for piece in bytes.chunks(32 * 1024) {
             tls.writer().write_all(piece)?;
             self.flush(&mut tls)?;
         }
@@ -151,50 +164,84 @@ impl Wire {
         Ok(())
     }
 
-    /// Waits for the next line. None: there was one that we do not know.
+    /// Waits for the next line. Fails also if it is one that we do not know.
     pub fn hear(&self) -> Result<Say, Fail> {
         let mut rest = lock(&self.rest);
         let mut searched = 0;
         loop {
-            if let Some(end) = rest[searched..].iter().position(|b| *b == b'\n').map(|i| i + searched) {
-                let line: Vec<u8> = rest.drain(..=end).collect();
+            if let Some(end) = rest.bytes[searched..].iter().position(|b| *b == b'\n').map(|i| i + searched) {
+                let line: Vec<u8> = rest.bytes.drain(..=end).collect();
                 // Not the words of serde, which could quote the line.
                 return serde_json::from_slice(&line).map_err(|_| self.end());
             }
-            searched = rest.len();
+            searched = rest.bytes.len();
             if searched > MAX_LINE {
                 return Err(self.end());
             }
-            let mut raw = [0u8; 16 * 1024];
-            // Without the lock, so that others can write meanwhile.
-            let n = (&self.tcp).read(&mut raw).unwrap_or(0);
-            if n == 0 {
-                return Err(self.end());
-            }
-            let mut tls = lock(&self.tls);
-            let mut raw = &raw[..n];
-            while !raw.is_empty() {
-                tls.read_tls(&mut raw)?;
-                match tls.process_new_packets() {
-                    Ok(_) => {}
-                    Err(rustls::Error::AlertReceived(_)) => {
-                        self.close();
-                        return Err(Fail::Refused);
+            self.fill(&mut rest)?;
+        }
+    }
+    /// Waits for so many bytes.
+    pub fn take(&self, n: usize) -> Result<Vec<u8>, Fail> {
+        let mut rest = lock(&self.rest);
+        while rest.bytes.len() < n {
+            self.fill(&mut rest)?;
+        }
+        Ok(rest.bytes.drain(..n).collect())
+    }
+    /// Whether the other side has said something, without waiting for it.
+    pub fn said(&self) -> bool {
+        let mut rest = lock(&self.rest);
+        let waits = || {
+            let _ = self.tcp.set_nonblocking(true);
+            let there = !matches!(self.tcp.peek(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+            let _ = self.tcp.set_nonblocking(false);
+            there
+        };
+        // What comes may be a word of TLS itself.
+        while rest.bytes.is_empty() && rest.over.is_none() && waits() {
+            let _ = self.fill(&mut rest);
+        }
+        !rest.bytes.is_empty() || rest.over.is_some()
+    }
+    /// Waits for whatever comes next. Fails if nothing comes any more.
+    fn fill(&self, rest: &mut Rest) -> Result<(), Fail> {
+        if let Some(why) = rest.over {
+            self.close();
+            return Err(why);
+        }
+        let mut raw = [0u8; 16 * 1024];
+        // Without the lock, so that others can write meanwhile.
+        let n = (&self.tcp).read(&mut raw).unwrap_or(0);
+        if n == 0 {
+            return Err(self.end());
+        }
+        let mut tls = lock(&self.tls);
+        let mut raw = &raw[..n];
+        while !raw.is_empty() && rest.over.is_none() {
+            tls.read_tls(&mut raw)?;
+            // What came before the end still counts.
+            rest.over = match tls.process_new_packets() {
+                Ok(_) => None,
+                Err(rustls::Error::AlertReceived(_)) => Some(Fail::Refused),
+                Err(_) => Some(Fail::Ended),
+            };
+            let mut plain = [0u8; 16 * 1024];
+            loop {
+                match tls.reader().read(&mut plain) {
+                    Ok(n) if n > 0 => rest.bytes.extend_from_slice(&plain[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    _ => {
+                        rest.over.get_or_insert(Fail::Ended);
+                        break;
                     }
-                    Err(_) => return Err(self.end()),
-                }
-                let mut plain = [0u8; 16 * 1024];
-                loop {
-                    match tls.reader().read(&mut plain) {
-                        Ok(0) => return Err(self.end()),
-                        Ok(n) => rest.extend_from_slice(&plain[..n]),
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                        Err(_) => return Err(self.end()),
-                    }
                 }
             }
+        }
+        if rest.over.is_none() {
             self.flush(&mut tls)?;
         }
+        Ok(())
     }
     fn end(&self) -> Fail {
         self.close();
@@ -203,6 +250,25 @@ impl Wire {
     /// How long `hear` waits at most.
     pub fn patience(&self, time: Option<Duration>) {
         let _ = self.tcp.set_read_timeout(time);
+    }
+    /// How long a write waits at most, too.
+    pub fn patience_both(&self, time: Duration) {
+        self.patience(Some(time));
+        let _ = self.tcp.set_write_timeout(Some(time));
+    }
+    /// The end after a last word, which the other side still gets to read: hanging up on what it is sending would take it away.
+    pub fn bye(&self) {
+        {
+            let mut tls = lock(&self.tls);
+            tls.send_close_notify();
+            let _ = self.flush(&mut tls);
+        }
+        let _ = self.tcp.shutdown(Shutdown::Write);
+        self.patience(Some(Duration::from_millis(500)));
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut raw = [0u8; 16 * 1024];
+        while Instant::now() < until && (&self.tcp).read(&mut raw).is_ok_and(|n| n > 0) {}
+        self.close();
     }
     /// From any thread. Whoever reads hears it as the end.
     pub fn close(&self) {

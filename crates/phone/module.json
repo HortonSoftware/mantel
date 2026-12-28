@@ -1,7 +1,7 @@
 {
   "id": "phone",
   "name": "Phone",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "protocol": { "major": 1, "minor": 1 },
   "program": "mantel-phone.exe",
   "data_version": 1,
@@ -38,6 +38,32 @@
     { "name": "ring", "about": "Lets the phone ring, also when it is silent, until somebody stops it or for two minutes.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "stop_ring", "about": "Stops the ringing.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "send_clip", "about": "Puts the text that is copied here on the clipboard of the phone.", "input": { "type": "object", "additionalProperties": false } },
+    {
+      "name": "send_file",
+      "about": "Sends files to the phone. The answer comes when they stand in line, and a card says how it went.",
+      "input": {
+        "type": "object",
+        "required": ["paths"],
+        "properties": { "paths": { "type": "array", "maxItems": 200, "items": { "type": "string", "minLength": 1, "maxLength": 32767 } } },
+        "additionalProperties": false
+      },
+      "sensitive": true
+    },
+    {
+      "name": "open",
+      "about": "Opens the last file of a card.",
+      "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 128 } } }
+    },
+    {
+      "name": "show",
+      "about": "Shows the last file of a card in its folder.",
+      "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 128 } } }
+    },
+    {
+      "name": "stop_files",
+      "about": "Stops the files that are on their way from the phone or to it.",
+      "input": { "type": "object", "required": ["way"], "properties": { "way": { "enum": ["in", "out"] } }, "additionalProperties": false }
+    },
     { "name": "test", "about": "For ten hours, has the phone post two silent notifications every 20 minutes, and dismisses one here and one there.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "stop_test", "about": "Ends the test.", "input": { "type": "object", "additionalProperties": false } },
     {
@@ -46,7 +72,10 @@
       "input": { "type": "object", "additionalProperties": false, "properties": { "hours": { "type": "integer", "minimum": 1, "maximum": 720 } } }
     }
   ],
-  "events": [{ "name": "items", "about": "What it shows in the bar." }],
+  "events": [
+    { "name": "items", "about": "What it shows in the bar." },
+    { "name": "ready", "about": "Has files: true while the phone is there and can take files." }
+  ],
   "settings": [{ "key": "no_gmail", "title": "Leave out Gmail", "about": "For when the Google module shows it.", "value": { "type": "boolean" }, "default": false }],
   "needs": [{ "what": "network", "why": "To talk to the phone." }]
 }

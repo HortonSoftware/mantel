@@ -1,6 +1,6 @@
 {"about": "Where a notification is from, and that a tap would leave it there. The settled one is dismissed like any other."}
 {"on": "phone", "do": {"listening": [{"key": "0|example.browser|5|p#https://harbour.example/#1|10104", "pkg": "com.android.chrome", "app": "Browser", "title": "Tide table", "text": "High water at 4:00 PM", "posted": 1790000000000, "site": "https://harbour.example/", "stays": true}]}}
-{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip"]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
 {"phone": {"kind": "all", "notices": [{"id": "d8a62fe03e86d3f152ba1e23", "app": "Browser", "package": "com.android.chrome", "title": "Tide table", "text": "High water at 4:00 PM", "time": 1790000000000, "stamp": 1790000000000, "dismissable": true, "site": "https://harbour.example/", "stays": true}]}}

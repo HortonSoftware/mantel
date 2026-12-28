@@ -6,6 +6,9 @@
 //! - [`engine`]: connecting, and when what is done. [`alarm`]: sleeping until a time or a word.
 //! - [`record`]: when the link was up and how long a dismissal took. [`keep`]: what lies on the disk, protected by Windows.
 //! - [`clip`]: text on the clipboard, only when somebody asks for it.
+//! - [`remote`], [`pc`], [`shots`], [`parcels`]: what the phone sees of the PC, and files on their way, as pure as the desk.
+//!   [`play`] and [`power`] are Windows behind it, [`saved`] the other modules, [`small`] small pictures.
+//! - [`lanes`]: a line of its own for each file. [`land`]: where one ends up.
 //! - [`places`]: where a click leads on the PC. [`out`]: opening an address from a text.
 //! - [`show`]: what the bar gets. [`module`]: the commands. [`window`]: the one window.
 //!
@@ -16,12 +19,22 @@ pub mod clip;
 pub mod desk;
 pub mod engine;
 pub mod keep;
+pub mod land;
+pub mod lanes;
 pub mod module;
 pub mod out;
 pub mod pair;
+pub mod parcels;
+pub mod pc;
 pub mod places;
+pub mod play;
+pub mod power;
 pub mod record;
+pub mod remote;
+pub mod saved;
+pub mod shots;
 pub mod show;
+pub mod small;
 pub mod talk;
 pub mod tls;
 pub mod when;

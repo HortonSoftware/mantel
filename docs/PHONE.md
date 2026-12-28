@@ -86,8 +86,33 @@ Text only, up to 100,000 characters, and each time only because somebody pressed
 - **To the phone**: *Copy to phone* in the Phone panel.
 - What a program has marked as secret stays marked on the other side, and is not shown.
 
-Files are not sent this way. They would need pieces, a place to be saved and a way to stop, next to replies that must not wait; *Send
-Files* is there for them.
+Files do not go this way. They have lanes of their own, see [below](#how-it-works), so that replies never wait for them.
+
+## Files
+
+- **To the PC**: they land in the Downloads folder, wherever Windows has it, under their own name or the next one that is free. Windows
+  asks before it opens a program among them, as with one from the browser.
+- **To the phone**: *Send to phone* at a picture, a recording or a file in Mantel, while the phone is there. Files only, no folders.
+- What takes longer than a moment has a pill with its progress and *Cancel*. Afterwards one card for all that went together, with *Open* and
+  *Show in folder*. What the phone fetches by itself is only shown there.
+- Up to 200 wait in line, one goes at a time each way, 20 GB at most each. If the connection breaks they have to be sent again.
+
+## The PC on the phone
+
+The phone shows what plays here and the volume, can save the last seconds, record the screen, open a workspace, lock the PC or put it to
+sleep, and look through the saved pictures and recordings. The PC side of it, for whoever builds on it:
+
+- **Only while the phone looks** does the module listen: to the players and the volume for `media`, to the topics of the other modules for
+  `pc`. Nothing is asked at intervals. Without the phone looking there is no thread for it.
+- **What can be pressed** is what the modules show in the bar at that time. A module that is off has no buttons on the phone. *Record* takes the
+  whole screen, because an area would have to be chosen on the PC. *Sleep* is there only if the PC can.
+- **Pictures and recordings** come from `files.list` of the two modules, merged by time. Only what these list can be seen, fetched or
+  deleted, and nothing by its path.
+- **Other modules** see in the topic `phone/ready` whether files can be sent, `{"files":true}`, and send them with `send_file` and
+  `{"paths":["C:\\…"]}`. It answers when they stand in line. Allowed are the bar, Core, and the modules library, capture, recording, menu and
+  files.
+- `src/play.rs` and `src/power.rs` are the only places that reach the players, the volume, the lock and the sleep of the PC. With `MANTEL_TEST`
+  the program has made-up ones instead, and its own clipboard and Downloads folder.
 
 ## The test over night
 
@@ -151,6 +176,7 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
 | *Not connected*, and the phone is at home | *Try now*. The PC tries less and less often, at last every 5 minutes. If the phone has got another address in the home network, pair again, or give it a fixed one in the router. |
 | *The phone does not know this PC any more* | *Pair again*. |
 | *Another device answers at the address of the phone* | The same. Nothing was told to the other device. |
+| *Not received* or *Not sent* on the card of a file | The reason stands behind it. Nothing half is left. Send it again. |
 | *The app on the phone is too old for that* | Install the new app over it. The pairing stays. |
 | *On the phone, Mantel may not post notifications* | *Allow ringing and the test* on the phone. |
 | It ends whenever the phone sleeps | *Allow working in the background*. With Tailscale, its app needs the same: Settings, Apps, Tailscale, Battery, Unrestricted. Some makers have a list of sleeping apps of their own on top. |
@@ -159,6 +185,7 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
 
 - **PC**, in the data folder of the module: `phone.dat` (our key and certificate, the name, addresses and certificate print of the
   phone), protected by Windows for your user, and `record.jsonl`. Notifications are only in memory.
+- While a file comes in, `unfinished.txt` there has the path of its first half, so that it can be taken away after a crash.
 - Replies and copied text are only in memory, on both sides, and never in a log.
 - **Phone**: the key in Android's key store, which never gives it out; the name and certificate print of the PC; `record.jsonl`. It
   is left out of backups.
