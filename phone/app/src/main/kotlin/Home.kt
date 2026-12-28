@@ -210,7 +210,7 @@ private fun Song(m: Model, tall: Boolean) {
 private fun Cover(m: Model, size: Dp) {
     val c = colours
     val art = m.art?.takeIf { m.playing?.cover == true }
-    Box(Modifier.size(size).clip(RoundedCornerShape(size / 6)).background(c.track), Alignment.Center) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(minOf(size / 6, Round))).background(c.track), Alignment.Center) {
         if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) else Icon(Icons.Note, size = size / 2.6f, color = c.dim)
     }
 }

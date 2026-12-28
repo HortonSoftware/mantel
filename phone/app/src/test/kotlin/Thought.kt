@@ -199,9 +199,12 @@ class Thought {
         m.remove(m.gallery.picked)
         assertEquals("capture/99", m.gallery.files.first().key)
         assertTrue(m.gallery.chosen.isEmpty())
+        m.open = "capture/99"
+        m.remove(m.gallery.files.take(1))
+        assertEquals("the next one is looked at", "capture/98", m.open)
         h.remote.no = "busy"
         m.remove(m.gallery.files.take(1))
-        assertEquals("capture/99", m.gallery.files.first().key)
+        assertEquals("capture/98", m.gallery.files.first().key)
         assertEquals("The PC is busy, try again", m.words?.second)
     }
     @Test fun the_volume_keys_only_turn_a_pc_that_is_there() {

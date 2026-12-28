@@ -335,7 +335,13 @@ class Gallery(private val m: Model) {
             }
         }
     }
-    fun gone(key: String) { files = files.filter { it.key != key }; tidy() }
+    fun gone(key: String) {
+        val i = files.indexOfFirst { it.key == key }
+        files = files.filter { it.key != key }
+        // Whoever looks at it sees the next one.
+        if (m.open == key) m.open = (files.getOrNull(i) ?: files.lastOrNull())?.key
+        tidy()
+    }
     private fun tidy() {
         val there = files.mapTo(HashSet()) { it.key }
         chosen = chosen.filterTo(HashSet()) { it in there }

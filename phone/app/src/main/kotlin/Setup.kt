@@ -84,7 +84,7 @@ fun First(m: Model) {
     }
 }
 @Composable
-private fun Glyph(icon: ImageVector) = Box(Modifier.padding(bottom = 14.dp).size(104.dp).glass(colours, CircleShape), Alignment.Center) { Icon(icon, size = 44.dp, color = colours.accent) }
+private fun Glyph(icon: ImageVector, size: Dp = 44.dp) = Box(Modifier.padding(bottom = 14.dp).size(104.dp).glass(colours, CircleShape), Alignment.Center) { Icon(icon, size = size, color = colours.accent) }
 @Composable
 private fun Dots(n: Int, at: Int) = Row(Modifier.padding(top = 26.dp).semantics(mergeDescendants = true) { contentDescription = "Step ${at + 1} of $n" }, Arrangement.spacedBy(8.dp)) {
     repeat(n) { Box(Modifier.size(if (it == at) 22.dp else 7.dp, 7.dp).clip(CircleShape).background(if (it == at) colours.accent else colours.track)) }
@@ -92,7 +92,7 @@ private fun Dots(n: Int, at: Int) = Row(Modifier.padding(top = 26.dp).semantics(
 
 @Composable
 private fun Welcome(go: () -> Unit) {
-    Glyph(Icons.Mantel)
+    Glyph(Icons.Mantel, 60.dp)
     Words("Your PC, at hand", Type.display, Modifier.semantics { heading() }, center = true)
     Lines(Modifier.padding(top = 18.dp, bottom = 12.dp)) {
         Line("What is playing", text = "Pause, skip, louder", icon = Icons.Note)
