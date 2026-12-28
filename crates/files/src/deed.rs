@@ -260,8 +260,8 @@ impl Page {
         let (visit, touched) = (self.visit, self.deeds.touched);
         self.deeds.doing.push(Doing { task, job, so_far: None, since: Instant::now(), visit, touched, after, paste, kept: Keys::default() });
     }
-    /// Once before each painting: what has become of all that was begun.
-    pub(crate) fn watch(&mut self, st: &mut State) {
+    /// What has become of all that was begun.
+    fn take_ended(&mut self) {
         let mut i = 0;
         while i < self.deeds.doing.len() {
             match self.deeds.doing[i].task.state() {
@@ -276,6 +276,10 @@ impl Page {
                 }
             }
         }
+    }
+    /// Once before each painting.
+    pub(crate) fn watch(&mut self, st: &mut State) {
+        self.take_ended();
         if self.deeds.notice.as_ref().is_some_and(|n| n.left().is_none() || n.undo.is_some_and(|u| self.shared.parts.work.which() != Some(u))) {
             self.deeds.notice = None;
         }
@@ -645,6 +649,8 @@ impl Page {
     }
     /// The last thing, whatever it is, or only the one with this number.
     pub(crate) fn undo(&mut self, which: Option<u64>) -> bool {
+        // It may have ended since the last painting, and the key would be lost.
+        self.take_ended();
         // The last thing is still under way, and before it was another one.
         if !self.deeds.doing.is_empty() || !self.settled() {
             return false;

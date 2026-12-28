@@ -319,8 +319,10 @@ fn doing_cut_and_paste() {
         d.press(Key::Escape, NONE);
         assert_eq!((pasted(), p.s.all(), p.asked()), (None, before.clone(), 0));
 
-        d.click("boat.txt", NONE);
-        d.click("dock.txt", CTRL);
+        // Not the same one first: that would be a double-click.
+        d.click("dock.txt", NONE);
+        d.click("boat.txt", CTRL);
+        assert_eq!(d.chosen(), ["boat.txt", "dock.txt"]);
         d.press(Key::Char('x'), CTRL);
         assert_eq!(p.s.all(), before);
         d.go(&p.s.at("b"));
@@ -393,14 +395,19 @@ fn doing_moves_by_letting_go() {
         p.s.make(&["a\\Sails\\x=3", "a\\boat.txt=1", "b\\crew.txt=2"]);
         let before = p.s.all();
         let mut d = p.window("a");
-        let ended = |d: &mut Desk, f: Option<Arc<AtomicBool>>| {
+        let ended = |f: Option<Arc<AtomicBool>>| {
             let f = f.expect("another program waits for it");
-            d.until("the end", |_| f.load(SeqCst));
+            // Not painted in between: a key at this moment counts as well.
+            let end = Instant::now() + LONG;
+            while !f.load(SeqCst) {
+                assert!(Instant::now() < end, "the end");
+                std::thread::sleep(Duration::from_millis(1));
+            }
         };
         // Onto a folder in the list, on the same drive.
         let (effect, f) = d.drops(&[p.s.at("a\\boat.txt")], NONE, "Sails");
         assert_eq!(effect, Effect::Move);
-        ended(&mut d, f);
+        ended(f);
         assert_eq!(p.s.under("a"), ["Sails\\", "Sails\\boat.txt=1", "Sails\\x=3"]);
         d.undoes("move of \u{201c}boat.txt\u{201d}");
         assert_eq!(p.s.all(), before);
@@ -408,7 +415,7 @@ fn doing_moves_by_letting_go() {
         // From elsewhere into the open folder, as a copy.
         let (effect, f) = d.drops(&[p.s.at("b\\crew.txt")], CTRL, "");
         assert_eq!(effect, Effect::Copy);
-        ended(&mut d, f);
+        ended(f);
         d.chooses(&["crew.txt"]);
         assert_eq!((p.s.under("a"), p.s.under("b")), (vec!["Sails\\".into(), "Sails\\x=3".into(), "boat.txt=1".into(), "crew.txt=2".to_string()], vec!["crew.txt=2".to_string()]));
         d.undoes("copy of \u{201c}crew.txt\u{201d}");

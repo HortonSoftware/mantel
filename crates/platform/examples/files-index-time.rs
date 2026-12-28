@@ -1,4 +1,4 @@
-//! How long the index takes: `cargo run --release -p smooth-platform --example files-time -- word…`. Prints numbers only, no names.
+//! How long the index takes: `cargo run --release -p smooth-platform --example files-index-time -- word…`. Prints numbers only, no names.
 use smooth_platform::files::{Finder, Index, Stop};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
