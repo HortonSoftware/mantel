@@ -6,7 +6,7 @@ One window with the pictures and videos of all modules that offer files, newest 
 |---|---|
 | Find | Just type, or Ctrl+F. Words of the name, `video` or `picture`, and dates: `yesterday`, `monday`, `mar 9`, `2026-03`, `3/9`. |
 | Choose | Click, Ctrl+click and Shift+click; Space, Shift+arrows and Ctrl+A. Esc: none. |
-| Do | Enter or a double click: large. Ctrl+C: copy. Delete: asks, then deletes. The right button or the menu key: everything. Pull files out into other programs, which get copies. |
+| Do | Enter or a double click: large. Ctrl+C: copy. Delete: asks, then deletes. The right button or the menu key: everything. Pull files out into other programs, which get copies. *Send to phone* is there while a [phone](PHONE.md) is that takes files, for up to 200 at once. |
 | Large | Arrow keys: the next one. Draw: opens the picture in capture, and what is saved there is a new one. A video is played by the program that Windows has for it. Esc: back. |
 
 In the bar there is a panel with the latest five, and the search in Start finds files, too.

@@ -3,6 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
 use windows::core::*;
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_STREAM};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 
@@ -158,17 +159,24 @@ impl What {
     }
     /// There are some, and all of them are files. The folder knows that by their lists, so no disk is asked.
     pub fn only_files(&self) -> bool {
-        let all: Vec<_> = self.items.iter().map(Pidl::ptr).collect();
-        // SAFETY: the lists live through the calls.
-        let common = || unsafe {
-            let folder: IShellFolder = if self.folder.is_desktop() { SHGetDesktopFolder()? } else { SHBindToObject(None, self.folder.ptr(), None)? };
-            let mut a = (SFGAO_STREAM | SFGAO_FILESYSTEM).0 as u32;
-            folder.GetAttributesOf(&all, &mut a)?;
-            Result::Ok(a)
-        };
         // A zip file is a folder, too, but no folder has a stream.
-        let wanted = (SFGAO_STREAM | SFGAO_FILESYSTEM).0 as u32;
-        !all.is_empty() && common().is_ok_and(|a| a & wanted == wanted)
+        let wanted = (SFGAO_STREAM | SFGAO_FILESYSTEM).0;
+        // SAFETY: the lists live through the calls.
+        let folder: Result<IShellFolder> = unsafe {
+            if self.folder.is_desktop() {
+                SHGetDesktopFolder()
+            } else {
+                SHBindToObject(None, self.folder.ptr(), None)
+            }
+        };
+        let Ok(folder) = folder else { return false };
+        // One by one: of several at once Windows never says that they have streams.
+        let file = |i: &Pidl| {
+            let mut a = wanted;
+            // SAFETY: as above.
+            unsafe { folder.GetAttributesOf(&[i.ptr()], &mut a) }.is_ok_and(|_| a & wanted == wanted)
+        };
+        !self.items.is_empty() && self.items.iter().all(file)
     }
     pub fn paths(&self) -> Vec<PathBuf> {
         if self.items.is_empty() {

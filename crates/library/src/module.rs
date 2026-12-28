@@ -98,7 +98,8 @@ pub struct Side {
 
 impl Side {
     pub fn new(over: Sender<()>) -> Arc<Side> {
-        let side = Arc::new_cyclic(|me| Side { shared: Arc::default(), phone: ToPhone::default(), hub: Hub::new(), conn: Mutex::new(None), on: Mutex::default(), over: Mutex::new(over), me: me.clone() });
+        let side =
+            Arc::new_cyclic(|me| Side { shared: Arc::default(), phone: ToPhone::default(), hub: Hub::new(), conn: Mutex::new(None), on: Mutex::default(), over: Mutex::new(over), me: me.clone() });
         side.publish();
         side
     }
