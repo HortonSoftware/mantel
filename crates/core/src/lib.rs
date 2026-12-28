@@ -18,6 +18,7 @@ pub mod looking;
 pub mod looks;
 pub mod notices;
 pub mod offers;
+pub mod page;
 pub mod quickadd;
 pub mod release;
 pub mod removal;

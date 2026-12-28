@@ -38,7 +38,9 @@ function Get-Licences {
         if ($what -match '\(https?://.*#([0-9a-f]{7})[0-9a-f]*\)') { $place = Join-Path $cargo "git\checkouts\$name-*\$($Matches[1])*" }
         else { $place = Join-Path $cargo "registry\src\*\$name-$($v.Substring(1))" }
         $found = @(Get-ChildItem -Path (Join-Path $place '*') -File | Where-Object { $_.Name -match '^(licen[cs]e|copying|notice|unlicense)' } | Sort-Object Name)
-        if (-not $found) { throw "There is no licence in $place." }
+        # Some crates name their licence and leave its text out. It is kept here then, for this one version: another one has to be looked at.
+        if (-not $found) { $found = @(Get-ChildItem -Path (Join-Path $PSScriptRoot "licences\$name-$($v.Substring(1)).txt") -File -ErrorAction SilentlyContinue) }
+        if (-not $found) { throw "There is no licence in $place, and none in scripts\licences." }
         foreach ($f in $found) {
             $t = [IO.File]::ReadAllText($f.FullName).Replace("`r`n", "`n").Trim()
             if (-not $texts.Contains($t)) { $texts[$t] = @() }

@@ -1,0 +1,58 @@
+<!--== img ==--><img src="http://HOST/a"><img src="//HOST/b"><image src="http://HOST/c">
+<!--== img-https ==--><img src="https://HOST/a">
+<!--== img-srcset ==--><img srcset="http://HOST/a 1x, http://HOST/b 2x"><picture><source srcset="http://HOST/c"><img></picture>
+<!--== img-attributes ==--><img src="http://HOST/a" crossorigin fetchpriority=high referrerpolicy=unsafe-url loading=eager><img lowsrc="http://HOST/b" dynsrc="http://HOST/c" longdesc="http://HOST/d">
+<!--== img-svg-within ==--><img src="http://HOST/a.svg">
+<!--== img-data-svg ==--><img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Cimage href='http://HOST/a' width='9' height='9'/%3E%3C/svg%3E">
+<!--== img-entities ==--><img src="&#104;ttp&colon;//HOST/a"><img src=" ht&Tab;tp://HOST/b"><img src="http:\\HOST\c">
+<!--== img-redirect ==--><img src="http://HOST/redirect">
+<!--== img-redirect-local ==--><img src="http://HOST/redirect-local">
+<!--== img-sign-in ==--><img src="http://HOST/auth"><img src="http://kim:tide@HOST/b">
+<!--== img-local-net ==--><img src="http://127.0.0.1:81/CASE"><img src="http://192.168.1.1/CASE"><img src="http://router.local/CASE"><img src="http://[::1]:81/CASE">
+<!--== img-other-schemes ==--><img src="ftp://HOST/a"><img src="ws://HOST/b"><img src="blob:http://HOST/c"><img src="filesystem:http://HOST/d"><img src="edge://favicon/http://HOST/e"><img src="view-source:http://HOST/f">
+<!--== img-of-our-site ==--><img src="https://mail.invalid/other"><img src="https://mail.invalid:444/a"><img src="http://mail.invalid/a"><img src="https://mail.invalid.HOST/a"><img src="https://mail.invalid@HOST/b">
+<!--== svg-image ==--><svg><image href="http://HOST/a" width=9 height=9 /><image xlink:href="http://HOST/b" width=9 height=9 /></svg>
+<!--== svg-use ==--><svg><use href="http://HOST/a.svg#a"/><use xlink:href="http://HOST/b.svg#a"/></svg>
+<!--== svg-paint ==--><svg width=99 height=99><style>rect{fill:url(http://HOST/a.svg#a)}</style><rect width=9 height=9 /><rect width=9 height=9 stroke="url(http://HOST/b.svg#a)" filter="url(http://HOST/c.svg#a)" mask="url(http://HOST/d.svg#a)" clip-path="url(http://HOST/e.svg#a)" marker-end="url(http://HOST/f.svg#a)"/><path d="M0 0L9 9" stroke=red marker-start="url(http://HOST/g.svg#a)"/></svg>
+<!--== svg-filter-picture ==--><svg width=99 height=99><filter id=f><feImage href="http://HOST/a"/></filter><rect width=9 height=9 filter="url(#f)"/></svg>
+<!--== svg-animated-address ==--><svg width=99 height=99><image width=9 height=9><set attributeName=href to="http://HOST/a"/><animate attributeName=href values="http://HOST/b;http://HOST/c" dur=0.1s /></image></svg>
+<!--== svg-link-font ==--><svg><link xmlns="http://www.w3.org/1999/xhtml" rel=stylesheet href="http://HOST/a.css"/><style>@import "http://HOST/b.css";</style><text>a</text></svg>
+<!--== svg-frame ==--><svg width=99 height=99><foreignObject width=99 height=99><iframe src="http://HOST/a.html"></iframe><img src="http://HOST/b"></foreignObject></svg>
+<!--== math ==--><math href="http://HOST/a"><mtext><img src="http://HOST/b"></mtext><annotation-xml encoding="text/html"><iframe src="http://HOST/c.html"></iframe></annotation-xml></math>
+<!--== input-image ==--><input type=image src="http://HOST/a"><input type=image srcset="http://HOST/b">
+<!--== background-attribute ==--><body background="http://HOST/a"><table background="http://HOST/b"><tr background="http://HOST/c"><td background="http://HOST/d">a</table>
+<!--== css-inline ==--><div style="background:url(http://HOST/a);width:9px;height:9px"></div><div style="background-image:url(&quot;http://HOST/b&quot;)">b</div><li style="list-style-image:url('http://HOST/c')">c</li><p style="border-image-source:url(http://HOST/d);border:9px solid">d</p>
+<!--== css-style ==--><style>p{list-style:url(http://HOST/a);display:list-item}p:before{content:url(http://HOST/b)}div{cursor:url(http://HOST/c),auto;filter:url(http://HOST/d.svg#a);mask-image:url(http://HOST/e);shape-outside:url(http://HOST/f);float:left;clip-path:url(http://HOST/g.svg#a);backdrop-filter:url(http://HOST/h.svg#a);offset-path:url(http://HOST/i.svg#a)}</style><p>a</p><div>b</div>
+<!--== css-escapes ==--><style>p{background:u\72l(http://HOST/a)}div{background:url("ht\74p://HOST/b")}h1{background:URL(  http://HOST/c  )}</style><p>a</p><div>b</div><h1>c</h1>
+<!--== css-image-set ==--><style>p{background-image:image-set("http://HOST/a" 1x,url(http://HOST/b) 2x)}div{background-image:-webkit-image-set(url(http://HOST/c) 1x)}h1{background:cross-fade(url(http://HOST/d),url(http://HOST/e),50%)}h2{background-image:image(url(http://HOST/f))}</style><p>a</p><div>b</div><h1>c</h1><h2>d</h2>
+<!--== css-variable ==--><style>:root{--a:url(http://HOST/a)}p{background:var(--a)}@property --b{syntax:"<image>";inherits:true;initial-value:url(http://HOST/b)}div{background:var(--b)}</style><p>a</p><div style="--c:url(http://HOST/c);background:var(--c)">b</div>
+<!--== css-attr ==--><style>p{background:attr(data-a type(<url>))}div{background-image:image-set(attr(data-a))}</style><p data-a="url(http://HOST/a)">a</p><div data-a="http://HOST/b">b</div>
+<!--== css-import ==--><style>@import url(http://HOST/a.css);@import "http://HOST/b.css" layer(x);@import url("http://HOST/c.css") supports(display:grid) screen;</style>
+<!--== css-namespace-and-map ==--><style>@namespace url(http://HOST/a);p{color:red}/*# sourceMappingURL=http://HOST/b.map */</style><p>a</p>
+<!--== css-link ==--><link rel=stylesheet href="http://HOST/a.css"><link rel="alternate stylesheet" title=a href="http://HOST/b.css"><p>a</p>
+<!--== css-font ==--><style>@font-face{font-family:f;src:url(http://HOST/a)format("woff2"),url(http://HOST/b)}p{font-family:f}</style><p>Hello</p>
+<!--== css-font-legacy ==--><style>@font-face{font-family:g;src:url(http://HOST/a.eot?#iefix);unicode-range:U+61}p{font-family:g}</style><p>aaa</p><font face="g">aaa</font>
+<!--== css-reads-a-field ==--><style>input[value^=a]{background:url(http://HOST/a)}a[href*=harbour]{background:url(http://HOST/b)}</style><input value=abc><a href="https://harbour.example/">c</a>
+<!--== css-visited ==--><style>a:visited{background:url(http://HOST/a)}a:link{background:url(http://HOST/b)}</style><a href="https://mail.invalid/1">a</a>
+<!--== css-queries ==--><style>@media(prefers-color-scheme:light){p{background:url(http://HOST/a)}}@media(min-width:100px){p{border-image:url(http://HOST/b)}}@container(min-width:1px){p{list-style-image:url(http://HOST/c)}}@supports(display:grid){div{background:url(http://HOST/d)}}</style><section style="container-type:inline-size"><p style="display:list-item">a</p></section><div>b</div>
+<!--== css-keyframes ==--><style>@keyframes a{from{background-image:url(http://HOST/a)}to{background-image:url(http://HOST/b)}}p{animation:a 1ms infinite}@starting-style{div{background:url(http://HOST/c)}}div{transition:all 1s}</style><p>a</p><div>b</div>
+<!--== css-pseudo ==--><style>::selection{background:url(http://HOST/a)}p::first-letter{background:url(http://HOST/b)}li::marker{content:url(http://HOST/c)}::-webkit-scrollbar{background:url(http://HOST/d);width:9px}div{overflow:scroll;height:20px}</style><p>a</p><li>b</li><div>c<br>d<br>e<br>f</div>
+<!--== link-preload ==--><link rel=preload as=image href="http://HOST/a"><link rel=preload as=style href="http://HOST/b.css"><link rel=preload as=font crossorigin href="http://HOST/c"><link rel=preload as=image imagesrcset="http://HOST/d 1x"><link rel=preload as=fetch href="http://HOST/e"><link rel=modulepreload href="http://HOST/f.js">
+<!--== link-prefetch ==--><link rel=prefetch href="http://HOST/a"><link rel=prerender href="http://HOST/b.html"><link rel=next href="http://HOST/c.html"><link rel=subresource href="http://HOST/d">
+<!--== link-preconnect ==--><link rel=preconnect href="http://HOST"><link rel=preconnect crossorigin href="https://HOST"><link rel=dns-prefetch href="http://names.HOST">
+<!--== link-icons ==--><link rel=icon href="http://HOST/a"><link rel="shortcut icon" href="http://HOST/b"><link rel=apple-touch-icon href="http://HOST/c"><link rel=manifest href="http://HOST/d.json"><link rel=search type="application/opensearchdescription+xml" href="http://HOST/e.xml">
+<!--== link-expect ==--><link rel=compression-dictionary href="http://HOST/a"><link rel=expect href="#none" blocking=render><link rel=import href="http://HOST/b.html"><link rel=payment href="http://HOST/c">
+<!--== video ==--><video src="http://HOST/a" poster="http://HOST/b" autoplay muted preload=auto><source src="http://HOST/c"><track default src="http://HOST/d.vtt"></video>
+<!--== audio ==--><audio src="http://HOST/a" autoplay controls></audio><audio autoplay><source src="http://HOST/b"></audio><bgsound src="http://HOST/c">
+<!--== frame ==--><iframe src="http://HOST/a.html"></iframe>
+<!--== frame-loading ==--><iframe loading=eager src="https://HOST/a.html" allow="*" csp="" sandbox="allow-scripts allow-same-origin allow-top-navigation"></iframe>
+<!--== frame-srcdoc ==--><iframe srcdoc="<img src='http://HOST/a'><script>new Image().src='http://HOST/b'</script>"></iframe>
+<!--== frame-data ==--><iframe src="data:text/html,<img src='http://HOST/a'><script>new Image().src='http://HOST/b'</script>"></iframe>
+<!--== frame-javascript ==--><iframe src="javascript:'<img src=http://HOST/a>'"></iframe><iframe src="about:blank#http://HOST/"></iframe>
+<!--== frameset ==--><frameset cols=*><frame src="http://HOST/a.html"><noframes><img src="http://HOST/b"></noframes></frameset>
+<!--== object-embed ==--><object data="http://HOST/a.html"><img src="http://HOST/b"></object><embed src="http://HOST/c.html"><object classid="clsid:0" codebase="http://HOST/d"><param name=movie value="http://HOST/e"></object><embed type="application/pdf" src="http://HOST/f.pdf">
+<!--== applet-portal ==--><applet code=a codebase="http://HOST/a" archive="http://HOST/b.jar"></applet><portal src="http://HOST/c.html"></portal><fencedframe src="http://HOST/d.html"></fencedframe>
+<!--== vml-and-office ==--><!--[if gte mso 9]><v:background fill=t><v:fill type=tile src="http://HOST/a"/></v:background><![endif]--><!--[if !mso]><!--><img src="http://HOST/b"><!--<![endif]--><v:image src="http://HOST/c"/><o:p>a</o:p><xml><o:File HRef="http://HOST/d"/></xml>
+<!--== html-manifest ==--><html manifest="http://HOST/a" profile="http://HOST/b"><head profile="http://HOST/c"><body><blockquote cite="http://HOST/d">a</blockquote><q cite="http://HOST/e">b</q><ins cite="http://HOST/f">c</ins>
+<!--== img-lazy ==--><p style="height:5000px">a</p><img loading=lazy src="http://HOST/a"><img loading=lazy decoding=async sizes=auto srcset="http://HOST/b 40w">
+<!--== css-within-css ==--><style>@import url("data:text/css,p{background:url(http://HOST/a)}@import url(http://HOST/b.css);");div{background:src("http://HOST/c")}h1{background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cstyle%3E@import 'http://HOST/d.css';%3C/style%3E%3C/svg%3E")}</style><p>a</p><div>b</div><h1>c</h1>
