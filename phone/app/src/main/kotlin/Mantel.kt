@@ -79,43 +79,31 @@ class Mantel : Application(), Phone {
         }
     }
     // Long enough for the network and Android to do their part, and it ends by itself.
-    val loop by lazy { Loop(Desk(this, Record(File(filesDir, "record.jsonl"), System::currentTimeMillis)), ::run, stir = { wake.acquire(3000) }) }
+    val loop by lazy { Loop(Desk(this, Record(File(filesDir, "record.jsonl"), System::currentTimeMillis), keep), ::run, stir = { wake.acquire(3000) }) }
 
     val prefs by lazy { Prefs(getSharedPreferences("settings", Context.MODE_PRIVATE)) }
     val keep by lazy { Keep(this) }
-    /** What the PC can do, see [plug]. Its answers and all that is asked of it are on the thread of the loop. */
-    val remote: Remote by lazy { plug(this) }
+    /** All that the app knows of the PC. */
+    val remote: Remote get() = loop.desk.remote
     val notes by lazy { Notes(this) }
     val playback by lazy { Playback(this) }
     /** Those that can be seen right now. Only used on the main thread. */
     val tiles = LinkedHashSet<PcTile>()
     var lit = true
         private set
-    private var watched: Triple<Boolean, Boolean, Boolean>? = null
+    private var watched: Pair<Boolean, Boolean>? = null
 
     fun ask(what: (Remote) -> Unit) = loop.run { what(remote) }
     /** Tells the PC what we want to hear: about music while the screen is on, about the rest while somebody looks at it. */
     fun watch() {
         val pc = screen != null || tiles.isNotEmpty()
-        // The third is for a PC that has come back and knows nothing of it.
-        val now = Triple(lit && (prefs.media || screen != null), lit && pc, remote.can.isNotEmpty())
+        val now = (lit && (prefs.media || screen != null)) to (lit && pc)
         if (now == watched) return
         watched = now
         ask { it.watch(now.first, now.second) }
     }
-    /** Brings a file of the PC. `look`: not to the pictures of the phone. `then` comes on the main thread, perhaps more than once. */
-    fun fetch(shot: Shot, look: Boolean, then: (Transfer) -> Unit) {
-        val want = keep.want(shot, look)
-        ask { r ->
-            r.fetch(shot) { t ->
-                if (t.state == Transfer.State.Done || t.state == Transfer.State.Failed) {
-                    val strays = keep.met(want, t.where)
-                    if (strays.isNotEmpty()) main.post { notes.arrived(strays) }
-                }
-                main.post { then(t) }
-            }
-        }
-    }
+    /** Brings a file of the PC. `look`: not to the pictures of the phone. `then` comes on the main thread, when it has ended. */
+    fun fetch(shot: Shot, look: Boolean, then: (Transfer) -> Unit) = remote.fetch(shot, if (look) keep.looks else null) { t -> main.post { then(t) } }
     fun toast(words: String) { main.post { Toast.makeText(this, words, Toast.LENGTH_SHORT).show() } }
 
     override fun onCreate() {

@@ -10,7 +10,6 @@ import android.system.ErrnoException
 import android.system.OsConstants
 import android.webkit.MimeTypeMap
 import app.mantel.phone.link.NoRoom
-import app.mantel.phone.link.Shot
 import app.mantel.phone.link.Slot
 import app.mantel.phone.link.Store
 import java.io.File
@@ -25,37 +24,18 @@ data class Saved(val uri: Uri, val name: String, val type: String, val size: Lon
 }
 
 /**
- * Where files from the PC go: to the pictures, videos and downloads of the phone, or, if somebody only wants to look at one, into a folder
- * that Android and we clear by ourselves. Our own files need no permission.
+ * Where files from the PC go: to the pictures, videos and downloads of the phone. Our own files need no permission. Those that somebody only
+ * wants to look at go to [looks], a folder that Android and we clear by ourselves.
  */
 class Keep(private val context: Context) : Store {
-    /** Somebody has asked for a file, which will come with this size. */
-    class Want(val size: Long, val look: Boolean) { var taken = false }
-
     private val resolver: ContentResolver get() = context.contentResolver
-    private val looks = File(context.cacheDir, LOOKS)
-    private val wants = ArrayList<Want>()
-    /** What came because it was asked for, and whether whoever asked has it by now. */
-    private val asked = LinkedHashMap<String, Boolean>()
+    private val folder = File(context.cacheDir, LOOKS)
 
-    @Synchronized fun want(shot: Shot, look: Boolean) = Want(shot.bytes, look).also(wants::add)
-    /** Whoever asked has it or never will. Returns what was taken for theirs and is not: a file of the same size that came by itself. */
-    @Synchronized fun met(w: Want, where: String?): List<String> {
-        wants -= w
-        if (where != null) asked[where] = true
-        if (wants.isNotEmpty()) return emptyList()
-        return asked.filterValues { !it }.keys.toList().onEach(asked::remove)
+    override fun slot(name: String, type: String, size: Long): Slot { fits(size); return Shelf(name, type) }
+    val looks = object : Store {
+        override fun slot(name: String, type: String, size: Long): Slot { fits(size); return Look(name) }
     }
-    @Synchronized fun wasAsked(where: String) = where in asked
-
-    override fun slot(name: String, type: String, size: Long): Slot {
-        val want = synchronized(this) { wants.firstOrNull { !it.taken && it.size == size }?.also { it.taken = true } }
-        if (size > 0 && size > context.filesDir.usableSpace - SPARE) throw NoRoom()
-        val slot = if (want?.look == true) Look(name) else Shelf(name, type)
-        return if (want == null) slot else object : Slot by slot {
-            override fun finish() = slot.finish().also { synchronized(this@Keep) { asked[it] = false } }
-        }
-    }
+    private fun fits(size: Long) { if (size > 0 && size > context.filesDir.usableSpace - SPARE) throw NoRoom() }
 
     private abstract class Writing : Slot {
         abstract val out: OutputStream
@@ -68,9 +48,9 @@ class Keep(private val context: Context) : Store {
 
     /** In a folder of its own, so it can keep its name. */
     private inner class Look(name: String) : Writing() {
-        private val folder = File(looks, UUID.randomUUID().toString()).apply { mkdirs() }
-        private val file = File(folder, name.replace('/', '_').ifBlank { "file" })
-        private val part = File(folder, "part")
+        private val own = File(folder, UUID.randomUUID().toString()).apply { mkdirs() }
+        private val file = File(own, name.replace('/', '_').ifBlank { "file" })
+        private val part = File(own, "part")
         override val out = part.outputStream()
         override fun finish(): String {
             out.close()
@@ -78,7 +58,7 @@ class Keep(private val context: Context) : Store {
             clear()
             return Uri.fromFile(file).toString()
         }
-        override fun drop() { runCatching { out.close() }; folder.deleteRecursively() }
+        override fun drop() { runCatching { out.close() }; own.deleteRecursively() }
     }
 
     private inner class Shelf(name: String, type: String) : Writing() {
@@ -140,14 +120,14 @@ class Keep(private val context: Context) : Store {
             putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
         }
         for (at in listOf(PICTURES, VIDEOS, DOWNLOADS)) runCatching { resolver.delete(at, mine) }
-        looks.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > DAY || File(it, "part").exists() }?.forEach { it.deleteRecursively() }
+        folder.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > DAY || File(it, "part").exists() }?.forEach { it.deleteRecursively() }
     }
     /** The oldest go first. The newest stays, however large it is. */
     private fun clear() {
         var room = MOST
-        looks.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEachIndexed { i, folder ->
-            room -= folder.listFiles().orEmpty().sumOf { it.length() }
-            if (room < 0 && i > 0) folder.deleteRecursively()
+        folder.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEachIndexed { i, one ->
+            room -= one.listFiles().orEmpty().sumOf { it.length() }
+            if (room < 0 && i > 0) one.deleteRecursively()
         }
     }
 

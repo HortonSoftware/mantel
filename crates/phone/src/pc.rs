@@ -82,7 +82,8 @@ impl House {
         self.on.as_ref()?;
         let recording = self.recording.filter(|_| on(RECORDING));
         let clip = self.clip && on(RECORDING);
-        let can = [("clip", clip), ("record", on(RECORDING) && recording.is_none()), ("stop_record", recording.is_some()), ("lock", true), ("sleep", sleeps)];
+        // `clip` stays while there is nothing to save, so that the phone can say that and not that it is switched off.
+        let can = [("clip", on(RECORDING)), ("record", on(RECORDING) && recording.is_none()), ("stop_record", recording.is_some()), ("lock", true), ("sleep", sleeps)];
         Some(Pc {
             clip,
             recording: recording.is_some(),
@@ -137,7 +138,7 @@ mod tests {
         let pill = |time: Value| json!({ "island": { "parts": [] }, "recording": { "item": "activity", "parts": [{ "part": "dot" }, time] } });
         h.hear("recording/items", &pill(json!({ "part": "time", "since": 1_790_000_000_000u64 })));
         let s = h.state(false).unwrap();
-        assert_eq!((s.clip, s.recording, s.since, can(&h).as_str()), (false, true, 1_790_000_000_000, "stop_record lock"));
+        assert_eq!((s.clip, s.recording, s.since, can(&h).as_str()), (false, true, 1_790_000_000_000, "clip stop_record lock"));
         h.hear("recording/items", &pill(json!({ "part": "text", "text": "1:05" })));
         assert_eq!(h.state(false).map(|s| (s.recording, s.since)), Some((true, 0)), "it is paused");
 

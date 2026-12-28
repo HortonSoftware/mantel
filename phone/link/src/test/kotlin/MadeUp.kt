@@ -84,6 +84,8 @@ class MadeUpPhone(provider: Provider? = null, made: Made = Made(), val tell: (St
     val folder: File by lazy { Files.createTempDirectory("mantel-phone-made-up").toFile() }
     @Volatile var room = true
     @Volatile var writes = true
+    /** So long each piece takes, in milliseconds, to write and to read. */
+    @Volatile var slow = 0L
     /** How many half files there are. */
     val half = AtomicInteger()
     private val store = object : Store {
@@ -93,7 +95,7 @@ class MadeUpPhone(provider: Provider? = null, made: Made = Made(), val tell: (St
             val to = part.outputStream()
             half.incrementAndGet()
             return object : Slot {
-                override fun write(bytes: ByteArray, from: Int, count: Int) = if (writes) to.write(bytes, from, count) else throw NoRoom()
+                override fun write(bytes: ByteArray, from: Int, count: Int) { Thread.sleep(slow); if (writes) to.write(bytes, from, count) else throw NoRoom() }
                 override fun finish(): String {
                     to.close()
                     val file = generateSequence(1) { it + 1 }.map { File(folder, if (it == 1) name else Names.numbered(name, it)) }.first { !it.exists() }
@@ -136,6 +138,10 @@ class MadeUpPhone(provider: Provider? = null, made: Made = Made(), val tell: (St
 
 /** Bytes for a file, the same for the same size. */
 fun content(size: Int) = ByteArray(size) { (it * 31 + it / 251).toByte() }
+/** The same, as slowly as the phone is told to be. */
+private fun MadeUpPhone.read(size: Int) = object : java.io.ByteArrayInputStream(content(size)) {
+    override fun read(b: ByteArray, off: Int, len: Int): Int { Thread.sleep(slow); return super.read(b, off, len) }
+}
 
 /**
  * For the tests of the PC: it is told what to do on standard input, and says what happens. Ends with its input.
@@ -152,6 +158,8 @@ fun content(size: Int) = ByteArray(size) { (it * 31 + it / 251).toByte() }
  * | `fetch capture/41 shot.png` | the same, and for every file that comes `kept <bytes> <sha-256> <type> <name>` |
  * | `stop harbour.jpg` | |
  * | `room false` | nothing fits any more |
+ * | `slow 20` | each piece of a file takes 20 ms from now on |
+ * | `halves` | `halves 0`, how many files there are that are not whole |
  */
 fun main() {
     val phone = MadeUpPhone(System.getenv("MANTEL_TLS")?.let { org.conscrypt.Conscrypt.newProvider() }, tell = { println(it); System.out.flush() })
@@ -178,10 +186,12 @@ fun main() {
             "delete" -> remote.remove(w[1]) { phone.say("deleted ${w[1]} ${it ?: "ok"}") }
             "browse" -> remote.browse(w[1].toBoolean())
             "thumb" -> remote.thumb(w[1]) { phone.say("thumb ${w[1]} ${it?.size ?: 0}") }
-            "send" -> remote.send(listOf(Gift(w[2], "image/jpeg", w[1].toLong()) { content(w[1].toInt()).inputStream() }))
+            "send" -> remote.send(listOf(Gift(w[2], "image/jpeg", w[1].toLong()) { phone.read(w[1].toInt()) }))
             "fetch" -> remote.fetch(Shot(w[1], false, w[2], 0, 0, 0, -1, null)) {}
             "stop" -> remote.transfers.firstOrNull { it.name == w[1] }?.let { remote.stop(it.id) }
             "room" -> phone.room = w[1].toBoolean()
+            "slow" -> phone.slow = w[1].toLong()
+            "halves" -> phone.tell("halves ${phone.half.get()}")
             "remove" -> phone.loop.run { it.removed(w[1]) }
             "forget" -> phone.door.forget()
             "hangup" -> phone.door.hangUp()

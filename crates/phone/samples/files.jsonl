@@ -1,17 +1,21 @@
-{"about": "Files both ways: what is said about them on the line. The files themselves go over lanes. The app makes the ids of its own."}
+{"about": "Files both ways: what is said about them on the line. The files themselves go over lanes, so the phone hears of none that has arrived. The third offer is too large, and our app would not make it."}
 {"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"on": "phone", "do": {"send": [{"id": "000000000000000000000001", "name": "harbour.jpg", "type": "image/jpeg", "size": 310442}, {"id": "000000000000000000000002", "name": "notes.txt", "type": "text/plain"}]}}
 {"phone": {"kind": "offer", "id": "000000000000000000000001", "name": "harbour.jpg", "type": "image/jpeg", "size": 310442}}
 {"phone": {"kind": "offer", "id": "000000000000000000000002", "name": "notes.txt", "type": "text/plain"}}
-{"phone": {"kind": "offer", "id": "000000000000000000000003", "name": "everything.zip", "type": "application/zip", "size": 30000000000}}
+{"phone_newer": {"kind": "offer", "id": "000000000000000000000003", "name": "everything.zip", "type": "application/zip", "size": 30000000000}}
 {"pc": {"kind": "no", "id": "000000000000000000000003", "why": "large"}}
 {"on": "pc", "do": {"asked": [{"begin": "in", "id": "000000000000000000000001", "name": "harbour.jpg"}]}}
 {"on": "pc", "do": {"ended": {"way": "in", "id": "000000000000000000000001", "path": "C:\\Downloads\\harbour.jpg"}}}
 {"on": "pc", "do": {"asked": [{"begin": "in", "id": "000000000000000000000002", "name": "notes.txt"}]}}
 {"on": "pc", "do": {"ended": {"way": "in", "id": "000000000000000000000002", "why": "full"}}}
 {"pc": {"kind": "no", "id": "000000000000000000000002", "why": "full"}}
+{"on": "phone", "do": {"files": {"harbour.jpg": "waiting", "notes.txt": "full"}}}
+{"on": "phone", "do": {"send": [{"id": "000000000000000000000004", "name": "long.mp4", "type": "video/mp4"}]}}
 {"phone": {"kind": "offer", "id": "000000000000000000000004", "name": "long.mp4", "type": "video/mp4"}}
+{"on": "phone", "do": {"stop": "long.mp4"}}
 {"phone": {"kind": "withdraw", "id": "000000000000000000000004"}}
 {"on": "pc", "do": {"asked": [{"begin": "in", "id": "000000000000000000000004", "name": "long.mp4"}, {"close": "000000000000000000000004"}]}}
 {"on": "pc", "do": {"ended": {"way": "in", "id": "000000000000000000000004", "why": "failed"}}}
@@ -32,9 +36,12 @@
 {"pc": {"kind": "withdraw", "id": "000000000000000000000006"}}
 {"on": "pc", "do": {"asked": [{"close": "000000000000000000000006"}]}}
 {"on": "pc", "do": {"ended": {"way": "out", "id": "000000000000000000000006", "why": "failed"}}}
+{"on": "phone", "do": {"files": {"long.mp4": "stopped", "capture/41": "waiting", "capture/7": "gone"}}}
+{"on": "phone", "do": {"send": [{"id": "000000000000000000000008", "name": "late.jpg", "type": "image/jpeg", "size": 5}]}}
 {"phone": {"kind": "offer", "id": "000000000000000000000008", "name": "late.jpg", "type": "image/jpeg", "size": 5}}
 {"on": "pc", "do": {"asked": [{"begin": "in", "id": "000000000000000000000008", "name": "late.jpg"}]}}
 {"cut": "both ways"}
+{"on": "phone", "do": {"files": {"late.jpg": "away", "capture/41": "away"}}}
 {"on": "pc", "do": {"asked": [{"close": "000000000000000000000008"}]}}
 {"on": "pc", "do": {"ended": {"way": "in", "id": "000000000000000000000008", "why": "failed"}}}
 {"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 1, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}

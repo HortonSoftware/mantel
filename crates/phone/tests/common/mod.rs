@@ -1,16 +1,20 @@
-//! A made-up phone on 127.0.0.1, for the tests of the line and the lanes.
+//! A made-up phone on 127.0.0.1, for the tests of the line and the lanes, and a made-up PC for it to press.
 #![allow(dead_code)]
 
+use mantel_phone::engine::Core;
 use mantel_phone::keep::{unhex, Identity};
+use mantel_phone::play::{Player, Press, Told};
+use mantel_phone::power::Power;
 use mantel_phone::talk::{Notice, Say, VERSION};
 use mantel_phone::tls;
+use mantel_protocol::{Call, Outcome};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, ServerConnection, SignatureScheme, StreamOwned};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
@@ -122,3 +126,54 @@ pub fn boat(stamp: u64) -> Notice {
     serde_json::from_value(serde_json::json!({ "id": "b0a7", "app": "Mail", "package": "example.mail", "title": "Boat", "time": stamp, "stamp": stamp, "dismissable": true })).unwrap()
 }
 pub const T: u64 = 1_790_000_000_000;
+
+/// What happened on the PC, in order.
+pub type Log = Arc<Mutex<Vec<String>>>;
+pub struct Fake {
+    pub log: Log,
+    pub told: Arc<Mutex<Option<Told>>>,
+}
+impl Player for Fake {
+    fn watch(&self, told: Option<Told>) {
+        self.log.lock().unwrap().push(format!("player {}", told.is_some()));
+        *self.told.lock().unwrap() = told;
+    }
+    fn press(&self, what: Press) {
+        self.log.lock().unwrap().push(format!("{what:?}"));
+    }
+}
+pub struct Bed(pub Log);
+impl Power for Bed {
+    fn sleeps(&self) -> bool {
+        true
+    }
+    fn lock(&self) -> bool {
+        self.0.lock().unwrap().push("lock".into());
+        true
+    }
+    fn sleep(&self) -> bool {
+        self.0.lock().unwrap().push("sleep".into());
+        true
+    }
+}
+pub type Answers = Box<dyn Fn(&Call) -> Outcome + Send + Sync>;
+pub struct Modules(pub Log, pub Answers);
+impl Core for Modules {
+    fn call(&self, call: Call, done: Box<dyn FnOnce(Outcome) + Send>) {
+        self.0.lock().unwrap().push(format!("{} {} {} {}", call.to, call.command, call.input, call.confirmed));
+        done((self.1)(&call));
+    }
+    fn listen(&self, topics: &[&str], on: bool) {
+        self.0.lock().unwrap().push(format!("listen {} {on}", topics.len()));
+    }
+}
+
+/// A picture of one colour, 40 by 20.
+pub fn bmp() -> Vec<u8> {
+    let mut out = b"BM".to_vec();
+    for v in [54 + 3200u32, 0, 54, 40, 40, 20, 32 << 16 | 1, 0, 3200, 0, 0, 0, 0] {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend([0x40, 0x80, 0xc0, 0xff].repeat(800));
+    out
+}

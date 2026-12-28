@@ -9,7 +9,7 @@ import java.util.Base64
 import kotlin.concurrent.thread
 
 /** A file that goes on. `wire`: what the two call it, once both know. */
-internal class Job(var transfer: Transfer, var wire: String?, var type: String, val stream: InputStream? = null, val n: Long? = null, val then: ((Transfer) -> Unit)? = null) {
+internal class Job(var transfer: Transfer, var wire: String?, var type: String, val stream: InputStream? = null, val n: Long? = null, val to: Store? = null, val then: ((Transfer) -> Unit)? = null) {
     var lane: Lane? = null
 }
 /** Whether a lane is taken, and if not, why. */
@@ -24,6 +24,8 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
     @Volatile var run: (() -> Unit) -> Boolean = { it(); true }
     /** So long a lane may be silent, in milliseconds. Shorter in tests. */
     @Volatile var dead = 30_000L
+    /** What a new file is called between the two. The recorded conversations have names of their own. */
+    @Volatile var id: () -> String = { ByteArray(12).also(random::nextBytes).hex() }
 
     @Volatile override var can = emptySet<String>()
         private set
@@ -276,11 +278,11 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
         }
         if (!there) jobs.forEach { (j, _) -> j.stream?.quietly() }
     }
-    override fun fetch(shot: Shot, then: (Transfer) -> Unit) {
-        val first = Transfer(id(), Names.clean(shot.name), false, shot.bytes)
+    override fun fetch(shot: Shot, to: Store?, then: (Transfer) -> Unit) {
+        val first = Transfer(id(), Names.clean(shot.name), false, shot.bytes, key = shot.key)
         val asked = run {
             val n = next()
-            val job = Job(first, null, Names.type(""), n = n, then = then)
+            val job = Job(first, null, Names.type(""), n = n, to = to, then = then)
             val why = away(SHOTS, FILES) ?: if (going.values.count { !it.transfer.toPc } >= LINE) "busy" else null
             going[first.id] = job
             if (why != null) return@run settle(job, why)
@@ -340,7 +342,7 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
                 job.type = Names.type(first.optString("type"))
                 job.transfer = job.transfer.copy(name = name, size = size)
                 if (size > LARGEST) { settle(job, "large"); return Admitted(null, "large") }
-                Into(this, line, raw, job, store).also { going(job, it) }
+                Into(this, line, raw, job, job.to ?: store).also { going(job, it) }
             }
             "take" -> {
                 val job = going.values.firstOrNull { it.wire == id && it.transfer.toPc } ?: return Admitted(null, "gone")
@@ -414,7 +416,6 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
         private val WHY = setOf("away", "busy", "failed", "full", "gone", "large", "off", "stopped")
         fun why(m: JSONObject) = m.optString("why").takeIf { it in WHY } ?: "failed"
         private val random = SecureRandom()
-        private fun id() = ByteArray(12).also(random::nextBytes).hex()
     }
 }
 

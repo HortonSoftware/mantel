@@ -6,9 +6,9 @@
 {"phone": {"kind": "watch", "media": false, "pc": true}}
 {"on": "pc", "do": {"asked": [{"look": {"media": false, "pc": true}}]}}
 {"on": "pc", "do": {"topic": ["core/modules", {"capture": {"state": "on", "name": "capture", "version": "1"}, "recording": {"state": "on", "name": "recording", "version": "1"}, "workspaces": {"state": "on", "name": "workspaces", "version": "1"}}]}}
-{"pc": {"kind": "pc", "clip": false, "recording": false, "since": 0, "workspaces": [], "can": ["record", "lock", "sleep"]}}
+{"pc": {"kind": "pc", "clip": false, "recording": false, "since": 0, "workspaces": [], "can": ["clip", "record", "lock", "sleep"]}}
 {"on": "pc", "do": {"topic": ["workspaces/items", {"panel": {"parts": [{"part": "row", "id": "w7", "title": "Work", "action": {"command": "open", "input": {"id": 7}}}]}}]}}
-{"pc": {"kind": "pc", "clip": false, "recording": false, "since": 0, "workspaces": [{"id": "7", "name": "Work"}], "can": ["record", "lock", "sleep"]}}
+{"pc": {"kind": "pc", "clip": false, "recording": false, "since": 0, "workspaces": [{"id": "7", "name": "Work"}], "can": ["clip", "record", "lock", "sleep"]}}
 {"on": "pc", "do": {"topic": ["recording/items", {"island": {"parts": [{"part": "button", "label": "Save replay", "action": {"command": "replay.save"}}]}}]}}
 {"pc": {"kind": "pc", "clip": true, "recording": false, "since": 0, "workspaces": [{"id": "7", "name": "Work"}], "can": ["clip", "record", "lock", "sleep"]}}
 {"on": "pc", "do": {"topic": ["capture/files", {"files": [{"id": 41, "kind": "picture", "path": "C:\\Pictures\\shot.png", "name": "shot", "time": 1790000000000, "width": 1280, "height": 720, "bytes": 310442}], "count": 1}]}}
@@ -23,7 +23,7 @@
 {"on": "pc", "do": {"did": {"n": 2}}}
 {"pc": {"kind": "did", "n": 2, "ok": true}}
 {"on": "pc", "do": {"topic": ["recording/items", {"island": {"parts": []}, "recording": {"parts": [{"part": "time", "since": 1790000000500}]}}]}}
-{"pc": {"kind": "pc", "clip": false, "recording": true, "since": 1790000000500, "workspaces": [{"id": "7", "name": "Work"}], "can": ["stop_record", "lock", "sleep"]}}
+{"pc": {"kind": "pc", "clip": false, "recording": true, "since": 1790000000500, "workspaces": [{"id": "7", "name": "Work"}], "can": ["clip", "stop_record", "lock", "sleep"]}}
 {"on": "phone", "do": {"act": {"what": "workspace", "id": "7"}}}
 {"phone": {"kind": "do", "n": 3, "what": "workspace", "id": "7"}}
 {"on": "pc", "do": {"asked": [{"do": "workspace", "n": 3, "id": "7"}]}}
@@ -43,3 +43,5 @@
 {"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 1, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 2, "at": 1790000000000, "what": "down", "state": "awake"}, {"n": 3, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"phone": {"kind": "watch", "media": false, "pc": true}}
+{"on": "pc", "do": {"asked": [{"look": {"media": false, "pc": true}}]}}

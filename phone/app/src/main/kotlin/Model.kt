@@ -66,7 +66,7 @@ enum class Page { Home, Gallery, Settings, Here }
 
 /** One picture or recording in full, on its way to being looked at. */
 sealed interface Full {
-    data class Coming(val id: String?, val part: Float?) : Full
+    data class Coming(val part: Float?) : Full
     data class Ready(val where: String) : Full
     data class Failed(val why: String) : Full
 }
@@ -190,25 +190,17 @@ class Model(val host: Host) {
             return
         }
         if (FILES !in can) { full[s.key] = Full.Failed(why(if (here) "old" else "away")); then?.invoke(null); return }
-        full[s.key] = Full.Coming(null, null)
+        full[s.key] = Full.Coming(null)
         if (then != null) waiting.getOrPut(s.key) { ArrayList() } += then
         host.fetch(s, true) { t ->
             val w = t.where
-            full[s.key] = when {
-                t.state == Transfer.State.Done && w != null -> Full.Ready(w)
-                t.state == Transfer.State.Failed || t.state == Transfer.State.Done -> Full.Failed(why(t.why))
-                else -> Full.Coming(t.id, t.part)
-            }
-            if (full[s.key] !is Full.Coming) waiting.remove(s.key)?.forEach { it(w) }
+            full[s.key] = if (t.state == Transfer.State.Done && w != null) Full.Ready(w) else Full.Failed(why(t.why))
+            waiting.remove(s.key)?.forEach { it(w) }
         }
     }
     private val waiting = HashMap<String, ArrayList<(String?) -> Unit>>()
-    /** How far it is. The PC may tell only the list of all files and not whoever asked, so that is looked at, too. */
-    fun coming(s: Shot): Full? {
-        val f = full[s.key] as? Full.Coming ?: return full[s.key]
-        val t = going.firstOrNull { it.id == f.id } ?: going.firstOrNull { !it.toPc && it.size == s.bytes } ?: return f
-        return Full.Coming(t.id, t.part)
-    }
+    /** And how far it is. */
+    fun coming(s: Shot): Full? = full[s.key].let { f -> if (f is Full.Coming) Full.Coming(going.firstOrNull { it.key == s.key }?.part) else f }
 
     fun save(shots: List<Shot>) {
         if (shots.isEmpty()) return
@@ -228,11 +220,7 @@ class Model(val host: Host) {
                 host.main { one(if (r.isSuccess) null else why(if (r.exceptionOrNull() is app.mantel.phone.link.NoRoom) "full" else null)) }
             } else if (FILES !in can) one(why(if (here) "old" else "away"))
             else {
-                var told = false
-                host.fetch(s, false) { t ->
-                    val end = t.state == Transfer.State.Done || t.state == Transfer.State.Failed
-                    if (end && !told) { told = true; one(if (t.state == Transfer.State.Done) null else why(t.why)) }
-                }
+                host.fetch(s, false) { t -> one(if (t.state == Transfer.State.Done) null else why(t.why)) }
             }
         }
     }

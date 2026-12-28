@@ -23,6 +23,7 @@
 {"on": "phone", "do": {"browse": false}}
 {"phone": {"kind": "browse", "on": false}}
 {"on": "pc", "do": {"asked": [{"browse": false}]}}
+{"on": "phone", "do": {"browse": true}}
 {"phone": {"kind": "browse", "on": true}}
 {"on": "pc", "do": {"asked": [{"browse": true}]}}
 {"cut": "both ways"}
@@ -31,3 +32,5 @@
 {"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 1, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 2, "at": 1790000000000, "what": "down", "state": "awake"}, {"n": 3, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"phone": {"kind": "browse", "on": true}}
+{"on": "pc", "do": {"asked": [{"browse": true}]}}

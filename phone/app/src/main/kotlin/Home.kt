@@ -227,7 +227,8 @@ private fun Buttons(m: Model, s: Pc) {
                 var now by remember { mutableLongStateOf(m.host.now()) }
                 LaunchedEffect(s.since) { while (true) { now = m.host.now(); delay(500) } }
                 val ran = if (s.since > 0) now - s.since else 0
-                Tile(Icons.Stop, span(ran), it, fill = c.bad, ink = c.onBad, label = "Stop recording, ${spoken(ran)}") { m.act("stop_record", done = "Recording saved on the PC") }
+                // The PC does not say how long one has run that is paused.
+                Tile(Icons.Stop, if (s.since > 0) span(ran) else "Paused", it, fill = c.bad, ink = c.onBad, label = "Stop recording, ${if (s.since > 0) spoken(ran) else "paused"}") { m.act("stop_record", done = "Recording saved on the PC") }
             } else Tile(Icons.Record, "Record", it) { m.act("record") }
         }
         if ("lock" in s.can) add { Tile(Icons.Lock, "Lock", it) { m.act("lock", done = "Locked") } }

@@ -22,14 +22,17 @@ data class Pc(val clip: Boolean, val recording: Boolean, val since: Long, val wo
 data class Shot(val key: String, val video: Boolean, val name: String, val time: Long, val width: Int, val height: Int, val bytes: Long, val seconds: Double?)
 data class Shots(val files: List<Shot>, val more: Boolean)
 
-/** One file on its way, in either direction. `size` is -1 if nobody knows. `why` is set when it has failed, `where` when it is here. */
+/**
+ * One file on its way, in either direction. `size` is -1 if nobody knows. `why` is set when it has failed, `where` when it is here: what
+ * [Slot.finish] said. `key`: that of the saved picture, if somebody here has asked for it with [Remote.fetch].
+ */
 data class Transfer(
     val id: String, val name: String, val toPc: Boolean, val size: Long, val done: Long = 0, val state: State = State.Waiting,
-    val why: String? = null, val where: String? = null,
+    val why: String? = null, val where: String? = null, val key: String? = null,
 ) {
     enum class State { Waiting, Going, Done, Failed }
 }
-/** Something to send. It is opened right away, because the right to read it ends with the screen that got it. */
+/** Something to send. It is opened once and right away, because the right to read it ends with the screen that got it, and always closed. */
 class Gift(val name: String, val type: String, val size: Long, val open: () -> InputStream)
 
 /** Where a file from the PC goes. Nothing shows under its name before `finish`, which says where it is. */
@@ -48,7 +51,8 @@ class NoRoom : java.io.IOException()
 
 /**
  * All that a screen, a tile or a notice may want of the PC. [Desk] and the lanes fill it. Every state is replaced and never changed, so any
- * thread may read it; after each change [Phone.changed] is called. Answers come on the thread of the loop.
+ * thread may read it; after each change [Phone.changed] is called. Everything may be called from any thread. Each `then` comes once, on the
+ * thread of the loop, also if the PC goes away or never answers.
  */
 interface Remote {
     /** The words of the PC, or empty while it is away. */
@@ -63,6 +67,7 @@ interface Remote {
     /** Those that go on, and the last 50 that have ended, the newest first. */
     val transfers: List<Transfer>
 
+    /** Holds until something else is said, also when the PC comes back. So does [browse]. */
     fun watch(media: Boolean, pc: Boolean)
     fun press(what: String, value: Double? = null)
     /** `then` gets null if it was done, or else one of the words for why not. */
@@ -73,6 +78,7 @@ interface Remote {
     /** Small picture as JPEG, or null. */
     fun thumb(key: String, then: (ByteArray?) -> Unit)
     fun send(gifts: List<Gift>)
-    fun fetch(shot: Shot, then: (Transfer) -> Unit)
+    /** `to`: where it goes, if not to the other files from the PC. `then` hears how it ended; until then it is one of [transfers]. */
+    fun fetch(shot: Shot, to: Store? = null, then: (Transfer) -> Unit)
     fun stop(id: String)
 }

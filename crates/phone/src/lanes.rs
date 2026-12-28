@@ -99,7 +99,8 @@ fn open(e: &Engine, stop: &Stop, lane: Lane) -> Result<Arc<Wire>, End> {
             }
             Ok(Say::No { why, .. }) => {
                 wire.close();
-                return Err(End::Not { why, known: true });
+                // Also on the line: the phone may have meant this call only, and still wait for its file.
+                return Err(not(why));
             }
             _ => {
                 wire.close();

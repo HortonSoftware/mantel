@@ -13,12 +13,12 @@ class Notes(private val mantel: Mantel) {
     private val coming = Batch(false)
     private var last: Triple<String, String?, Int>? = null
     private var number = 0
-    private val here = HashSet<String>()
 
     fun update() {
         val all = mantel.remote.transfers
         going.see(all)?.let(::sending)
-        coming.see(all)?.takeIf { it.over }?.let { s -> arrived(s.done.mapNotNull { it.where }.filterNot(mantel.keep::wasAsked)) }
+        // Whoever has asked for one sees it without a notice.
+        coming.see(all.filter { it.key == null })?.takeIf { it.over }?.let { s -> arrived(s.done.mapNotNull { it.where }) }
     }
     /** The share menu has given us some, and it takes a moment to open them. */
     fun started(what: String) {
@@ -56,15 +56,11 @@ class Notes(private val mantel: Mantel) {
     }
 
     /** Files from the PC that nobody here has asked for. */
-    fun arrived(where: List<String>) {
-        val new = where.filter(here::add)
-        if (new.isEmpty()) return
+    private fun arrived(where: List<String>) {
+        if (where.isEmpty()) return
         val id = 1 + number++ % 5
         mantel.work.execute {
-            // One that was taken for something else to look at still has to go where it belongs.
-            val files = new.mapNotNull { w ->
-                runCatching { mantel.keep.saved(if (w.startsWith("file:")) mantel.keep.save(w, Keep.ANY) else w) }.getOrNull()
-            }
+            val files = where.mapNotNull(mantel.keep::saved)
             if (files.isNotEmpty()) runCatching { mantel.notifications.notify(CAME, id, came(files, id)) }
         }
     }

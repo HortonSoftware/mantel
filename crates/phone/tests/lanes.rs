@@ -3,12 +3,11 @@
 
 mod common;
 
-use common::{until, Folder, Line, Phone};
-use mantel_phone::engine::{Core, Engine, Tools};
+use common::{bmp, until, Bed, Fake, Folder, Line, Log, Modules, Phone};
+use mantel_phone::engine::{Engine, Tools};
 use mantel_phone::pair::Found;
 use mantel_phone::parcels::Way;
-use mantel_phone::play::{Player, Press, Told};
-use mantel_phone::power::Power;
+use mantel_phone::play::Told;
 use mantel_phone::remote::{Heard, Track};
 use mantel_phone::talk::{For, Lane, Say, Why, MAX_THUMB, PIECE};
 use mantel_phone::{module, show, tls};
@@ -22,47 +21,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const NEW: [&str; 7] = ["answer", "ring", "clip", "media", "do", "shots", "files"];
-
-/// What happened on the PC, in order.
-type Log = Arc<Mutex<Vec<String>>>;
-struct Fake {
-    log: Log,
-    told: Arc<Mutex<Option<Told>>>,
-}
-impl Player for Fake {
-    fn watch(&self, told: Option<Told>) {
-        self.log.lock().unwrap().push(format!("player {}", told.is_some()));
-        *self.told.lock().unwrap() = told;
-    }
-    fn press(&self, what: Press) {
-        self.log.lock().unwrap().push(format!("{what:?}"));
-    }
-}
-struct Bed(Log);
-impl Power for Bed {
-    fn sleeps(&self) -> bool {
-        true
-    }
-    fn lock(&self) -> bool {
-        self.0.lock().unwrap().push("lock".into());
-        true
-    }
-    fn sleep(&self) -> bool {
-        self.0.lock().unwrap().push("sleep".into());
-        true
-    }
-}
-type Answers = Box<dyn Fn(&Call) -> Outcome + Send + Sync>;
-struct Modules(Log, Answers);
-impl Core for Modules {
-    fn call(&self, call: Call, done: Box<dyn FnOnce(Outcome) + Send>) {
-        self.0.lock().unwrap().push(format!("{} {} {} {}", call.to, call.command, call.input, call.confirmed));
-        done((self.1)(&call));
-    }
-    fn listen(&self, topics: &[&str], on: bool) {
-        self.0.lock().unwrap().push(format!("listen {} {on}", topics.len()));
-    }
-}
 
 struct Pc {
     folder: Folder,
@@ -339,16 +297,6 @@ fn a_phone_without_the_words_is_asked_for_nothing() {
     assert_eq!((pc.engine.lanes.count(), pc.log.lock().unwrap().len()), (0, 0));
 }
 
-/// A picture of one colour, 40 by 20.
-fn bmp() -> Vec<u8> {
-    let mut out = b"BM".to_vec();
-    for v in [54 + 3200u32, 0, 54, 40, 40, 20, 32 << 16 | 1, 0, 3200, 0, 0, 0, 0] {
-        out.extend(v.to_le_bytes());
-    }
-    out.extend([0x40, 0x80, 0xc0, 0xff].repeat(800));
-    out
-}
-
 #[test]
 fn saved_pictures_are_seen_fetched_and_deleted() {
     let at = Arc::new(Mutex::new(PathBuf::new()));
@@ -424,7 +372,7 @@ fn nothing_is_listened_to_unless_the_phone_looks() {
     pc.logged("listen 5 true");
     assert_eq!(took(), ["player false", "listen 5 true"]);
     pc.engine.topic("core/modules", &json!({ "recording": { "state": "on", "name": "Recording", "version": "1" } }));
-    assert!(matches!(pc.line.hear(), Some(Say::Pc(p)) if p.can == ["record", "lock", "sleep"]));
+    assert!(matches!(pc.line.hear(), Some(Say::Pc(p)) if !p.clip && p.can == ["clip", "record", "lock", "sleep"]));
     let ask = |pc: &mut Pc, n: u64, what: &str, id: Option<&str>| {
         pc.line.say(&Say::Do { n, what: what.into(), id: id.map(Into::into) });
         let Some(Say::Did { n: m, why, .. }) = pc.line.hear() else { panic!() };

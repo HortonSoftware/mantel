@@ -1,6 +1,6 @@
 {"about": "The phone may not see notifications yet, then it may. The PC asks whether the phone is there. What is new in the language is passed over."}
 {"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
-{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
 {"on": "phone", "do": {"listening": [{"key": "0|example.mail|1|null|10101", "pkg": "example.mail", "app": "Mail", "title": "Harbour plan", "text": "The boat leaves at noon", "posted": 1790000000000}]}}
 {"phone": {"kind": "access", "on": true}}

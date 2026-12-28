@@ -21,6 +21,7 @@ import app.mantel.phone.link.Remote
 import app.mantel.phone.link.SHOTS
 import app.mantel.phone.link.Shot
 import app.mantel.phone.link.Shots
+import app.mantel.phone.link.Store
 import app.mantel.phone.link.Transfer
 import app.mantel.phone.link.Volume
 import app.mantel.phone.link.Workspace
@@ -60,10 +61,10 @@ class MadeUpPc : Remote {
     override fun browse(on: Boolean) { heard += "browse $on" }
     override fun thumb(key: String, then: (ByteArray?) -> Unit) { heard += "thumb $key"; then(Drawn.desk(key.substringAfter('/').toInt())) }
     override fun send(gifts: List<Gift>) { gifts.forEach { g -> heard += "send ${g.name} ${g.type} ${g.size} ${g.open().use { it.readBytes().size }}" } }
-    override fun fetch(shot: Shot, then: (Transfer) -> Unit) {
+    override fun fetch(shot: Shot, to: Store?, then: (Transfer) -> Unit) {
         heard += "fetch ${shot.key}"
-        val t = Transfer("t", "shot.png", false, shot.bytes)
-        if (!answers) return then(t.copy(state = Transfer.State.Going, done = shot.bytes * 2 / 5))
+        val t = Transfer("t", "shot.png", false, shot.bytes, key = shot.key)
+        if (!answers) { transfers = listOf(t.copy(state = Transfer.State.Going, done = shot.bytes * 2 / 5)); return }
         then(if (no == null) t.copy(state = Transfer.State.Done, done = shot.bytes, where = "file:/${shot.key}") else t.copy(state = Transfer.State.Failed, why = no))
     }
     override fun stop(id: String) { heard += "stop $id" }
@@ -89,7 +90,7 @@ class MadeUpHost(override val remote: MadeUpPc = MadeUpPc(), var link: Link = Li
     override fun media(on: Boolean) { heard += "media $on" }
     override fun keys(on: Boolean) { heard += "keys $on" }
     override fun tile(what: String) { heard += "tile $what" }
-    override fun fetch(shot: Shot, look: Boolean, then: (Transfer) -> Unit) { heard += "look $look"; remote.fetch(shot, then) }
+    override fun fetch(shot: Shot, look: Boolean, then: (Transfer) -> Unit) { heard += "look $look"; remote.fetch(shot, null, then) }
     override fun keep(where: String) { heard += "keep $where" }
     override fun share(where: List<Pair<String, Shot>>) { heard += "share ${where.joinToString { it.first }}" }
     override fun saved() = files

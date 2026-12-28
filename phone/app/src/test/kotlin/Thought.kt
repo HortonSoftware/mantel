@@ -125,24 +125,25 @@ class Thought {
         assertNotNull(g)
         assertEquals("harbour.jpg image/jpeg abc", "${g!!.name} ${g.type} ${g.open().readBytes().decodeToString()}")
     }
-    @Test fun the_wanted_file_is_told_from_one_that_comes_by_itself() {
-        val k = Keep(RuntimeEnvironment.getApplication())
-        val mine = Shot("capture/1", false, "shot", 0, 1, 1, 3, null)
-        val want = k.want(mine, true)
-        val slot = k.slot("a/b.png", "image/png", 3)
+    @Test fun what_is_only_looked_at_stays_out_of_the_pictures() {
+        val slot = Keep(RuntimeEnvironment.getApplication()).looks.slot("a/b.png", "image/png", 3)
         slot.write("abc".toByteArray(), 0, 3)
         val where = slot.finish()
-        assertTrue(local(where) && where.endsWith("a_b.png") && k.wasAsked(where))
+        assertTrue(local(where) && where.endsWith("a_b.png"))
         assertEquals("abc", java.io.File(Uri.parse(where).path!!).readText())
-        // Whoever asked got another one, so this one was somebody else's.
-        assertEquals(listOf(where), k.met(want, "content://media/7"))
-        assertFalse(k.wasAsked(where))
-        assertTrue(k.wasAsked("content://media/7"))
+    }
+    @Test fun a_file_on_its_way_is_known_by_its_picture() {
+        val (h, m) = model { answers = false }
+        val s = m.gallery.files[2]
+        m.bring(s)
+        assertEquals(Full.Coming(null), m.coming(s))
+        // Another one, as large, that comes by itself.
+        h.remote.transfers = listOf(Transfer("u", "other.png", false, s.bytes, s.bytes, Transfer.State.Going)) + h.remote.transfers
+        m.refresh()
+        assertEquals(.4f, (m.coming(s) as Full.Coming).part!!, .01f)
     }
     @Test fun what_is_given_up_leaves_nothing() {
-        val k = Keep(RuntimeEnvironment.getApplication())
-        k.want(Shot("capture/1", false, "shot", 0, 1, 1, 3, null), true)
-        val slot = k.slot("a.png", "image/png", 3)
+        val slot = Keep(RuntimeEnvironment.getApplication()).looks.slot("a.png", "image/png", 3)
         slot.write("ab".toByteArray(), 0, 2)
         slot.drop()
         assertEquals(0, java.io.File(RuntimeEnvironment.getApplication().cacheDir, Keep.LOOKS).walk().count { it.isFile })

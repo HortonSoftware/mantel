@@ -57,6 +57,7 @@ class Looks {
             transfers = goes
             state = state!!.copy(recording = true, since = NOW - 83_000, clip = false)
         }))
+        shot("home-paused", model(pc = { state = state!!.copy(recording = true, clip = false) }))
         shot("home-nothing-plays", model(pc = { playing = null; cover = null }))
         shot("home-no-cover", model(pc = { cover = null; playing = playing!!.copy(cover = false, playing = false, title = "A rather long name of a song that does not fit into one line", length = 0) }))
         shot("home-away", model(away, files = saved(6)))
@@ -85,9 +86,9 @@ class Looks {
     @Test fun viewer() {
         shot("viewer-picture", model { open = "capture/100" })
         shot("viewer-unfolded", model { open = "capture/98" }, unfolded)
-        shot("viewer-coming", model(pc = { answers = false }) { open = "capture/98"; bring(gallery.files[2]) })
+        shot("viewer-coming", model(pc = { answers = false }) { open = "capture/98"; bring(gallery.files[2]); refresh() })
         shot("viewer-video", model { open = "capture/99" })
-        shot("viewer-video-coming", model(pc = { answers = false }) { open = "capture/99"; bring(gallery.files[1]) }, dark = false)
+        shot("viewer-video-coming", model(pc = { answers = false }) { open = "capture/99"; bring(gallery.files[1]); refresh() }, dark = false)
         shot("viewer-failed", model(pc = { no = "gone" }) { open = "capture/98"; bring(gallery.files[2]) })
     }
     @Test fun setup() {
