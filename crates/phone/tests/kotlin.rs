@@ -72,6 +72,12 @@ impl Phone {
 }
 impl Drop for Phone {
     fn drop(&mut self) {
+        // It ends with its input, and takes its files along.
+        drop(self.child.stdin.take());
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
