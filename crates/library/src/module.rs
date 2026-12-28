@@ -44,6 +44,7 @@ fn row(e: &Entry, today: Day) -> Row {
         icon: Some(picture.map_or_else(|| Mark::Glyph(if video { "video" } else { "picture" }.into()), Mark::Picture)),
         parts: vec![],
         action: Some(Action::with("open", of)),
+        ..Row::default()
     }
 }
 

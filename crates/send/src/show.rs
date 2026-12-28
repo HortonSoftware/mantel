@@ -148,7 +148,7 @@ fn notice(d: &Done) -> Notice {
 fn row(d: &Done) -> Part {
     let there = d.result.as_ref().is_ok_and(Option::is_some);
     let show = button("Show in folder", "folder", ButtonRole::Normal, of("show", d));
-    Part::Row(Row { id: d.id.to_string(), title: title(d).into(), detail: Some(outcome(d)), icon: mark(d), parts: if there { vec![show] } else { vec![] }, action: None })
+    Part::Row(Row { id: d.id.to_string(), title: title(d).into(), detail: Some(outcome(d)), icon: mark(d), parts: if there { vec![show] } else { vec![] }, action: None, ..Row::default() })
 }
 
 pub fn items(f: &Face) -> Items {
