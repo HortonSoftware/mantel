@@ -7,13 +7,9 @@ import java.net.InetAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.Provider
-import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.CountDownLatch
-import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.X509TrustManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -23,25 +19,6 @@ import kotlin.test.assertTrue
 
 /** The real line on 127.0.0.1, once with the TLS of Java and once with Conscrypt, which Android has. */
 class Doors {
-    private class Pc(port: Int, val made: Made, protocol: String = "TLSv1.3") {
-        lateinit var theirs: X509Certificate
-        val socket: SSLSocket
-        init {
-            val all = object : X509TrustManager {
-                override fun checkClientTrusted(c: Array<X509Certificate>, t: String) = Unit
-                override fun checkServerTrusted(c: Array<X509Certificate>, t: String) { theirs = c[0] }
-                override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
-            }
-            val c = SSLContext.getInstance("TLS").apply { init(made.keys, arrayOf(all), SecureRandom()) }
-            socket = c.socketFactory.createSocket(InetAddress.getByName("127.0.0.1"), port) as SSLSocket
-            socket.enabledProtocols = arrayOf(protocol)
-            socket.soTimeout = 10_000
-        }
-        private val from by lazy { socket.inputStream.bufferedReader() }
-        fun say(s: String) = socket.outputStream.run { write((s + "\n").toByteArray()); flush() }
-        fun hear(): JSONObject? = from.readLine()?.let(::JSONObject)
-        fun hear(kind: String): JSONObject = generateSequence { hear() }.first { it.getString("kind") == kind }
-    }
     private val pc = Made()
 
     private fun until(what: () -> Boolean) {

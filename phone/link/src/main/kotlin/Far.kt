@@ -15,7 +15,7 @@ internal class Job(var transfer: Transfer, var wire: String?, var type: String, 
 /** Whether a lane is taken, and if not, why. */
 internal class Admitted(val lane: Lane?, val why: String = "busy")
 
-/** The PC as the phone sees it. Everything that changes does so on the thread of the loop; see [Lanes.kt] for the files themselves. */
+/** The PC as the phone sees it. Everything that changes does so on the thread of the loop. The files themselves go over a [Lane] each. */
 internal class Far(private val phone: Phone, private val store: Store?, private val next: () -> Long) : Remote {
     private class Ask(val until: Long, val then: (JSONObject?, String?) -> Unit)
     private class Thumb(val key: String, val then: ArrayList<(ByteArray?) -> Unit>)
@@ -298,8 +298,8 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
             settle(job, "stopped")
         }
     }
-    /** `where`: it is there. */
     private fun settle(job: Job, why: String) = settle(listOf(job to why))
+    /** They have ended, one without a `why` well. */
     private fun settle(jobs: List<Pair<Job, String?>>, done: Long? = null, where: String? = null) {
         val ended = jobs.filter { (j, _) -> going.remove(j.transfer.id) != null }
         for ((j, why) in ended) {
@@ -387,7 +387,7 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
 
     /** Also a PC that is there may never answer. */
     fun tick(now: Long) {
-        asks.filterValues { it.until <= now }.keys.toList().forEach { n -> asks.remove(n)?.then?.invoke(null, "failed") }
+        asks.filterValues { it.until <= now }.keys.toList().forEach { n -> runCatching { asks.remove(n)?.then?.invoke(null, "failed") } }
         if (lonely()?.let { it <= now } == true) {
             val none = waiting.values.toList()
             waiting.clear()

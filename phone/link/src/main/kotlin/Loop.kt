@@ -38,7 +38,7 @@ class Loop(val desk: Desk, private val now: () -> Long, val stir: () -> Unit = {
     }
     fun stop() {
         // Whoever still waits for something is told.
-        runCatching { thread.submit(desk::closed).get(2, TimeUnit.SECONDS) }
+        runCatching { thread.submit(Runnable { desk.closed() }).get(2, TimeUnit.SECONDS) }
         thread.shutdownNow()
     }
 }
