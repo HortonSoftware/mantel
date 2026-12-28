@@ -63,7 +63,8 @@ fn a_lost_answer_is_looked_up_and_not_repeated() {
     assert_eq!(g.events.len(), 1);
     assert_eq!((g.count("POST /tasks"), g.count("PATCH /tasks"), g.count("POST /calendar"), g.count("POST /gmail")), (1, 1, 1, 1), "nothing was sent twice");
     drop(g);
-    assert_eq!(t.titles(), ["Tea", "Paint the boat", "Buy rope", "Buy rope"]);
+    assert_eq!(t.titles(), ["Tea", "Paint the boat", "Buy rope", "Buy rope", "Sam Reed"]);
+    assert!(!t.rows()[4].strong, "the mail is read, and still in the inbox");
 }
 
 #[test]

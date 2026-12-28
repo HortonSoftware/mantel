@@ -1,25 +1,44 @@
-//! Unread mail in the inbox. After <https://developers.google.com/workspace/gmail/api/guides/sync>, with one difference: the
+//! The conversations in the inbox, and the mails in it that are unread. After <https://developers.google.com/workspace/gmail/api/guides/sync>, with one difference: the
 //! history says that something is different and what has come, and then the inbox itself is asked. So nothing has to be
-//! worked out from single changes, and what was read elsewhere is gone at once. Only who, what about and the first words are
-//! fetched, never a whole mail.
+//! worked out from single changes, and what was read elsewhere is known at once. Only who, what about and the first words are
+//! fetched here; a whole mail only when somebody opens it, see [`crate::letter`]. A list costs 5 of the 6,000 units that a
+//! person has in a minute and the headers of one mail 20, so those are fetched once for each mail, and only for the newest one of
+//! a conversation. What is read and what is not comes from the lists.
 
 use crate::api::{plain, Api, Fail};
 use crate::http::escape;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// So many are shown. The number of unread ones is right all the same.
-pub const SHOWN: usize = 25;
+/// So many of the unread mails are known with their headers. Their number is right all the same.
+const UNREAD: usize = 25;
+/// In one list. More than Gmail does not give at once.
+const LISTED: usize = 500;
+/// So many conversations are shown, and with every click on "Older" as many more.
+pub const SHOWN: usize = 40;
+pub const MOST_SHOWN: usize = 200;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mail {
     pub id: String,
     pub thread: String,
     pub from: String,
+    pub address: String,
     pub subject: String,
     /// The first words.
     pub text: String,
     pub time: u64,
+    pub unread: bool,
+    /// Not archived, and not sent from here.
+    pub inbox: bool,
+}
+
+/// A conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Talk {
+    pub id: String,
+    /// Those in the inbox. Of all but the newest, only the ids may be known: then the time is 0.
+    pub mails: Vec<Mail>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -29,23 +48,62 @@ pub struct Inbox {
     /// The time of the newest mail ever seen. After a full look it tells what is new.
     pub newest: u64,
     pub unread: u64,
-    /// Newest first.
+    /// The unread ones, newest first.
     pub mails: Vec<Mail>,
+    pub talks: Vec<Talk>,
+    /// So many conversations were asked for.
+    pub asked: usize,
+    /// Gmail has older ones.
+    pub more: bool,
     /// There is a list, and it is not just empty because nobody has looked.
     pub looked: bool,
 }
 
 impl Inbox {
-    /// They are read or archived now.
-    pub fn drop_where(&mut self, gone: impl Fn(&Mail) -> bool) {
-        let before = self.mails.len();
-        self.mails.retain(|m| !gone(m));
-        self.unread = self.unread.saturating_sub((before - self.mails.len()) as u64);
+    /// Takes in a mail that was fetched, instead of what was known of it.
+    fn learn(&mut self, m: &Mail) {
+        let at = self.talks.iter().position(|t| t.id == m.thread).unwrap_or_else(|| {
+            self.talks.push(Talk { id: m.thread.clone(), mails: Vec::new() });
+            self.talks.len() - 1
+        });
+        let talk = &mut self.talks[at];
+        talk.mails.retain(|o| o.id != m.id);
+        talk.mails.push(m.clone());
+    }
+    /// Changes something, and keeps the number of unread ones in step.
+    fn change(&mut self, make: impl FnOnce(&mut Inbox)) {
+        let before = self.known_unread().len() as u64;
+        make(self);
+        self.unread = (self.unread + self.known_unread().len() as u64).saturating_sub(before);
+    }
+    /// Each once.
+    pub fn known_unread(&self) -> BTreeMap<&str, &Mail> {
+        let others = self.talks.iter().flat_map(|t| &t.mails).filter(|m| m.unread && m.inbox);
+        self.mails.iter().chain(others).map(|m| (m.id.as_str(), m)).collect()
+    }
+    /// It is read or unread now.
+    pub fn read(&mut self, id: &str, read: bool) {
+        self.change(|s| {
+            s.mails.retain(|m| m.id != id || !read);
+            s.talks.iter_mut().flat_map(|t| &mut t.mails).filter(|m| m.id == id).for_each(|m| m.unread = !read);
+        });
+    }
+    /// The conversation has left the inbox, but for what has come after this time.
+    pub fn archive(&mut self, thread: &str, until: u64) {
+        self.change(|s| {
+            s.mails.retain(|m| m.thread != thread || m.time > until);
+            s.talks.iter_mut().filter(|t| t.id == thread).flat_map(|t| &mut t.mails).filter(|m| m.time <= until).for_each(|m| m.inbox = false);
+            s.talks.retain(|t| t.mails.iter().any(|m| m.inbox));
+        });
     }
 }
 
 pub fn message_url(base: &str, id: &str) -> String {
     format!("{base}/users/me/messages/{}", escape(id))
+}
+
+pub fn thread_url(base: &str, id: &str) -> String {
+    format!("{base}/users/me/threads/{}", escape(id))
 }
 
 /// Gmail hands out the first words as they would stand in a web page.
@@ -77,31 +135,36 @@ fn unescape(text: &str) -> String {
     out + rest
 }
 
-/// "Sam Reed" of `"Sam Reed" <sam@example.com>`.
-fn sender(from: &str) -> String {
+/// "Sam Reed" and "sam@example.com" of `"Sam Reed" <sam@example.com>`. Without a name, the address twice.
+fn sender(from: &str) -> (String, String) {
     let (name, address) = match from.rsplit_once('<') {
         Some((n, a)) => (n, a.trim_end().trim_end_matches('>')),
         None => ("", from),
     };
     let name = name.trim().trim_matches('"').replace("\\\"", "\"");
-    let name = plain(&name, 80);
-    if name.is_empty() {
-        plain(address, 80)
-    } else {
-        name
-    }
+    let (name, address) = (plain(&name, 80), plain(address, 80));
+    (if name.is_empty() { address.clone() } else { name }, address)
 }
 
-fn read(v: &Value) -> Option<Mail> {
+/// Whether it is one that people would count: no draft, and not thrown away.
+pub fn counts(v: &Value) -> bool {
+    !labels(v).iter().any(|l| ["DRAFT", "TRASH", "SPAM"].contains(l))
+}
+
+pub fn read(v: &Value) -> Option<Mail> {
     let header = |name: &str| v["payload"]["headers"].as_array()?.iter().find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?["value"].as_str();
     let or = |s: String, other: &str| if s.is_empty() { other.to_string() } else { s };
+    let (from, address) = sender(header("From").unwrap_or(""));
     Some(Mail {
         id: v["id"].as_str()?.into(),
         thread: v["threadId"].as_str()?.into(),
-        from: or(sender(header("From").unwrap_or("")), "Unknown sender"),
+        from: or(from, "Unknown sender"),
+        address,
         subject: or(plain(header("Subject").unwrap_or(""), 200), "No subject"),
         text: plain(&unescape(v["snippet"].as_str().unwrap_or("")), 300),
         time: time(v),
+        unread: labels(v).contains(&"UNREAD"),
+        inbox: labels(v).contains(&"INBOX"),
     })
 }
 
@@ -129,7 +192,7 @@ pub fn labelled(api: &Api, since: &str, ids: &[String], label: &str, added: bool
 /// The mails of a conversation. None: it is gone.
 pub fn thread(api: &Api, id: &str) -> Result<Option<Vec<Value>>, Fail> {
     // Without the first words, which nobody needs here.
-    match api.get(&format!("{}/users/me/threads/{}?format=minimal&fields=messages(id,labelIds,internalDate)", api.places.mail, escape(id))) {
+    match api.get(&format!("{}?format=minimal&fields=messages(id,labelIds,internalDate)", thread_url(&api.places.mail, id))) {
         Err(Fail::Missing | Fail::Gone) => Ok(None),
         r => Ok(Some(r?["messages"].as_array().cloned().unwrap_or_default())),
     }
@@ -140,8 +203,8 @@ pub fn time(v: &Value) -> u64 {
     v["internalDate"].as_str().and_then(|t| t.parse().ok()).or(v["internalDate"].as_u64()).unwrap_or(0)
 }
 
-/// Takes over what is different, and says which of the unread ones have come since the last time.
-pub fn sync(api: &Api, inbox: &mut Inbox) -> Result<Vec<String>, Fail> {
+/// Takes over what is different, and says which of the unread ones have come since the last time. `most`: conversations.
+pub fn sync(api: &Api, inbox: &mut Inbox, most: usize) -> Result<Vec<String>, Fail> {
     let base = &api.places.mail;
     let heard = match &inbox.history {
         Some(h) => match heard(api, h) {
@@ -151,7 +214,7 @@ pub fn sync(api: &Api, inbox: &mut Inbox) -> Result<Vec<String>, Fail> {
         None => None,
     };
     let (history, came) = match heard {
-        Some((history, None)) if inbox.looked => {
+        Some((history, None)) if inbox.looked && inbox.asked == most => {
             inbox.history = Some(history);
             return Ok(Vec::new());
         }
@@ -162,20 +225,47 @@ pub fn sync(api: &Api, inbox: &mut Inbox) -> Result<Vec<String>, Fail> {
         }
     };
 
-    let list = api.get(&format!("{base}/users/me/messages?labelIds=INBOX&labelIds=UNREAD&maxResults={SHOWN}"))?;
-    let ids: Vec<&str> = list["messages"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).collect();
+    let list = |more: &str| api.get(&format!("{base}/users/me/messages?labelIds=INBOX{more}&maxResults={LISTED}"));
+    let ids = |v: &Value| -> Vec<(String, String)> {
+        let all = v["messages"].as_array().into_iter().flatten();
+        all.filter_map(|m| Some((m["id"].as_str()?.into(), m["threadId"].as_str()?.into()))).collect()
+    };
+    let (all, open) = (ids(&list("")?), ids(&list("&labelIds=UNREAD")?));
+    let marked: HashSet<&str> = open.iter().map(|m| m.0.as_str()).collect();
+    // With its headers, and as the lists have it. None: deleted in between.
+    let mut fetch = |id: &str| {
+        let known = inbox.mails.iter().chain(inbox.talks.iter().flat_map(|t| &t.mails)).find(|m| m.id == id && m.time > 0).cloned();
+        let mail = match known {
+            Some(m) => Some(m),
+            None => match api.get(&format!("{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject", message_url(base, id))) {
+                Err(Fail::Missing) => None,
+                r => read(&r?),
+            },
+        };
+        let mail = mail.map(|m| Mail { unread: marked.contains(id), inbox: true, ..m });
+        // Also there at once, so that it does not have to be asked for again if a later one fails.
+        mail.iter().for_each(|m| inbox.learn(m));
+        Ok(mail)
+    };
+    // The newest ones come first in the lists.
+    let mut talks: Vec<Talk> = Vec::new();
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    let mut more = false;
+    for (id, thread) in &all {
+        match places.get(thread.as_str()) {
+            Some(i) => talks[*i].mails.push(Mail { id: id.clone(), thread: thread.clone(), unread: marked.contains(id.as_str()), inbox: true, ..Mail::default() }),
+            None if talks.len() == most => more = true,
+            None => {
+                if let Some(m) = fetch(id)? {
+                    places.insert(thread, talks.len());
+                    talks.push(Talk { id: thread.clone(), mails: vec![m] });
+                }
+            }
+        }
+    }
     let mut mails = Vec::new();
-    for id in &ids {
-        if let Some(m) = inbox.mails.iter().find(|m| m.id == *id) {
-            mails.push(m.clone());
-            continue;
-        }
-        match api.get(&format!("{}?format=metadata&metadataHeaders=From&metadataHeaders=Subject", message_url(base, id))) {
-            Ok(v) => mails.extend(read(&v)),
-            // Deleted in between.
-            Err(Fail::Missing) => {}
-            Err(e) => return Err(e),
-        }
+    for (id, _) in open.iter().take(UNREAD) {
+        mails.extend(fetch(id)?);
     }
     let unread = api.get(&format!("{base}/users/me/labels/INBOX"))?["messagesUnread"].as_u64().unwrap_or(mails.len() as u64);
     mails.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| a.id.cmp(&b.id)));
@@ -188,7 +278,7 @@ pub fn sync(api: &Api, inbox: &mut Inbox) -> Result<Vec<String>, Fail> {
     };
     // With an empty inbox the first look still has to leave a mark, or what comes next would count as the first.
     let newest = mails.first().map_or(1, |m| m.time).max(inbox.newest);
-    *inbox = Inbox { history: Some(history), newest, unread: unread.max(mails.len() as u64), mails, looked: true };
+    *inbox = Inbox { history: Some(history), newest, unread: unread.max(mails.len() as u64), mails, talks, asked: most, more, looked: true };
     Ok(new)
 }
 
@@ -216,15 +306,17 @@ mod tests {
     #[test]
     fn a_mail_becomes_plain_text() {
         let v = json!({
-            "id": "a", "threadId": "t", "internalDate": "1798390800000",
+            "id": "a", "threadId": "t", "labelIds": ["UNREAD"], "internalDate": "1798390800000",
             "snippet": "Tides &amp; boats &lt;b&gt;at&lt;/b&gt; 4 &#39;sharp&#x27; &unknown; & more",
             "payload": { "headers": [{ "name": "from", "value": "\"Reed, Sam\" <sam@example.com>" }, { "name": "Subject", "value": "Harbour\r\n plan" }] }
         });
         let m = read(&v).unwrap();
         assert_eq!(m.text, "Tides & boats <b>at</b> 4 'sharp' &unknown; & more");
         assert_eq!((m.from.as_str(), m.subject.as_str(), m.time), ("Reed, Sam", "Harbour plan", 1_798_390_800_000));
-        assert_eq!(sender("sam@example.com"), "sam@example.com");
-        assert_eq!(sender("<sam@example.com>"), "sam@example.com");
+        assert_eq!((m.address.as_str(), m.unread, m.inbox), ("sam@example.com", true, false));
+        for from in ["sam@example.com", "<sam@example.com>"] {
+            assert_eq!(sender(from), ("sam@example.com".to_string(), "sam@example.com".to_string()));
+        }
         assert_eq!(unescape("a &\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}; &#0;&#99999999;"), "a &\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}; \u{0}&#99999999;");
     }
 }

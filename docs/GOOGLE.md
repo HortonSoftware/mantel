@@ -12,11 +12,21 @@ Calendar, Tasks and Gmail through your own Google project. Only the Google accou
 4. Accept the terms and click **Continue**.
 5. *OAuth client created* shows the client ID and the client secret. Google shows the secret only this once. Copy both, or click the
    download and copy the text of the file: pasted into either field in Mantel it fills both.
-6. If Google says that an API could not be enabled, switch these on in the same project:
+6. If Google says that an API could not be enabled, sign in all the same: *Switch on* in the panel then opens the page for those that
+   are missing. Or switch these on in the same project yourself:
    [Google Calendar API](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com),
    [Google Tasks API](https://console.cloud.google.com/apis/library/tasks.googleapis.com),
    [Gmail API](https://console.cloud.google.com/apis/library/gmail.googleapis.com).
 7. Click **Sign in** in Mantel, choose the same account, and leave all boxes ticked. A box that you clear leaves out that part.
+
+## The panel
+
+- **Inbox.** The 40 newest conversations, unread ones strong. *Older* brings 40 more, up to 200, until the panel is closed.
+- **A mail** opens in the place of the inbox when you click it, and is marked as read. The newest mail of the conversation is unfolded;
+  a click unfolds the others. Of a long one the 20 newest are there, and 60,000 characters at once; the rest, attachments and answering
+  are in Gmail. A notice about a mail opens Gmail.
+- **Today.** What is still on today, and the tasks, by list if there are several. Tick them in the box, click one to write its title
+  anew, to give it a day or to delete it. What you ticked stays until the panel is closed, so a wrong click can be taken back.
 
 ## When something is wrong
 
@@ -24,7 +34,7 @@ Calendar, Tasks and Gmail through your own Google project. Only the Google accou
 | --- | --- |
 | *Google has ended the sign-in* | Sign in again. Changes that were still on their way are kept for the same account. It happens when you withdraw the access, sometimes with a new password, and after six months without use. |
 | *Google does not know the client ID and secret* | *Set up*, and enter them once more. The secret is lost: open the client under [Clients](https://console.cloud.google.com/auth/clients), add another secret, then delete the old one. |
-| *… is not switched on in your Google project* | Step 6. It can take a few minutes; Mantel looks again within the hour, or when it is told to refresh. |
+| *… is not switched on in your Google project* | *Switch on*. It can take a few minutes; Mantel looks every 20 seconds for the next five while the panel is open, and then within the hour. |
 | *… was not allowed* | *Sign in again*, and leave the box ticked. |
 | The browser says that the client is for another user | You are signed in there with another account than the one that made the project. |
 
@@ -50,7 +60,8 @@ If Google could not be told, `sign_out` once more tries it again until Mantel en
 
 On the disk, each protected by Windows for your user: `client.dat` (client ID and secret), `account.dat` (the sign-in), and `state.dat`:
 the address of the account, how far the mail was heard, the ids of mails with a notice and of dismissed reminders, and changes that
-Google has not confirmed. Mails, events and tasks are only in memory. There is no log.
+Google has not confirmed. Mails, events and tasks are only in memory, and the text of a mail only while it is open in the panel. There is
+no log.
 
 ## How it works
 
@@ -59,6 +70,10 @@ Google has not confirmed. Mails, events and tasks are only in memory. There is n
   Google asks for a pause it gets it, whatever is clicked.
 - **Hearing what is different.** Calendar: `syncToken`; 410 leads to a full look. Tasks: `updatedMin`, with deleted and hidden ones.
   Gmail: `history.list`; 404 leads to a full look. The next 13 days of the calendar are known, and the 25 newest unread mails.
+- **The inbox** is two lists, of all and of the unread mails, for 5 units each of the 6,000 that Gmail gives a person in a minute. The
+  sender, subject and first words cost 20 and are fetched once, for the newest mail of each conversation. The number beside a sender
+  counts the mails that are in the inbox, without your own answers. Opening a conversation costs 120.
+- **Opening a mail** has a thread of its own, so it does not wait for a look that is under way.
 - **Changes made here** show at once. Each is written down before it is sent. If the answer is lost, Google is asked whether it was
   done, and only if not it is sent again, five times at most. A new event has an id from here, so it cannot come twice. A new task cannot
   have one; it is found by its name and day among those that were not there before, for which Google is asked just before it is

@@ -6,6 +6,7 @@ use crate::api::{pause, plain, Api, Auth, Fail};
 use crate::calendar::{self, Calendars, Event};
 use crate::http::Web;
 use crate::keep::{random, File, Folder, Secret};
+use crate::letter::{self, Letter};
 use crate::lock;
 use crate::mail::{self, Inbox, Mail};
 use crate::outbox::{self, unclear, Change, Done, Due, Part, Seen, Stage, What, GUESTS, MOST_TRIES, PARTS};
@@ -16,7 +17,7 @@ use crate::{show, ID};
 use mantel_protocol::{names, Hub};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -94,6 +95,8 @@ pub struct Pace {
     chance: f64,
     /// Google wants to be left alone until then.
     hold: u64,
+    /// The same, but only if it was Google who said so. Then it also counts for what somebody clicks.
+    wait: u64,
     fails: u32,
     pub trouble: Option<Trouble>,
 }
@@ -117,6 +120,9 @@ impl Pace {
                 Fail::NotAllowed | Fail::NotOn => HOUR,
                 _ => rest,
             };
+        if matches!(f, Fail::Wait(_)) {
+            self.wait = self.hold;
+        }
         self.trouble = match f {
             Fail::NotAllowed => Some(Trouble::NotAllowed),
             Fail::NotOn => Some(Trouble::NotOn),
@@ -170,6 +176,13 @@ pub struct State {
     pub asking: Option<Cancel>,
     /// Ticked here while the panel is open. They stay until it closes, so that a wrong tick can be taken back.
     pub ticked: BTreeMap<String, (String, Task)>,
+    /// So many conversations of the inbox are wanted.
+    pub want: usize,
+    /// The one that is open in the panel.
+    pub letter: Option<Letter>,
+    letters: u64,
+    /// The person is switching something on at Google. Until then it is looked at more often.
+    switching: u64,
     pub said: BTreeMap<String, Said>,
     /// Notices that came out as cards, with their time.
     pub cards: HashMap<String, u64>,
@@ -188,6 +201,16 @@ pub struct Ahead {
     pub event: Event,
     /// Those of the calendar.
     pub usual: Vec<u64>,
+}
+
+/// A conversation as the person should see it.
+pub struct Shown<'a> {
+    pub id: &'a str,
+    /// The newest one in the inbox.
+    pub mail: &'a Mail,
+    /// So many of it are in the inbox.
+    pub count: usize,
+    pub unread: bool,
 }
 
 pub struct Todo {
@@ -234,18 +257,43 @@ impl State {
         self.kept.changes.iter().map(|c| &c.what)
     }
 
-    /// Mails as the person should see them, and how many are unread.
+    fn archived(&self, m: &Mail) -> bool {
+        self.changes().any(|c| matches!(c, What::Archive { thread, until, .. } if *thread == m.thread && m.time <= *until))
+    }
+    fn is_unread(&self, m: &Mail) -> bool {
+        let here = self.changes().filter_map(|c| if let What::Read { id, read, .. } = c { (*id == m.id).then_some(!read) } else { None }).last();
+        here.unwrap_or(m.unread)
+    }
+
+    /// The unread mails as the person should see them, and how many there are in all.
     pub fn mails(&self) -> (Vec<&Mail>, u64) {
-        let gone = |m: &Mail| {
-            self.changes().any(|c| match c {
-                What::Read { id, read, .. } => *read && *id == m.id,
-                What::Archive { thread, until, .. } => *thread == m.thread && m.time <= *until,
-                _ => false,
-            })
-        };
-        let left: Vec<&Mail> = self.inbox.mails.iter().filter(|m| !gone(m)).collect();
-        let unread = self.inbox.unread - (self.inbox.mails.len() - left.len()) as u64;
-        (left, unread)
+        let there = |m: &Mail| self.is_unread(m) && !self.archived(m);
+        let left = self.inbox.mails.iter().filter(|m| there(m)).collect();
+        let gone = self.inbox.known_unread().values().filter(|m| !there(m)).count() as u64;
+        let again = self.inbox.talks.iter().flat_map(|t| &t.mails).filter(|m| m.inbox && !m.unread && there(m)).count() as u64;
+        (left, (self.inbox.unread + again).saturating_sub(gone))
+    }
+
+    /// The conversations in the inbox, newest first.
+    pub fn talks(&self) -> Vec<Shown<'_>> {
+        let shown = self.inbox.talks.iter().filter_map(|t| {
+            let mail = t.mails.iter().filter(|m| m.inbox && !self.archived(m)).max_by_key(|m| m.time)?;
+            Some(Shown { id: &t.id, mail, count: t.mails.len(), unread: t.mails.iter().any(|m| self.is_unread(m)) })
+        });
+        let mut all: Vec<Shown> = shown.collect();
+        all.sort_by(|a, b| b.mail.time.cmp(&a.mail.time).then_with(|| a.id.cmp(b.id)));
+        all.truncate(self.want);
+        all
+    }
+
+    /// Every mail that is known, some of them more than once.
+    fn all_mails(&self) -> impl Iterator<Item = &Mail> {
+        let open = self.letter.iter().flat_map(|l| &l.pages).map(|p| &p.mail);
+        self.inbox.mails.iter().chain(self.inbox.talks.iter().flat_map(|t| &t.mails)).chain(open)
+    }
+    /// The conversation of a mail. `id` may also be that of the conversation itself.
+    pub fn thread_of(&self, id: &str) -> Option<String> {
+        self.all_mails().find(|m| m.id == id || m.thread == id).map(|m| m.thread.clone())
     }
 
     pub fn events(&self, zone: Zone) -> Vec<Ahead> {
@@ -336,14 +384,23 @@ impl State {
         self.paces = Default::default();
         (self.unreachable, self.again) = (0, 0);
         self.ticked.clear();
+        self.close();
+        self.switching = 0;
         self.cards.clear();
         self.met.clear();
+    }
+
+    /// The panel is closed. The text of a mail does not outlive that. False: there was nothing to do.
+    fn close(&mut self) -> bool {
+        let more = std::mem::replace(&mut self.want, mail::SHOWN) != mail::SHOWN;
+        self.letter.take().is_some() || more
     }
 
     /// Notices follow what is there.
     fn tidy(&mut self, now: u64, zone: Zone) {
         if self.sight != Sight::Panel {
             self.ticked.clear();
+            self.close();
         }
         if self.inbox.looked {
             let left: Vec<String> = self.mails().0.iter().map(|m| m.id.clone()).collect();
@@ -365,6 +422,14 @@ impl State {
         self.met.retain(|id, _| up.iter().any(|u| u.0 == *id));
     }
 
+    /// When a part is to be looked at.
+    fn due(&self, part: Part, now: u64) -> u64 {
+        let p = self.pace(part);
+        if p.trouble == Some(Trouble::NotOn) && self.sight == Sight::Panel && now < self.switching {
+            return p.last + 20_000;
+        }
+        p.due(self.sight, now)
+    }
     /// When there is something to ask or to send again.
     fn next(&self, now: u64) -> Option<u64> {
         let mut times = Vec::new();
@@ -373,7 +438,7 @@ impl State {
                 times.push(PARTS.iter().map(|p| self.pace(*p).hold).max().unwrap_or(0));
             }
             for p in PARTS.into_iter().filter(|p| self.allows(*p) && !self.blocked(*p)) {
-                times.push(self.pace(p).due(self.sight, now));
+                times.push(self.due(p, now));
             }
             for (i, c) in self.kept.changes.iter().enumerate() {
                 if self.first(i) && self.allows(c.what.part()) && self.ready(c) {
@@ -423,6 +488,7 @@ impl State {
 pub struct No(pub &'static str, pub &'static str);
 
 const NOT_IN: No = No("signed_out", "Nobody is signed in to Google.");
+const NOT_ALLOWED: No = No("not_allowed", "Mantel may not do that. Sign in again to allow it.");
 const NOT_THERE: No = No("not_there", "It is not there any more.");
 const NOT_WRITTEN: No = No("disk", "It could not be written to the disk, so nothing was changed.");
 
@@ -469,6 +535,10 @@ impl Engine {
             sight: Sight::Nothing,
             asking: None,
             ticked: BTreeMap::new(),
+            want: mail::SHOWN,
+            letter: None,
+            letters: 0,
+            switching: 0,
             said: BTreeMap::new(),
             cards: HashMap::new(),
             met: HashMap::new(),
@@ -504,6 +574,9 @@ impl Engine {
         let mut s = lock(&self.state);
         if s.sight != sight {
             s.sight = sight;
+            if sight != Sight::Panel && s.close() {
+                self.publish(&s);
+            }
             drop(s);
             (self.world.wake)();
         }
@@ -658,7 +731,7 @@ impl Engine {
         for what in make(&mut s)? {
             if !s.allows(what.part()) {
                 s.kept = before;
-                return Err(No("not_allowed", "Mantel may not do that. Sign in again to allow it."));
+                return Err(NOT_ALLOWED);
             }
             let last = s.kept.changes.iter_mut().rev().find(|c| (c.what.part(), c.what.id()) == (what.part(), what.id()));
             if last.filter(|c| c.stage == Stage::Waiting).is_some_and(|c| c.what.merge(&what)) {
@@ -682,13 +755,27 @@ impl Engine {
     pub fn read_mail(&self, id: &str, read: bool) -> Result<(), No> {
         self.change(|_| Ok(vec![What::Read { id: id.into(), read, since: String::new() }]))
     }
+    /// All mails of a conversation. `id` may be that of one of them.
+    pub fn read_talk(&self, id: &str) -> Result<(), No> {
+        self.change(|s| {
+            let thread = s.thread_of(id).ok_or(NOT_THERE)?;
+            let ids: BTreeSet<&str> = s.all_mails().filter(|m| m.thread == thread && s.is_unread(m)).map(|m| m.id.as_str()).collect();
+            Ok(ids.into_iter().map(|id| What::Read { id: id.into(), read: true, since: String::new() }).collect())
+        })
+    }
     pub fn archive(&self, id: &str) -> Result<(), No> {
         let at = self.now();
+        let mut gone = String::new();
         self.change(|s| {
-            let thread = s.inbox.mails.iter().find(|m| m.id == id).ok_or(NOT_THERE)?.thread.clone();
-            let until = s.inbox.mails.iter().filter(|m| m.thread == thread).map(|m| m.time).max().unwrap_or(0);
+            let thread = s.thread_of(id).ok_or(NOT_THERE)?;
+            // With the conversation open, a reply that has come since is not in it.
+            let open = s.letter.as_ref().filter(|l| l.thread == thread).and_then(|l| l.pages.iter().map(|p| p.mail.time).max());
+            let until = open.or(s.all_mails().filter(|m| m.thread == thread).map(|m| m.time).max()).unwrap_or(0);
+            gone = thread.clone();
             Ok(vec![What::Archive { id: id.into(), thread, until, at, ids: Vec::new(), since: String::new() }])
-        })
+        })?;
+        self.leave(&gone);
+        Ok(())
     }
 
     /// Without a list it goes into the first one. Answers with the id that it has until Google gives one.
@@ -797,6 +884,141 @@ impl Engine {
     pub fn open(&self, url: Option<String>) -> Result<(), No> {
         let url = url.filter(|u| sign::is_google(u)).ok_or(NOT_THERE)?;
         (self.world.open)(&url).map_err(|_| No("browser", "The browser could not be opened."))
+    }
+
+    // --- the inbox and an open mail ---
+
+    /// Shows more of the inbox.
+    pub fn older(&self) -> Result<(), No> {
+        let mut s = lock(&self.state);
+        if s.phase != Phase::In {
+            return Err(NOT_IN);
+        }
+        // What was asked for before has to come first.
+        if s.inbox.asked >= s.want {
+            s.want = (s.want + mail::SHOWN).min(mail::MOST_SHOWN);
+        }
+        s.paces[index(Part::Mail)].last = 0;
+        self.publish(&s);
+        drop(s);
+        (self.world.wake)();
+        Ok(())
+    }
+
+    /// Opens a conversation in the panel. This only says so; [`Engine::read_letter`] brings the text and needs a thread of its own.
+    pub fn open_letter(&self, id: &str) -> Result<(), No> {
+        let mut s = lock(&self.state);
+        if s.phase != Phase::In {
+            return Err(NOT_IN);
+        }
+        if !s.allows(Part::Mail) {
+            return Err(NOT_ALLOWED);
+        }
+        let known = s.thread_of(id);
+        let (sure, thread) = (known.is_some(), known.unwrap_or_else(|| id.into()));
+        // The second click of two.
+        if s.letter.as_ref().is_some_and(|l| l.thread == thread && !matches!(l.stage, letter::Stage::Failed(_))) {
+            return Ok(());
+        }
+        let title = s.all_mails().filter(|m| m.thread == thread).max_by_key(|m| m.time).map(|m| m.subject.clone());
+        s.letters += 1;
+        s.letter = Some(Letter::new(s.letters, thread, sure, title));
+        self.publish(&s);
+        Ok(())
+    }
+
+    /// Asks Gmail for the conversation that was opened, if nobody does so already, and marks it as read. It does not wait for a
+    /// turn that is under way.
+    pub fn read_letter(&self) {
+        let (session, n, thread, sure) = {
+            let mut state = lock(&self.state);
+            let s = &mut *state;
+            let now = self.now();
+            let wait = s.pace(Part::Mail).wait;
+            let Some(l) = s.letter.as_mut().filter(|l| l.stage == letter::Stage::Loading && !l.taken) else { return };
+            l.taken = true;
+            let no = if !s.line { Some(Fail::Unreachable) } else { (wait > now).then_some(Fail::Wait(0)) };
+            if let Some(f) = no {
+                l.stage = letter::Stage::Failed(letter::why(&f));
+                return self.publish(s);
+            }
+            let (n, thread, sure) = (l.n, l.thread.clone(), l.sure);
+            let Some(auth) = s.auth.clone() else { return };
+            (Session { auth, age: s.age, allowed: s.allowed(), now }, n, thread, sure)
+        };
+        let result = letter::fetch(&self.api(&session), &thread, sure);
+        let unread = {
+            let Some(mut state) = self.still(&session) else { return };
+            let s = &mut *state;
+            if let Err(f) = &result {
+                if !self.all_over(s, f) && matches!(f, Fail::Wait(_) | Fail::NotAllowed | Fail::NotOn) {
+                    s.paces[index(Part::Mail)].failed(f, session.now, (self.world.chance)());
+                }
+            }
+            // Something else may be open by now, or nothing.
+            if let Some(l) = s.letter.as_mut().filter(|l| l.n == n) {
+                match result {
+                    Ok(v) if l.fill(&v) => {}
+                    Ok(_) => l.stage = letter::Stage::Failed(letter::why(&Fail::Missing)),
+                    Err(f) => l.stage = letter::Stage::Failed(letter::why(&f)),
+                }
+            }
+            self.publish(s);
+            s.letter.as_ref().filter(|l| l.n == n && l.pages.iter().any(|p| s.is_unread(&p.mail))).map(|l| l.thread.clone())
+        };
+        if let Some(thread) = unread {
+            // If it cannot be written down, the mail stays unread. That is all.
+            let _ = self.read_talk(&thread);
+        }
+    }
+
+    /// Unfolds a mail of the open conversation, or folds it.
+    pub fn unfold(&self, id: &str) -> Result<(), No> {
+        let mut s = lock(&self.state);
+        let l = s.letter.as_mut().filter(|l| l.pages.iter().any(|p| p.mail.id == id)).ok_or(NOT_THERE)?;
+        if !l.open.remove(id) {
+            l.open.insert(id.into());
+        }
+        self.publish(&s);
+        Ok(())
+    }
+
+    /// Back to the inbox.
+    pub fn close_letter(&self) {
+        let mut s = lock(&self.state);
+        if s.letter.take().is_some() {
+            self.publish(&s);
+        }
+    }
+    /// The same, if it is this conversation that is open.
+    fn leave(&self, thread: &str) {
+        if self.with(|s| s.letter.as_ref().is_some_and(|l| l.thread == thread)) {
+            self.close_letter();
+        }
+    }
+
+    /// As a click in a conversation does it: then that is over.
+    pub fn mark_unread(&self, id: &str) -> Result<(), No> {
+        self.read_mail(id, false)?;
+        if let Some(thread) = self.with(|s| s.thread_of(id)) {
+            self.leave(&thread);
+        }
+        Ok(())
+    }
+
+    /// Opens the page of Google where the parts that are not on in the project can be switched on.
+    pub fn switch_on(&self) -> Result<(), No> {
+        let off: Vec<&str> = self.with(|s| {
+            let off = PARTS.into_iter().filter(|p| s.allows(*p) && s.pace(*p).trouble == Some(Trouble::NotOn));
+            off.map(|p| ["calendar-json.googleapis.com", "tasks.googleapis.com", "gmail.googleapis.com"][index(p)]).collect()
+        });
+        if off.is_empty() {
+            return Err(NOT_THERE);
+        }
+        self.open(Some(format!("https://console.cloud.google.com/flows/enableapi?apiid={}", off.join(","))))?;
+        lock(&self.state).switching = self.now() + 5 * MINUTE;
+        (self.world.wake)();
+        Ok(())
     }
 
     // --- the turns ---
@@ -925,20 +1147,20 @@ impl Engine {
     fn look(&self, part: Part) {
         let Some(session) = self.session() else { return };
         let now = session.now;
-        let (mut calendars, mut lists, mut inbox, relist) = {
+        let (mut calendars, mut lists, mut inbox, relist, want) = {
             let s = lock(&self.state);
-            if !allows(session.allowed, part) || s.pace(part).due(s.sight, now) > now || s.blocked(part) {
+            if !allows(session.allowed, part) || s.due(part, now) > now || s.blocked(part) {
                 return;
             }
             // Which calendars there are changes rarely, so not every time.
             let ok = s.pace(part).ok;
-            (s.calendars.clone(), s.lists.clone(), s.inbox.clone(), s.pace(part).last == 0 || now / HOUR != ok / HOUR)
+            (s.calendars.clone(), s.lists.clone(), s.inbox.clone(), s.pace(part).last == 0 || now / HOUR != ok / HOUR, s.want)
         };
         let api = self.api(&session);
         let result = match part {
             Part::Calendar => calendar::sync(&api, &mut calendars, relist, session.allowed.calendars, self.world.zone).map(|()| Vec::new()),
             Part::Tasks => tasks::sync(&api, &mut lists).map(|()| Vec::new()),
-            Part::Mail => mail::sync(&api, &mut inbox),
+            Part::Mail => mail::sync(&api, &mut inbox, want),
         };
         let Some(mut s) = self.still(&session) else { return };
         // Each calendar and list is whole in itself, so also after a failure what came before it counts.
@@ -946,10 +1168,18 @@ impl Engine {
         match result {
             Ok(new) => {
                 let before = s.pace(part).ok;
+                // With nothing switched on nobody could say whose it is.
+                if s.pace(part).trouble == Some(Trouble::NotOn) && s.kept.owner.is_none() {
+                    s.kept.sure = false;
+                }
                 (s.unreachable, s.again) = (0, 0);
                 s.paces[index(part)].went_well(now, (self.world.chance)());
                 if part == Part::Mail {
                     self.new_mail(&mut s, new, before, now);
+                    if want < s.want {
+                        // "Older" was clicked in the meantime.
+                        s.paces[index(part)].last = 0;
+                    }
                 }
             }
             Err(f) => {
@@ -1102,10 +1332,15 @@ impl Engine {
         let what = s.kept.changes.remove(i).what;
         let old = what.id().to_string();
         match &what {
-            What::Read { id, read: true, .. } => s.inbox.drop_where(|m| m.id == *id),
-            // It belongs into the list again, and only Gmail knows how it looks.
-            What::Read { read: false, .. } => s.paces[index(Part::Mail)].last = 0,
-            What::Archive { thread, until, .. } => s.inbox.drop_where(|m| m.thread == *thread && m.time <= *until),
+            What::Read { id, read, .. } => {
+                s.inbox.read(id, *read);
+                s.letter.iter_mut().flat_map(|l| &mut l.pages).filter(|p| p.mail.id == *id).for_each(|p| p.mail.unread = !read);
+                if !read {
+                    // It belongs into the list of the unread ones again, and only Gmail knows how it looks.
+                    s.paces[index(Part::Mail)].last = 0;
+                }
+            }
+            What::Archive { thread, until, .. } => s.inbox.archive(thread, *until),
             What::AddTask { list, .. } | What::SetTask { list, .. } if !v.is_null() => {
                 s.lists.entry(list.clone()).or_default().put(v);
             }

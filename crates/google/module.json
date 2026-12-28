@@ -2,7 +2,7 @@
   "id": "google",
   "name": "Google",
   "version": "0.1.0",
-  "protocol": { "major": 1, "minor": 1 },
+  "protocol": { "major": 1, "minor": 2 },
   "program": "mantel-google.exe",
   "data_version": 1,
   "commands": [
@@ -23,10 +23,15 @@
     },
     { "name": "refresh", "about": "Looks for news now.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "hide", "about": "Takes a notice away. Nothing changes at Google.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }, "sensitive": true },
-    { "name": "mark_read", "about": "Marks a mail as read.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 } } }, "sensitive": true },
+    { "name": "mark_read", "about": "Marks a mail as read, or with conversation all of its conversation.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 }, "conversation": { "type": "boolean", "default": false } } }, "sensitive": true },
     { "name": "mark_unread", "about": "Marks a mail as unread.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 } } }, "sensitive": true },
     { "name": "archive", "about": "Takes the conversation of a mail out of the inbox.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }, "sensitive": true },
     { "name": "open_mail", "about": "Opens a mail in the browser.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }, "sensitive": true },
+    { "name": "open_letter", "about": "Shows a conversation in the panel, by its id or that of a mail, and marks it as read.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string", "minLength": 1, "maxLength": 64 } } }, "sensitive": true },
+    { "name": "close_letter", "about": "Goes back to the inbox.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "unfold", "about": "Unfolds a mail of the conversation that is open, or folds it.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "string" } } }, "sensitive": true },
+    { "name": "older", "about": "Shows more of the inbox, until the panel is closed.", "input": { "type": "object", "additionalProperties": false } },
+    { "name": "switch_on", "about": "Opens the page of Google where the missing parts are switched on in your project.", "input": { "type": "object", "additionalProperties": false } },
     { "name": "open_event", "about": "Opens an event in the browser.", "input": { "type": "object", "required": ["calendar", "id"], "properties": { "calendar": { "type": "string" }, "id": { "type": "string" } } }, "sensitive": true },
     { "name": "open_task", "about": "Opens a task in the browser.", "input": { "type": "object", "required": ["list", "id"], "properties": { "list": { "type": "string" }, "id": { "type": "string" } } }, "sensitive": true },
     {
@@ -37,14 +42,20 @@
     },
     {
       "name": "add_task",
-      "about": "Adds a task, for a day such as 2026-12-27 or for none.",
-      "input": { "type": "object", "required": ["title"], "additionalProperties": false, "properties": { "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "due": { "type": "string" }, "list": { "type": "string" } } },
+      "about": "Adds a task, for a day such as 2026-12-27 or for none. The title may also be in value.",
+      "input": { "type": "object", "additionalProperties": false, "properties": { "value": { "type": "string", "minLength": 1, "maxLength": 200 }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "due": { "type": "string" }, "list": { "type": "string" } } },
       "sensitive": true
     },
     {
       "name": "change_task",
-      "about": "Changes the title or the day of a task. An empty day takes it away.",
-      "input": { "type": "object", "required": ["list", "id"], "additionalProperties": false, "properties": { "list": { "type": "string" }, "id": { "type": "string" }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "due": { "type": "string" } } },
+      "about": "Changes the title or the day of a task. An empty day takes it away. The title may also be in value.",
+      "input": { "type": "object", "required": ["list", "id"], "additionalProperties": false, "properties": { "list": { "type": "string" }, "id": { "type": "string" }, "value": { "type": "string", "minLength": 1, "maxLength": 200 }, "title": { "type": "string", "minLength": 1, "maxLength": 200 }, "due": { "type": "string" } } },
+      "sensitive": true
+    },
+    {
+      "name": "set_task_day",
+      "about": "Sets the day of a task, such as 2026-12-27. An empty one takes it away.",
+      "input": { "type": "object", "required": ["list", "id", "value"], "additionalProperties": false, "properties": { "list": { "type": "string" }, "id": { "type": "string" }, "value": { "type": "string" } } },
       "sensitive": true
     },
     {
