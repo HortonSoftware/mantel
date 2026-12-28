@@ -155,7 +155,7 @@ class Door(
             s.startHandshake()
             // Asked again here: a session from before is not asked about, and the pairing may have ended meanwhile.
             val print = sha256(s.session.peerCertificates[0].encoded).hex()
-            val l = Line(s)
+            val l = Line(s, print)
             val first = l.hear() ?: return
             when (first.optString("kind")) {
                 "hello" -> when {
@@ -167,6 +167,8 @@ class Door(
                         talk(l, first)
                     }
                 }
+                // Those that wait for a yes on the six digits get none.
+                "lane" -> if (print == pins.read()?.print) lane(l, socket, first) { known(); limit.cancel(false) }
                 "pair" -> pair(l, print, first, ::known) { limit.cancel(false) }
             }
         } catch (_: IOException) {
@@ -200,6 +202,20 @@ class Door(
         } finally {
             l.close()
             loop.run { if (line === l) { line = null; it.closed() } }
+        }
+    }
+
+    /** Only next to the line of the same PC. `through`: it is one of ours, and has other limits now. */
+    private fun lane(l: Line, socket: Socket, first: JSONObject, through: () -> Unit) {
+        val said = CompletableFuture<Admitted>()
+        val there = loop.take { d -> said.complete(if (line?.print == l.print) d.far.lane(first, l, socket) else Admitted(null)) }
+        val a = if (there) said.get() else Admitted(null)
+        val lane = a.lane ?: return l.last("no", a.why)
+        through()
+        val watch = clock.scheduleWithFixedDelay({ lane.tick(loop.stir) }, 0, 1, TimeUnit.SECONDS)
+        try { lane.run() } finally {
+            watch.cancel(false)
+            lane.end()
         }
     }
 
@@ -320,8 +336,8 @@ class Door(
 
 private fun Socket.quietly() { runCatching { close() } }
 
-/** One JSON object on each line. */
-private class Line(private val socket: SSLSocket) {
+/** One JSON object on each line, and on lanes also bytes. `print`: who is there. */
+internal class Line(private val socket: SSLSocket, val print: String) {
     private val from: InputStream = BufferedInputStream(socket.inputStream)
     private val to = socket.outputStream
     private val waiting = LinkedBlockingQueue<ByteArray>(2000)
@@ -340,6 +356,9 @@ private class Line(private val socket: SSLSocket) {
             line.write(b)
         }
     }
+    /** Bytes that follow a line. Less than 0: it has ended. */
+    fun read(into: ByteArray, at: Int, count: Int) = from.read(into, at, count)
+    fun send(b: ByteArray, count: Int) = synchronized(to) { to.write(b, 0, count); to.flush() }
     private fun bytes(m: JSONObject) = (m.toString() + "\n").toByteArray()
 
     /** Says it here and now. Only before `write`. */
