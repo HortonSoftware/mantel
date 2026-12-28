@@ -7,7 +7,7 @@
 //! The `@add_` lines are what somebody writes in that language when they add an appointment or a timer: words or phrases with
 //! commas between them. They are understood next to the English ones.
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// What the user's setting says to follow the system.
@@ -247,7 +247,26 @@ pub fn find(code: &str) -> Option<&'static Locale> {
     LOCALES.iter().find(|l| l.code == code)
 }
 
-static LANGUAGE: AtomicUsize = AtomicUsize::new(SOURCE);
+#[cfg(not(test))]
+static LANGUAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(SOURCE);
+#[cfg(test)]
+static LANGUAGE: OfTest = OfTest;
+/// Tests run side by side. One that tries another language must not change it for the others.
+#[cfg(test)]
+struct OfTest;
+#[cfg(test)]
+impl OfTest {
+    fn with<T>(&self, f: impl FnOnce(&std::cell::Cell<usize>) -> T) -> T {
+        thread_local!(static OWN: std::cell::Cell<usize> = const { std::cell::Cell::new(SOURCE) });
+        OWN.with(f)
+    }
+    fn load(&self, _: Ordering) -> usize {
+        self.with(|l| l.get())
+    }
+    fn store(&self, to: usize, _: Ordering) {
+        self.with(|l| l.set(to));
+    }
+}
 
 fn current() -> &'static Locale {
     &LOCALES[LANGUAGE.load(Ordering::Relaxed)]
