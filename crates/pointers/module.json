@@ -8,8 +8,9 @@
   "commands": [{ "name": "open", "about": "Opens the window with the pointers and their settings.", "input": { "type": "object" } }],
   "events": [{ "name": "items", "about": "The line in the menu that opens the window." }],
   "settings": [
-    { "key": "on", "title": "Use these pointers", "about": "White, black or in the accent colour, and larger if you like.", "value": { "type": "boolean" }, "default": false, "main": true },
+    { "key": "on", "title": "Use these pointers", "about": "Several sets, in white, black or the accent colour, and larger if you like.", "value": { "type": "boolean" }, "default": false, "main": true },
     { "key": "instead", "title": "Use instead of your Windows pointer style", "value": { "type": "boolean" }, "default": false },
+    { "key": "set", "title": "Set", "value": { "enum": ["soft", "classic", "slim", "round", "dot", "pixel"] }, "default": "soft" },
     { "key": "colour", "title": "Colour", "value": { "enum": ["white", "black", "accent"] }, "default": "white" },
     { "key": "size", "title": "Size", "value": { "enum": ["Windows", "normal", "large", "larger"] }, "default": "Windows" }
   ],

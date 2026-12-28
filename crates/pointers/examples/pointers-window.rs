@@ -9,6 +9,7 @@ use mantel_kit::{offscreen, system, Contrast, State as Ui_, Tokens, Ui};
 use mantel_pointers::app::Face;
 use mantel_pointers::page::{Do, Page, SIZE};
 use mantel_pointers::plan::*;
+use mantel_pointers::shapes::Style;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -19,15 +20,15 @@ fn main() -> windows::core::Result<()> {
     let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
     let words = ["Minimise", "Maximise", "Restore", "Close"].map(String::from);
-    let on = |colour, size| Settings { on: true, instead: false, colour, size };
+    let on = |colour, size| Settings { on: true, instead: false, set: Style::default(), colour, size };
     let instead = |s| Settings { instead: true, ..s };
     let plain = Facts::default();
     let own = Facts { own: true, base: 48, ..plain };
     let (dark, light) = (Tokens::new(true, rgb(0x8b7cff)), Tokens::new(false, rgb(0x2f6fe0)));
     for (name, t, scale, s, f, trouble) in [
         ("dark-off", dark, 1.0, Settings::default(), plain, None),
-        ("light-black", light, 1.5, on(Colour::Black, Size::Large), plain, None),
-        ("dark-accent", dark, 1.5, on(Colour::Accent, Size::Windows), plain, None),
+        ("light-black", light, 1.5, Settings { set: Style::Classic, ..on(Colour::Black, Size::Large) }, plain, None),
+        ("dark-accent", dark, 1.5, Settings { set: Style::Dot, ..on(Colour::Accent, Size::Windows) }, plain, None),
         ("light-own", light, 1.0, on(Colour::White, Size::Windows), own, None),
         ("dark-own", dark, 1.5, on(Colour::Accent, Size::Windows), own, None),
         ("light-instead", light, 1.0, instead(on(Colour::White, Size::Windows)), own, None),

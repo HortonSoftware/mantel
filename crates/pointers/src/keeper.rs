@@ -43,12 +43,12 @@ impl Keeper {
         }
         std::fs::write(&self.mark, b"").map_err(|e| format!("It could not be written down: {e}"))?;
         if self.set.as_ref().is_none_or(|s| s.0 != look) {
-            self.set = Some((look, ALL.map(|s| (s, draw(s, look.size, look.colours, look.still))).into()));
+            self.set = Some((look, ALL.map(|s| (s, draw(look.set, s, look.size, look.colours, look.still))).into()));
         }
         // From here on something may be different, whatever happens.
         self.shown = Some(look);
         let set = self.set.iter().flat_map(|s| &s.1);
-        if set.fold(true, |ok, (shape, all)| (desk.set(*shape, all) || shape.may_fail()) && ok) {
+        if set.fold(true, |ok, (shape, all)| (desk.set(*shape, all, look.made_for) || shape.may_fail()) && ok) {
             return Ok(());
         }
         Err("Windows did not take the pointers.".into())
@@ -109,7 +109,7 @@ mod tests {
         fn facts(&self, _: Option<&Bar>) -> Facts {
             Facts::default()
         }
-        fn set(&self, shape: Shape, all: &[Image]) -> bool {
+        fn set(&self, shape: Shape, all: &[Image], _: u32) -> bool {
             self.did.borrow_mut().push(format!("{shape:?} {}", all[0].size));
             self.refuses.get() != Some(shape)
         }
@@ -159,6 +159,10 @@ mod tests {
         k.settle(&d, on(96), true).unwrap();
         assert_eq!(d.took().len(), ALL.len(), "Windows may have put its own back");
         k.settle(&d, on(144), false).unwrap();
+        assert_eq!(d.took()[0], "Arrow 48");
+        // Windows would stretch them now, although they look the same.
+        let stretched = look(&Settings { on: true, size: crate::plan::Size::Large, ..Settings::default() }, &Facts { base: 64, ..Facts::default() });
+        k.settle(&d, State::On(stretched), false).unwrap();
         assert_eq!(d.took()[0], "Arrow 48");
         k.settle(&d, State::Away(crate::plan::Why::Own), false).unwrap();
         assert_eq!(d.took(), ["back", "well"]);

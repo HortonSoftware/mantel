@@ -2,7 +2,7 @@
 use crate::app::Face;
 use crate::draw::draw;
 use crate::plan::*;
-use crate::shapes::{Shape, ALL};
+use crate::shapes::{Shape, ALL, STYLES};
 use mantel_kit::compose::Bitmap;
 use mantel_kit::shapes::{rect, Rect};
 use mantel_kit::window::{App, Handle};
@@ -14,7 +14,7 @@ use windows::core::w;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-pub const SIZE: (f32, f32) = (420.0, 488.0);
+pub const SIZE: (f32, f32) = (420.0, 568.0);
 const ACROSS: usize = 6;
 /// The largest they are shown here, in units.
 const MOST: f32 = 64.0;
@@ -23,6 +23,7 @@ const MOST: f32 = 64.0;
 pub enum Do {
     On,
     Instead,
+    Set,
     Colour,
     Size,
     Windows,
@@ -36,21 +37,54 @@ pub struct Page {
     closed: Box<dyn Fn()>,
     /// The pictures, for the look and size that they were drawn for.
     drawn: Option<(Look, Vec<Rc<Bitmap>>)>,
+    /// The arrow of each set.
+    arrows: Option<(Look, Vec<Rc<Bitmap>>)>,
 }
 impl Page {
     pub fn new(face: Rc<RefCell<Face>>, keep: Keep, closed: Box<dyn Fn()>) -> Page {
-        Page { face, keep, closed, drawn: None }
+        Page { face, keep, closed, drawn: None, arrows: None }
     }
     /// So many pixels to a side.
     fn pictures(&mut self, look: Look) -> &[Rc<Bitmap>] {
         if self.drawn.as_ref().is_none_or(|d| d.0 != look) {
             let one = |s: Shape| {
-                let i = draw(s, look.size, look.colours, true).remove(0);
+                let i = draw(look.set, s, look.size, look.colours, true).remove(0);
                 Bitmap::new(i.size, i.size, i.multiplied())
             };
             self.drawn = Some((look, ALL.map(one).into()));
         }
         self.drawn.as_ref().map_or(&[], |d| &d.1)
+    }
+    fn arrows(&mut self, look: Look) -> Vec<Rc<Bitmap>> {
+        if self.arrows.as_ref().is_none_or(|a| a.0 != look) {
+            let one = |s: &(crate::shapes::Style, &str, &str)| {
+                let i = draw(s.0, Shape::Arrow, look.size, look.colours, true).remove(0);
+                Bitmap::new(i.size, i.size, i.multiplied())
+            };
+            self.arrows = Some((look, STYLES.iter().map(one).collect()));
+        }
+        self.arrows.as_ref().map_or(vec![], |a| a.1.clone())
+    }
+    /// The sets side by side, each with its arrow and its name.
+    fn sets(&mut self, ui: &mut Ui<Do>, area: Rect, face: &Face) {
+        let (k, t) = (ui.scale(), *ui.t);
+        let px = (32.0 * k).round();
+        let all = self.arrows(Look { set: Default::default(), size: px as u32, made_for: 0, still: true, ..face.look });
+        let cells = area.columns(STYLES.len(), t.space(Space::Tight));
+        let chosen = face.settings.set;
+        for ((set, _, name), (cell, b)) in STYLES.iter().zip(cells.iter().zip(&all)) {
+            let on = *set == chosen;
+            ui.surface(*cell, Corner::Control, if on { Fill::Raised } else { Fill::Card });
+            let mut c = *cell;
+            let word = c.cut_bottom(t.line(Type::Caption) + 8.0);
+            let whole = |v: f32| (v * k).round() / k;
+            // The arrows stand in the corner of their picture, so that is moved to where they look centred.
+            let push = if *set == crate::shapes::Style::Dot { 0.0 } else { 6.0 };
+            ui.paint(|p| p.image(b, rect(whole(c.cx() - px / k / 2.0 + push), whole(c.cy() - px / k / 2.0 + push / 2.0), px / k, px / k), 0.0, 1.0));
+            ui.text_as(word, name, Type::Caption, if on { Ink::OnRaised } else { Ink::Dim }, mantel_kit::compose::Align::Center);
+        }
+        let signs: Vec<_> = STYLES.iter().zip(&cells).map(|(s, c)| (*c, s.2.to_string(), s.0 == chosen)).collect();
+        ui.signs("set-choice", area, "Set", &signs, Do::Set);
     }
     pub fn draw(&mut self, ui: &mut Ui<Do>, area: Rect) {
         let face = self.face.borrow().clone();
@@ -77,6 +111,9 @@ impl Page {
                 ui.button("windows", end, b, Do::Windows);
             }
         }
+        a.cut_top(gap);
+        let sets = a.cut_top(56.0 + t.line(Type::Caption));
+        self.sets(ui, sets, &face);
         a.cut_top(gap);
 
         // From the bottom, so that the pictures get the room that is left.
@@ -125,7 +162,7 @@ impl Page {
             Size::Larger => 64.0,
         };
         let px = (size.min(MOST).min(w).min(h).max(16.0) * k).round();
-        let all: Vec<_> = self.pictures(Look { size: px as u32, still: true, ..face.look }).to_vec();
+        let all: Vec<_> = self.pictures(Look { size: px as u32, made_for: 0, still: true, ..face.look }).to_vec();
         ui.paint(|p| {
             for (i, b) in all.iter().enumerate() {
                 let (x, y) = (a.x + gap + w * ((i % ACROSS) as f32 + 0.5), a.y + gap + h * ((i / ACROSS) as f32 + 0.5));
@@ -139,6 +176,7 @@ impl Page {
         match (d, v) {
             (Do::On, Some(Value::On(on))) => (self.keep)("on", json!(on)),
             (Do::Instead, Some(Value::On(on))) => (self.keep)("instead", json!(on)),
+            (Do::Set, Some(Value::Pick(i))) => (self.keep)("set", json!(STYLES[i.min(STYLES.len() - 1)].1)),
             (Do::Colour, Some(Value::Pick(i))) => (self.keep)("colour", json!(COLOURS[i.min(2)].1)),
             (Do::Size, Some(Value::Pick(i))) => (self.keep)("size", json!(SIZES[i.min(3)].1)),
             // SAFETY: opens a page of the settings of Windows; the texts are ours.
@@ -199,9 +237,10 @@ mod tests {
         let mut p = Page::new(Rc::new(RefCell::new(face)), Box::new(move |k, v| to.borrow_mut().push((k.into(), v))), Box::new(|| {}));
         p.done(Do::On, Some(Value::On(true)));
         p.done(Do::Instead, Some(Value::On(true)));
+        p.done(Do::Set, Some(Value::Pick(4)));
         p.done(Do::Colour, Some(Value::Pick(2)));
         p.done(Do::Size, Some(Value::Pick(3)));
         let all: Json = kept.borrow().iter().cloned().collect::<mantel_protocol::Map<_, _>>().into();
-        assert_eq!(Settings::read(&all), Settings { on: true, instead: true, colour: Colour::Accent, size: Size::Larger });
+        assert_eq!(Settings::read(&all), Settings { on: true, instead: true, set: crate::shapes::Style::Dot, colour: Colour::Accent, size: Size::Larger });
     }
 }

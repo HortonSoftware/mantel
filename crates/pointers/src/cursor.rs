@@ -79,7 +79,7 @@ pub fn make(all: &[Image]) -> Result<HCURSOR> {
 mod tests {
     use super::*;
     use crate::draw::{draw, Colours};
-    use crate::shapes::{Shape, ALL};
+    use crate::shapes::{Shape, Style, ALL};
     use windows::Win32::Graphics::Gdi::*;
 
     /// One picture of a pointer, as Windows paints it on white.
@@ -111,7 +111,7 @@ mod tests {
                 if size > 72 && !matches!(shape, Shape::Arrow | Shape::Wait) {
                     continue;
                 }
-                let all = draw(shape, size, Colours::WHITE, false);
+                let all = draw(Style::Soft, shape, size, Colours::WHITE, false);
                 let c = make(&all).unwrap();
                 let mut i = ICONINFO::default();
                 // SAFETY: the pointer is ours, and so are the two pictures that come with it.

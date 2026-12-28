@@ -1,8 +1,8 @@
 # Mouse pointers
 
-A module with a set of pointers of our own: white, black or the accent of the bar, in the size that is set in Windows or one of three others. It is off until the person switches it on, in its window or in the settings.
+A module with six sets of pointers of our own (soft, classic, slim, round, dot, pixel): white, black or the accent of the bar, in the size that is set in Windows or one of three others. It is off until the person switches it on, in its window or in the settings.
 
-All seventeen are described in code (`shapes.rs`) as outlines, and drawn for the size and scaling that is needed. None is a picture that is scaled. Each has its body in one colour and a line around it in the other, so that one of the two is seen on any ground.
+Every set has all seventeen, each described in code as outlines (`sets/`, one file for each set; what they share is in `sets/kit.rs`), and drawn for the size and scaling that is needed. None is a picture that is scaled. Each has its body in one colour and a line around it in the other, so that one of the two is seen on any ground.
 
 ## They never outlast the module
 
@@ -42,13 +42,15 @@ What comes back, and how sure that is:
 
 Nothing is asked at intervals. A window that is never shown gets the messages of Windows about settings, colours, screens, sleep and the session, and two places in the registry wake the module when something is written there. A quarter of a second later the pointers are set again, if Windows may have put its own back, or drawn anew.
 
-Windows is told not to scale them (`SetThreadCursorCreationScaling`, Windows 11). Only if screens have different scaling does the module hear the mouse move, look at most five times a second where it is, and draw the set for that screen. While the mouse lies still, it sleeps.
+Windows 11 makes every pointer of the system larger when it shows it, by the size that is set in its settings, also one that was already drawn at that size. With size 48, one of 32 pixels was shown at 1.5 times that, and blurred. So the pointers are made with `SetThreadCursorCreationScaling` for so many dots to an inch that nothing is left to enlarge: those of the screen, times the size in Windows, divided by 32. Measured on one computer with size 48 at 100 percent: pictures of 24, 32, 48 and 64 pixels are then shown as they are. `CURSOR_CREATION_SCALING_NONE` does not do that. Other scalings follow from the same rule and were not measured.
+
+Only if screens have different scaling does the module hear the mouse move, look at most five times a second where it is, and draw the set for that screen. While the mouse lies still, it sleeps.
 
 A game or program that shows a pointer of its own does so as before. One that replaces those of the system keeps them until the next change that is heard.
 
 ## Trying it
 
-`cargo run -p mantel-pointers --example pointers-sheet` draws the set at 100 to 300 percent on several grounds, and enlarged with its hot spots. `--example pointers-window` draws the window. Neither changes a pointer.
+`cargo run -p mantel-pointers --example pointers-sheet` draws every set at 100 to 300 percent on several grounds, and enlarged with its hot spots. `--example pointers-window` draws the window. Neither changes a pointer.
 
 With `MANTEL_TEST=1` everything runs and no pointer is changed. Tests never call `SetSystemCursor` or `SystemParametersInfo`: both act on the whole session, also from a hidden desktop.
 

@@ -10,5 +10,6 @@ pub mod keeper;
 pub mod module;
 pub mod page;
 pub mod plan;
+pub mod sets;
 pub mod shapes;
 pub mod watch;

@@ -268,7 +268,7 @@ mod tests {
         fn facts(&self, bar: Option<&Look>) -> Facts {
             Facts { own: self.1, ..Dry.facts(bar) }
         }
-        fn set(&self, _: Shape, _: &[Image]) -> bool {
+        fn set(&self, _: Shape, _: &[Image], _: u32) -> bool {
             self.0.lock().unwrap().push("set");
             true
         }

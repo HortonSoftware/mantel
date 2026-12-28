@@ -37,7 +37,7 @@ pub trait Minder {
 pub trait Desk {
     fn facts(&self, bar: Option<&Look>) -> Facts;
     /// Until the end of the session, or until somebody else sets them.
-    fn set(&self, shape: Shape, all: &[Image]) -> bool;
+    fn set(&self, shape: Shape, all: &[Image], made_for: u32) -> bool;
     /// Those of the person, all at once.
     fn back(&self) -> bool;
     fn helper(&self) -> std::result::Result<Box<dyn Minder>, String>;
@@ -80,15 +80,14 @@ fn all_dpi() -> Vec<u32> {
     let _ = unsafe { EnumDisplayMonitors(None, None, Some(one), LPARAM(&raw mut all as isize)) };
     all
 }
-/// Windows makes pointers larger and smaller from screen to screen, as if they were made for 100 percent. Ours are drawn for the screen that
-/// they are on, so it is to leave them as they are. Since Windows 11; the ones before do not have it.
-fn as_they_are<T>(f: impl FnOnce() -> T) -> T {
+/// Says to Windows what the pointers were made for, see [`crate::plan::Look::made_for`]. Since Windows 11; the ones before do not have it.
+fn made_for<T>(dpi: u32, f: impl FnOnce() -> T) -> T {
     type Scaling = unsafe extern "system" fn(u32) -> u32;
     // SAFETY: user32 is there for as long as the program, and the function is documented to be like this.
     unsafe {
         let found = GetModuleHandleW(w!("user32.dll")).ok().and_then(|m| GetProcAddress(m, s!("SetThreadCursorCreationScaling")));
         let Some(set) = found.map(|f| std::mem::transmute::<unsafe extern "system" fn() -> isize, Scaling>(f)) else { return f() };
-        let was = set(CURSOR_CREATION_SCALING_NONE);
+        let was = set(dpi);
         let out = f();
         set(was);
         out
@@ -117,8 +116,8 @@ impl Desk for Real {
             still: !looks.movement,
         }
     }
-    fn set(&self, shape: Shape, all: &[Image]) -> bool {
-        let Ok(c) = as_they_are(|| make(all)) else { return false };
+    fn set(&self, shape: Shape, all: &[Image], dpi: u32) -> bool {
+        let Ok(c) = made_for(dpi, || make(all)) else { return false };
         // SAFETY: the pointer is ours. Windows takes it, or it is destroyed here.
         unsafe { SetSystemCursor(c, SYSTEM_CURSOR_ID(shape.id())).inspect_err(|_| drop(DestroyCursor(c))) }.is_ok()
     }
@@ -193,7 +192,7 @@ impl Desk for Dry {
     fn facts(&self, _: Option<&Look>) -> Facts {
         Facts::default()
     }
-    fn set(&self, _: Shape, _: &[Image]) -> bool {
+    fn set(&self, _: Shape, _: &[Image], _: u32) -> bool {
         true
     }
     fn back(&self) -> bool {

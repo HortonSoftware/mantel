@@ -1,9 +1,9 @@
 //! All pointers in one picture for each size, in all colours, on light, dark and coloured ground, and some of them enlarged:
-//! `cargo run -p mantel-pointers --example pointers-sheet -- <folder>`. It opens no window and changes no pointer.
+//! `cargo run -p mantel-pointers --example pointers-sheet -- <folder> [set]`. It opens no window and changes no pointer.
 use mantel_capture::png;
 use mantel_capture::shots::Picture;
 use mantel_pointers::draw::{draw, Colours, Image};
-use mantel_pointers::shapes::{Shape, ALL};
+use mantel_pointers::shapes::{Shape, Style, ALL, STYLES};
 use std::path::{Path, PathBuf};
 
 struct Sheet(Picture);
@@ -49,18 +49,25 @@ fn main() {
     std::fs::create_dir_all(&to).expect("the folder can be made");
     // SAFETY: once, on this thread, for writing PNG files.
     let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+    let word = std::env::args().nth(2);
+    for (set, name, _) in STYLES.iter().filter(|s| word.as_ref().is_none_or(|w| w == s.1)) {
+        sheets(&to.join(name), *set);
+    }
+}
+fn sheets(to: &Path, set: Style) {
+    std::fs::create_dir_all(to).expect("the folder can be made");
     let accents = [Colours::WHITE, Colours::BLACK, Colours::of([0x8b, 0x7c, 0xff])];
     for size in [32u32, 40, 48, 64, 96] {
         let cell = size + size / 4;
         let (w, h) = (cell * ALL.len() as u32, cell * (GROUNDS.len() * accents.len()) as u32);
         let mut s = Sheet::new(w, h, |_, y| GROUNDS[(y / cell) as usize / accents.len()]);
-        for (n, i) in ALL.iter().flat_map(|shape| accents.map(|c| draw(*shape, size, c, true).remove(0))).enumerate() {
+        for (n, i) in ALL.iter().flat_map(|shape| accents.map(|c| draw(set, *shape, size, c, true).remove(0))).enumerate() {
             let (n, colour) = ((n / accents.len()) as u32, n % accents.len());
             for ground in 0..GROUNDS.len() {
                 s.put(&i, n * cell + size / 8, (ground * accents.len() + colour) as u32 * cell + size / 8, 1);
             }
         }
-        s.keep(&to, &format!("pointers-{}", size * 100 / 32));
+        s.keep(to, &format!("pointers-{}", size * 100 / 32));
     }
     // Enlarged, one pixel as many, with the hot spot marked.
     for (size, zoom) in [(32u32, 8u32), (48, 6), (96, 3), (256, 1)] {
@@ -68,18 +75,18 @@ fn main() {
         let mut s = Sheet::new(cell * 6, cell * 3, |x, y| if (x / cell + y / cell) % 2 == 0 { [0xf4, 0xf4, 0xf6] } else { [0x2a, 0x4a, 0x66] });
         for (n, shape) in ALL.iter().enumerate() {
             let (x, y) = (n as u32 % 6 * cell + 4, n as u32 / 6 * cell + 4);
-            let i = &draw(*shape, size, if n % 5 == 4 { Colours::BLACK } else { Colours::WHITE }, true)[0];
+            let i = &draw(set, *shape, size, if n % 5 == 4 { Colours::BLACK } else { Colours::WHITE }, true)[0];
             s.put(i, x, y, zoom);
             if zoom > 2 {
                 s.mark(i, x, y, zoom);
             }
         }
-        s.keep(&to, &format!("pointers-enlarged-{size}"));
+        s.keep(to, &format!("pointers-enlarged-{size}"));
     }
     for shape in [Shape::Wait, Shape::Starting] {
-        let all = draw(shape, 64, Colours::WHITE, false);
+        let all = draw(set, shape, 64, Colours::WHITE, false);
         let mut s = Sheet::new(72 * 12, 72 * 3, |_, y| if y < 108 { [0xf4, 0xf4, 0xf6] } else { [0x20, 0x20, 0x24] });
         all.iter().enumerate().for_each(|(n, i)| s.put(i, n as u32 % 12 * 72 + 4, n as u32 / 12 * 72 + 4, 1));
-        s.keep(&to, &format!("pointers-steps-{shape:?}").to_lowercase());
+        s.keep(to, &format!("pointers-steps-{shape:?}").to_lowercase());
     }
 }
