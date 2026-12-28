@@ -1,10 +1,12 @@
 # Phone
 
-The notifications of an Android phone in Mantel: dismissed on one side, gone on the other, and answered from the PC. And the PC on the phone: what is playing there, its pictures and clips, a few buttons, and files both ways. Android 13 or newer.
+The notifications of an Android phone in Mantel: dismissed on one side, gone on the other, and answered from the PC. And the PC on the phone:
+what is playing there, its pictures and clips, a few buttons, and files both ways. Android 13 or newer.
 
 What the two say to each other since 0.4.0 is in [PHONE-LINK.md](PHONE-LINK.md).
 
-Built and tried against a made-up phone on one computer. Used with one real phone since; replies and ringing have not been tried with it yet, and nothing of 0.4.0 has.
+The code of both sides is tried against each other on one computer, without Android. One real phone has used it since; replies and ringing have
+not been tried with it yet, and nothing of 0.4.0 has.
 
 ## Set up
 
@@ -45,13 +47,13 @@ After three minutes, or one try, the phone does not let anybody pair any more un
   Volume keys, headset and car stay with the phone's own music. *Playing on the PC* in the settings switches it off.
 - **Quick settings**: *Save clip*, *Lock PC* and *Copy to the PC*. *Add* in the settings of the app puts them there. Below the name stands why
   one cannot be pressed: *PC is away*, *Nothing to save*, *Switched off*.
-- **Files from the PC** make a notice with the picture, *Open* and *Share*. Pictures are in *Pictures/Mantel*, videos in *Movies/Mantel*, the rest
-  in *Download/Mantel*.
+- **Files from the PC** make a notice with the picture, *Open* and *Share*.
 
 ## The app
 
 - **Home**: what is playing with its volume, the buttons of the PC (*Sleep* asks first), its workspaces, and the newest pictures and clips. Files
-  on their way are on top, with *Stop*.
+  on their way are on top, with *Stop*. *Record* takes the whole screen, because an area would have to be chosen on the PC. What a module of the
+  PC does that is switched off is not there.
 - **Pictures and clips**: all of them, by day. A long press selects. *Save to phone*, *Share*, *Delete* (from the PC, asks first). Full screen,
   two fingers or a double tap enlarge a picture; a recording is fetched before it plays.
 - Unfolded, on its side and on tablets the pictures are beside the buttons. On a phone that is nearly square when unfolded, each has half, so
@@ -106,38 +108,22 @@ disturb holds back alarms, it is as quiet as those.
 
 Text only, up to 100,000 characters, and each time only because somebody pressed for it.
 
-- **To the PC**: share a text to *Mantel*; or *Copy to the PC* in the settings of the app, or as a tile in the quick settings, for what was copied last.
-  Android does not let an app read that in the background. A notice says that it has come.
+- **To the PC**: share a text to *Mantel*; or *Copy to the PC* in the settings of the app or in the quick settings, for what was
+  copied last. Android does not let an app read that in the background. A notice says that it has come.
 - **To the phone**: *Copy to phone* in the Phone panel.
 - What a program has marked as secret stays marked on the other side, and is not shown.
 
-Files have a [way of their own](PHONE-LINK.md#lanes), so that a reply never waits behind one.
-
 ## Files
 
-- **To the PC**: they land in the Downloads folder, wherever Windows has it, under their own name or the next one that is free. Windows
-  asks before it opens a program among them, as with one from the browser.
-- **To the phone**: *Send to phone* at a picture, a recording or a file in Mantel, while the phone is there. Files only, no folders.
-- What takes longer than a moment has a pill with its progress and *Cancel*. Afterwards one card for all that went together, with *Open* and
-  *Show in folder*. What the phone fetches by itself is only shown there.
-- Up to 200 wait in line, one goes at a time each way, 20 GB at most each. If the connection breaks they have to be sent again.
-
-## The PC on the phone
-
-The phone shows what plays here and the volume, can save the last seconds, record the screen, open a workspace, lock the PC or put it to
-sleep, and look through the saved pictures and recordings. The PC side of it, for whoever builds on it:
-
-- **Only while the phone looks** does the module listen: to the players and the volume for `media`, to the topics of the other modules for
-  `pc`. Nothing is asked at intervals. Without the phone looking there is no thread for it.
-- **What can be pressed** is what the modules show in the bar at that time. A module that is off has no buttons on the phone. *Record* takes the
-  whole screen, because an area would have to be chosen on the PC. *Sleep* is there only if the PC can.
-- **Pictures and recordings** come from `files.list` of the two modules, merged by time. Only what these list can be seen, fetched or
-  deleted, and nothing by its path.
-- **Other modules** see in the topic `phone/ready` whether files can be sent, `{"files":true}`, and send them with `send_file` and
-  `{"paths":["C:\\…"]}`. It answers when they stand in line. Allowed are the bar, Core, and the modules library, capture, recording, menu and
-  files.
-- `src/play.rs` and `src/power.rs` are the only places that reach the players, the volume, the lock and the sleep of the PC. With `MANTEL_TEST`
-  the program has made-up ones instead, and its own clipboard and Downloads folder.
+- **To the PC**: with the share menu of the phone. They land in the Downloads folder, wherever Windows has it, under their own name or the next
+  one that is free. Windows asks before it opens a program among them, as with one from the browser.
+- **To the phone**: *Send to phone*, while the phone is there: at files in the library, the window for files and the right-click menu, at the last
+  picture in the Capture panel, and after a recording. No folders. Pictures are in *Pictures/Mantel* there, videos in *Movies/Mantel*, the rest in
+  *Download/Mantel*.
+- What takes longer than a moment has a pill on the PC with its progress and *Cancel*. Afterwards there is one card for all that went together, with
+  *Show in folder*, and *Open* for a single one. What the phone fetches by itself is only shown there.
+- Up to 200 wait in line, one goes at a time each way, 20 GB at most each. If the connection breaks they have to be sent again. Notifications and
+  replies never wait behind them.
 
 ## The test over night
 
@@ -242,6 +228,19 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
   for the PC*, silent), and holds the phone awake for three seconds whenever something is said or heard, and as long as a file is going.
   What is left out does not keep it awake.
 
+### The PC as the phone sees it
+
+- **Only while the phone looks** does the module listen: to the players and the volume, and to the topics of the other modules. Without that there
+  is no thread for it.
+- **What can be pressed** is what the modules show in the bar at that time, see `src/pc.rs`. There is no way to run anything else.
+- **Pictures and recordings** come from `files.list` of the two modules, merged by time. Only what these list can be seen, fetched or
+  deleted, and nothing by its path.
+- **Other modules** see in the topic `phone/ready` whether files can be sent, `{"files":true}`, and send them with `send_file` and
+  `{"paths":["C:\\…"]}`. It answers when they stand in line. Allowed are the bar, Core, and the modules library, capture, recording, menu and
+  files. For them `crates/protocol/src/phone.rs` does both.
+- `src/play.rs` and `src/power.rs` are the only places that reach the players, the volume, the lock and the sleep of the PC. With `MANTEL_TEST`
+  the program has made-up ones instead, and its own clipboard and Downloads folder.
+
 ## Building the app
 
 With Gradle 9.9, JDK 25 and an Android SDK that has platform 37 and build tools 37.0.0:
@@ -254,10 +253,9 @@ gradle -p phone :link:test :app:assembleRelease
 
 | File in `phone/app/src/main/kotlin` | |
 | --- | --- |
-| `Plug.kt` | The one place where the app gets its `Remote` (`phone/link`), which is all that it knows of the PC. |
-| `Mantel.kt`, `Listener.kt`, `Buttons.kt`, `Key.kt` | What is there without a screen. |
+| `Mantel.kt`, `Listener.kt`, `Buttons.kt`, `Key.kt` | What is there without a screen. `Mantel.remote` is all that the app knows of the PC; the code behind it is in `phone/link`. |
 | `Playback.kt`, `Notes.kt`, `Give.kt` | What is playing, notices about files, share menu and tiles. |
-| `Keep.kt` | Where files from the PC go. |
+| `Keep.kt` | Where files from the PC go, and those that are only looked at. |
 | `Rules.kt` | What can be thought through without Android. |
 | `Model.kt`, `Screen.kt` | What the screens show, and what they need from Android. |
 | `App.kt`, `Home.kt`, `Pictures.kt`, `Viewer.kt`, `Setup.kt` | The screens. |

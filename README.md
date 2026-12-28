@@ -30,7 +30,7 @@ Everything else is a module, and each can be switched off in the settings.
 | [Workspaces](docs/WORKSPACES.md) | Keeps which programs are open and where, and brings them back |
 | [Mini player](docs/MINIPLAYER.md) | Takes the video of a Chrome or Edge tab into a small window above everything |
 | [Downloads](docs/DOWNLOADS.md) | One ring in the bar for what the browser is loading |
-| [Phone](docs/PHONE.md) | The notifications of an Android phone. Dismissed on one side, gone on the other |
+| [Phone](docs/PHONE.md) | The notifications of an Android phone, dismissed on one side and gone on the other. Files both ways, and the PC on the phone |
 | [Send Files](docs/SEND.md) | To anybody, with a short code. Works with other Magic Wormhole programs |
 | [Google](docs/GOOGLE.md) | Calendar, Tasks and Gmail, through a Google project of your own |
 | [Discord](docs/DISCORD.md) | The call you are in: who talks, mute, deafen, hang up |
