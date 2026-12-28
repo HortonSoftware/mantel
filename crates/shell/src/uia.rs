@@ -157,8 +157,7 @@ pub fn publish(a: &App) {
         Some(What::Switcher) => a.st.switch.get(a.st.selected).and_then(|h| a.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.title.clone()),
         // The first thing that was found.
         Some(What::Settings(_)) if crate::views::settings::looking(&a.st) => {
-            let page = a.screens.iter().find_map(|s| s.surface(Slot::Sheet)).map(|f| &f.page);
-            let first = page.and_then(|g| g.order().into_iter().filter(|p| matches!(p, Place::Body(_))).find_map(|p| g.spot(p)).map(|s| s.label.clone()));
+            let first = a.screens.iter().find_map(|s| s.surface(Slot::Sheet)).map(|f| f.page.out.first.clone()).filter(|f| !f.is_empty());
             Some(first.unwrap_or_else(|| smooth_core::i18n::tr("Nothing found").into()))
         }
         _ => None,

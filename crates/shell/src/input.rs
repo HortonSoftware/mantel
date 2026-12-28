@@ -1148,14 +1148,19 @@ impl App {
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    let front = self.in_front();
+                    let all: Vec<_> = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    let (all, first) = smooth_core::tasks::to_switch(&all, &self.recent, front, back);
+                    self.switch_all = all;
                     self.st.switch = self.switch_all.clone();
-                    self.st.selected = 0;
+                    self.st.selected = first;
+                    self.dirty |= topic::VIEW;
                     self.st.drafts.remove(&Field::Filter);
                     // A quick press switches at once, without showing anything.
                     self.after(Tick::Switcher, 90);
+                } else {
+                    self.choose(if back { -1 } else { 1 });
                 }
-                self.choose(if back { -1 } else { 1 });
             }
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),

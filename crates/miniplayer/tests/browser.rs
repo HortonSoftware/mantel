@@ -428,11 +428,11 @@ fn a_public_page_by_hand() {
     // A live stream: where its player is after ours was used. Its bar is at the bottom of the window.
     const AT: &str = "(s => ({behind: s.seekableEnd - s.current, back: s.seekableEnd - s.seekableStart, can: s.allowSeeking, head: s.isAtLiveHead}))(movie_player.getProgressState())";
     if l.page_state("!!movie_player.querySelector('.ytp-time-display.ytp-live')") == true {
-        for (name, x, y) in [("live", 0, 0), ("bar", 240, 252), ("back", 170, 135), ("go-live", 40, 230)] {
+        for (name, x, y) in [("live", 0, 0), ("bar", 240, 252), ("back", 170, 135), ("go-live", 40, 230), ("pause", 240, 135), ("play", 240, 135), ("go-live-again", 40, 230)] {
             if x > 0 {
                 l.click(x, y);
             }
-            settle(2000);
+            settle(if name == "pause" { 9000 } else { 2000 });
             l.mouse("mouseMoved", 205, 61, 0);
             settle(700);
             println!("{name}: {}", l.page_state(AT));

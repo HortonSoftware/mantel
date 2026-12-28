@@ -171,6 +171,8 @@ pub struct Out {
     pub body: Option<(Rect, f32)>,
     /// What the scrolled part is a list of. Another one begins at the top.
     pub list: String,
+    /// The first thing that was found, for a screen reader.
+    pub first: String,
     pub caret: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,

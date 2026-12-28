@@ -140,6 +140,10 @@ Not everything that changes the volume is a key. A gesture on the touchpad goes 
 appears and the volume changes at the same moment, the window is hidden and the pill speaks instead (`core/bubble.rs`). One without the other is
 somebody else's business: a program that sets the volume by itself, or the brightness, which has the same window.
 
+Alt+Tab lists the windows by when they were last in front (`App::recent`, `tasks::to_switch`), not by how they lie on each other: a game that is always on
+top stays the first there even while it is minimised, and Alt+Tab would choose the window one is in. A window that does not come at once is called again
+the way Windows does it (`insist` in `wins.rs`).
+
 ## Handing on the keyboard
 
 Start needs the keyboard, so its window is the one in front when something is launched from it. Windows lets a program we start take over from there,

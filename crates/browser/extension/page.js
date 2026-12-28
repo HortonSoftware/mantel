@@ -241,13 +241,13 @@
     root.adoptedStyleSheets = [sheet];
     if (player) document.adoptedStyleSheets = [...document.adoptedStyleSheets, quiet];
     // A live stream of YouTube, as its player last told, and when that was. The number of the last question: older answers no longer count.
-    let film = null, asked = 0, turn = 0, wait = 0;
-    const live = v => player ? !!player.querySelector('.ytp-time-display.ytp-live') : !Number.isFinite(v.duration);
-    async function ask(to) {
+    let film = null, asked = 0, turn = 0, wait = 0, next = null;
+    const live = v => player ? !!player.querySelector('.ytp-time-display.ytp-live') : v.duration === Infinity;
+    async function ask(wish) {
       asked = performance.now();
       const mine = ++turn;
       let r = null;
-      try { r = await chrome.runtime.sendMessage({ live: to ?? null }); } catch { /* the extension is gone */ }
+      try { r = await chrome.runtime.sendMessage({ live: wish ?? null }); } catch { /* the extension is gone */ }
       if (mine === turn) { film = r; draw(); }
     }
     /** From where to where one can go, and where it is. */
@@ -258,32 +258,37 @@
       // The newest part is always some seconds behind, and many keep only the last few for going back.
       return { from, to, at: v.currentTime, can: Number.isFinite(to) && to - from > 60, head: to - v.currentTime < 20 };
     }
-    function go(where) {
+    /** `wish`: to a time (`at`), some seconds on or back (`by`), or to the newest part (`head`). */
+    function go(wish) {
       const v = video();
       if (!v || ad()) return;
-      const s = span(v);
-      if (!s.can) return;
-      const to = Math.min(Math.max(s.from, where(s)), live(v) ? s.to : s.to - 0.1);
-      if (live(v) && player) {
-        // Shown at once. The player is told where the pointer comes to rest.
+      const s = span(v), air = live(v);
+      // To the newest part leads a way even where there is none back.
+      if (!s.can && !(air && wish.head)) return;
+      const to = wish.head ? s.to : Math.min(Math.max(s.from, wish.at ?? s.at + wish.by), air ? s.to : s.to - 0.1);
+      if (air && player) {
+        // Shown at once. The player is told where the pointer comes to rest, and of several quick steps all together.
         film = { ...s, at: to, head: to === s.to };
+        if (wish.by && next?.by) next = { by: next.by + wish.by };
+        else if (wish.by && next?.at) next = { at: next.at + wish.by };
+        else next = wish;
         turn++;
         clearTimeout(wait);
         asked = Infinity;
-        wait = setTimeout(() => ask(to), 120);
-      } else v.currentTime = to;
+        wait = setTimeout(() => { const w = next; next = null; ask(w); }, 120);
+      } else if (Number.isFinite(to)) v.currentTime = to;
       draw();
     }
-    const jump = s => go(f => f.at + s);
+    const jump = s => go({ by: s });
     const ad = () => !!player?.classList.contains('ad-showing');
     const ten = (name, icon, s) => { const b = press(name, icon, () => jump(s)); b.classList.add('jump'); b.append(make('span', 'ten', '10')); return b; };
     const play = press('Pause', 'pause', () => toggle(), 'play solid');
     const loud = press('Mute', 'sound', () => { const v = video(); if (v) v.muted = !v.muted; draw(); });
     const time = make('span', 'time');
-    const seek = slide('Position', 'seek', f => go(s => s.from + f * (s.to - s.from)));
+    const seek = slide('Position', 'seek', f => { const v = video(), s = v && span(v); if (s) go({ at: s.from + f * (s.to - s.from) }); });
     const air = make('button', 'air', 'Live');
     air.ariaLabel = 'Go to live'; air.tabIndex = 0; air.setAttribute('role', 'button');
-    air.addEventListener('click', () => go(s => s.to));
+    air.addEventListener('click', () => go({ head: true }));
     const volume = slide('Volume', 'volume', f => { const v = video(); if (v) { v.volume = f; v.muted = f === 0; } draw(); });
     const shown = make('div', 'shown', make('div', 'shade'),
       make('div', 'middle', ten('Back 10 seconds', 'back', -10), play, ten('Forward 10 seconds', 'on', 10)),
@@ -312,7 +317,7 @@
     let icon = '', sleep = 0;
     function draw() {
       const v = video();
-      if (!v || !all.classList.contains('awake') && icon) return;
+      if (!v || icon && !all.classList.contains('awake') && !shown.matches(':focus-within')) return;
       const silent = v.muted || v.volume === 0, now = `${v.paused}${silent}`;
       all.classList.toggle('ad', ad());
       const onAir = live(v), s = span(v);

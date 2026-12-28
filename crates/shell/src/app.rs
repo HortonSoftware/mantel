@@ -259,6 +259,8 @@ pub struct App {
     /// Apps being started, how many windows each had before, and how many hops are left.
     starting: Vec<(String, usize, u32)>,
     pub switch_all: Vec<isize>,
+    /// The windows as they were last in front, the newest first.
+    pub recent: Vec<isize>,
     // What was copied; see `clips`.
     pub pasting: Option<crate::clips::Pasting>,
     pub flight: Option<crate::clips::Flight>,
@@ -406,6 +408,7 @@ impl App {
             tray_click: None,
             starting: vec![],
             switch_all: vec![],
+            recent: vec![],
             pasting: None,
             flight: None,
             shots: Default::default(),
@@ -1125,6 +1128,7 @@ impl App {
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
+                self.in_front();
                 self.tray_foreground(false);
                 if self.game {
                     self.after(Tick::Windows, 40);
@@ -1670,6 +1674,16 @@ impl App {
     }
 
     /// Read the list of windows and match them with apps.
+    /// Remember what is in front, for Alt+Tab. Says what it is.
+    pub fn in_front(&mut self) -> isize {
+        let h = wins::root_owner(wins::foreground());
+        if h != 0 && self.recent.first() != Some(&h) {
+            self.recent.retain(|x| *x != h);
+            self.recent.insert(0, h);
+            self.recent.truncate(200);
+        }
+        h
+    }
     pub fn windows(&mut self) {
         let list = self.lister.list();
         let st = &mut self.st;
@@ -1736,10 +1750,14 @@ impl App {
             if self.st.cfg.bar.hide == Hide::Covered && self.st.wins.iter().any(reaches) {
                 self.reached.push(s.m.id);
             }
+        }
+        // Also those without a bar: a game there is a game all the same.
+        let bare = self.st.desk.iter().map(|s| s.id).filter(|id| !self.screens.iter().any(|s| s.m.id == *id));
+        for id in self.screens.iter().map(|s| s.m.id).chain(bare) {
             // What is in front on that screen decides, not only what has the keyboard.
-            let top = self.st.wins.iter().find(|w| w.monitor == s.m.id && !w.minimized).map(|w| w.hwnd);
-            if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id)) {
-                covered.push(s.m.id);
+            let top = self.st.wins.iter().find(|w| w.monitor == id && !w.minimized).map(|w| w.hwnd);
+            if [Some(front), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(id)) {
+                covered.push(id);
             }
         }
         let front_is_game = !covered.is_empty() && {
@@ -2501,14 +2519,19 @@ impl App {
             let open = self.shown.panel.clone();
             let words = self.st.drafts.get(&Field::Settings).cloned();
             let typing = self.st.field == Some(Field::Settings);
+            let focus = self.focus;
             self.start_over();
             // Stay in the settings while trying things out.
             if let Some(p) = open {
                 self.open(p.what, Some(p.monitor), None);
                 // What was found there is still what they are looking at.
                 self.st.drafts.extend(words.map(|t| (Field::Settings, t)));
+                let on = self.shown.panel.as_ref().and_then(|p| self.screens.iter().find(|s| s.m.id == p.monitor)).map(|s| s.input);
                 if typing {
                     self.set_field(Some(Field::Settings));
+                } else if let (Some((_, slot @ Slot::Sheet, place)), Some(on)) = (focus, on) {
+                    // The keyboard goes on from the control that was pressed.
+                    self.focus = Some((on, slot, place));
                 }
             }
         }

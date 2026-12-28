@@ -6,7 +6,7 @@ use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -212,11 +212,35 @@ pub fn activate(h: isize) {
         }
     }
     front(h);
+    insist(h);
+}
+/// Windows does not say whether a window really comes, and a game that fills the screen often takes no notice of the first try. So look
+/// again, and then go the way of its own Alt+Tab. Not if the person has gone elsewhere meanwhile.
+fn insist(h: isize) {
+    static TURN: AtomicUsize = AtomicUsize::new(0);
+    let turn = TURN.fetch_add(1, Relaxed) + 1;
+    let at = foreground();
+    crate::util::thread("insist", move || {
+        for wait in [150, 350] {
+            std::thread::sleep(Duration::from_millis(wait));
+            let now = foreground();
+            if TURN.load(Relaxed) != turn || !exists(h) || now != 0 && now != at {
+                return;
+            }
+            let there = root_owner(now) == root_owner(h) && !unsafe { IsIconic(hwnd(h)) }.as_bool();
+            if there {
+                return;
+            }
+            unsafe { SwitchToThisWindow(hwnd(h), true) };
+        }
+    });
 }
 /// Give it the keyboard, whatever state it is in.
 pub fn front(h: isize) {
     // Bring its open dialog, if there is one.
-    crate::util::foreground(unsafe { GetLastActivePopup(hwnd(h)) });
+    let w = hwnd(h);
+    let dialog = unsafe { Some(GetLastActivePopup(w)).filter(|d| IsWindowVisible(*d).as_bool()) };
+    crate::util::foreground(dialog.unwrap_or(w));
 }
 
 /// Let whoever wants to come to the front, as far as this is ours to give.

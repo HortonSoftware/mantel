@@ -162,6 +162,16 @@ pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &
     (s.program.is_empty() && !s.file.is_empty() && !apps.iter().any(|a| a.0.eq_ignore_ascii_case(aumid))).then_some(&s.file)
 }
 
+/// The windows for Alt+Tab, those used last first, and which one is chosen with the first press. `all`: front to back, which is no
+/// help by itself: a game that is always on top stays the first there even while it is minimised. `front`: what has the keyboard;
+/// nothing of these when that is the desktop, and then the first press goes to what was used last.
+pub fn to_switch(all: &[isize], recent: &[isize], front: isize, back: bool) -> (Vec<isize>, usize) {
+    let mut out = all.to_vec();
+    out.sort_by_key(|h| (*h != front, recent.iter().position(|r| r == h).unwrap_or(usize::MAX)));
+    let first = if back { out.len().saturating_sub(1) } else { usize::from(out.len() > 1 && out[0] == front) };
+    (out, first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +180,25 @@ mod tests {
     }
     fn ids(t: &[Task]) -> String {
         t.iter().map(|t| t.id.as_str()).collect()
+    }
+    #[test]
+    fn alt_tab_goes_back_to_a_game_that_is_always_on_top() {
+        const GAME: isize = 1;
+        const WEB: isize = 2;
+        const CHAT: isize = 3;
+        // Windows has the game first whatever is in front, minimised or not.
+        let all = [GAME, WEB, CHAT];
+        let chosen = |recent: &[isize], front, back| {
+            let (v, n) = to_switch(&all, recent, front, back);
+            v[n]
+        };
+        assert_eq!(chosen(&[GAME, WEB], GAME, false), WEB, "out of the game");
+        assert_eq!(chosen(&[WEB, GAME], WEB, false), GAME, "and back in");
+        assert_eq!(chosen(&[GAME, WEB], 99, false), GAME, "also from the desktop");
+        assert_eq!(to_switch(&all, &[WEB, GAME], WEB, false).0, [WEB, GAME, CHAT], "those nobody used yet come last");
+        assert_eq!(chosen(&[WEB, GAME], WEB, true), CHAT, "with Shift from the end");
+        assert_eq!(to_switch(&[WEB], &[], WEB, false), (vec![WEB], 0));
+        assert_eq!(to_switch(&[], &[], 0, false), (vec![], 0));
     }
     #[test]
     fn steam_shortcuts_can_have_different_titles() {

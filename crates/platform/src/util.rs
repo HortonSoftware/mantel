@@ -230,15 +230,21 @@ fn models() -> Vec<(String, String, String)> {
     let mut out = vec![];
     // SAFETY: each structure says how long it is, and both lists have the length that was asked for.
     unsafe {
-        let (mut np, mut nm) = (0, 0);
-        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).is_err() {
-            return out;
+        let mut paths = vec![];
+        // A screen can come between the two calls.
+        for _ in 0..5 {
+            let (mut np, mut nm) = (0, 0);
+            if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).is_err() {
+                return out;
+            }
+            paths = vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize];
+            let done = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).is_ok();
+            paths.truncate(if done { np as usize } else { 0 });
+            if done {
+                break;
+            }
         }
-        let (mut paths, mut modes) = (vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize], vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize]);
-        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).is_err() {
-            return out;
-        }
-        paths.truncate(np as usize);
         for p in &paths {
             let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
             s.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: size_of_val(&s) as u32, adapterId: p.sourceInfo.adapterId, id: p.sourceInfo.id };

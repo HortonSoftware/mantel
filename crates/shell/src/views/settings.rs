@@ -223,6 +223,9 @@ impl List<'_, '_, '_> {
         if !wanted {
             return false;
         }
+        if self.dry && self.ui.out.first.is_empty() {
+            self.ui.out.first = title.into();
+        }
         if !std::mem::replace(&mut k.named, true) {
             let at = if k.section.is_empty() || k.section == k.page { k.page.to_string() } else { format!("{} \u{b7} {}", k.page, k.section) };
             self.heading(&at);
@@ -603,13 +606,18 @@ fn rows(l: &mut List, p: Page) {
         }
         Page::Feeds => {
             l.section(tr("Weather"));
+            // The same row, whatever stands in it.
+            let town = format!("{} {} {}", tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), tr("Search for a town"));
             match &cfg.weather.town {
-                Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),
+                Some(t) => {
+                    l.also = town;
+                    l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None)));
+                }
                 None => {
                     l.field(tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), Field::Town, tr("Search for a town"));
                     for t in st.towns.iter().take(6) {
                         // Found by whatever finds the field.
-                        l.also = format!("{} {} {}", tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), tr("Search for a town"));
+                        l.also = town.clone();
                         l.button(&t.name, &t.region, tr("Choose"), Act::Town(t.clone()));
                     }
                 }
@@ -703,11 +711,23 @@ fn screens(l: &mut List) {
             let y = if st.cfg.bar.edge == Edge::Bottom { q.bottom() - 7.0 } else { q.y + 4.0 };
             l.ui.p.fill(rect(q.cx() - w / 2.0, y, w, 3.0), 1.5, c.accent);
         }
-        let name = if s.model.is_empty() { format!("{}", n + 1) } else { s.model.clone() };
+        let name = match all.iter().filter(|x| x.model == s.model).count() {
+            _ if s.model.is_empty() => format!("{}", n + 1),
+            1 => s.model.clone(),
+            _ => format!("{} {}", s.model, n + 1),
+        };
         l.ui.center(&name, q.inset(5.0, 8.0), 11.0, 600, if s.bar { c.text } else { c.dim });
         let (key, on) = (s.key.clone(), !s.bar);
         // The last bar stays.
-        let act = if s.bar && only { Act::None } else { Act::Set(Rc::new(move |c| c.bar.screens.extend([(key.clone(), on)]))) };
+        let act = if s.bar && only {
+            Act::None
+        } else {
+            {
+                // Those that have one only because none of the chosen is plugged in keep it.
+                let kept: Vec<_> = all.iter().filter(|x| on && x.bar && st.cfg.bar.screens.get(&x.key) == Some(&false)).map(|x| (x.key.clone(), true)).collect();
+                Act::Set(Rc::new(move |c| c.bar.screens.extend(kept.iter().cloned().chain([(key.clone(), on)]))))
+            }
+        };
         let spot = l.ui.spot(q, &name, 7.0, act);
         spot.role = Role::Toggle(s.bar);
         spot.detail = format!("{} \u{d7} {}", s.at.w, s.at.h);

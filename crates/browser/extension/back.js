@@ -182,12 +182,17 @@ const recover = () => inTurn(() => back());
 
 /**
  * Runs in the page itself, since only the player of YouTube knows how far back a live stream goes and whether it may be moved in: its
- * video says it ends an hour from now. `to`: where to go, or null only to ask.
+ * video says it ends an hour from now. `wish`: `at` a time, `by` some seconds from
+ * where it is now, or to the newest part (`head`). Null only asks.
  */
-const stream = to => {
+const stream = wish => {
   try {
     const p = document.querySelector('#movie_player');
-    if (to !== null) p.seekTo(to, true);
+    if (wish) {
+      const s = p.getProgressState();
+      if (wish.head) p.seekTo(s.seekableEnd, true);
+      else p.seekTo(Math.min(Math.max(s.seekableStart, wish.at ?? s.current + wish.by), s.seekableEnd), true);
+    }
     const s = p.getProgressState();
     return { from: s.seekableStart, to: s.seekableEnd, at: s.current, can: s.allowSeeking === true, head: s.isAtLiveHead === true };
   } catch { return null; }
@@ -195,7 +200,8 @@ const stream = to => {
 chrome.runtime.onMessage.addListener((m, from, answer) => {
   if (from.id !== chrome.runtime.id || !from.tab) return;
   if ('live' in m) {
-    chrome.scripting.executeScript({ target: { tabId: from.tab.id, frameIds: [from.frameId] }, world: 'MAIN', func: stream, args: [Number.isFinite(m.live) ? m.live : null] })
+    const w = m.live, wish = w?.head ? { head: true } : Number.isFinite(w?.at) ? { at: w.at } : Number.isFinite(w?.by) ? { by: w.by } : null;
+    chrome.scripting.executeScript({ target: { tabId: from.tab.id, frameIds: [from.frameId] }, world: 'MAIN', func: stream, args: [wish] })
       .then(r => answer(r[0]?.result ?? null), () => answer(null));
     // The answer comes later.
     return true;
