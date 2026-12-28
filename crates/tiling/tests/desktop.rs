@@ -290,6 +290,46 @@ fn hidden_what_was_shown_is_what_happens() {
 }
 
 #[test]
+fn hidden_windows_change_places_between_screens() {
+    if !hidden("hidden_windows_change_places_between_screens") {
+        return;
+    }
+    let mut p = Program::start();
+    let l = Lab::new("across");
+    let Some(far) = l.ask(|d| d.engine.screens().to_vec()).into_iter().find(|s| s.key != l.screen.key) else {
+        return println!("there is only one screen");
+    };
+    let (a, b) = (p.window("plain", 100, 100, 700, 500), p.window("plain", 900, 100, 700, 500));
+    let c = p.window("plain", far.work.x + 100, far.work.y + 100, 700, 500);
+    l.on(true);
+    l.columns("two", &[a, b]);
+    let key = far.key.clone();
+    l.ask(move |d| d.change(|e| e.set_on(&key, true)));
+    wait("alone on the other screen", || c.seen().w > far.work.w - 60);
+    let (own, there) = (b.seen(), c.seen());
+    let (r, mid) = (b.outer(), there.centre());
+    let over = |p: (i32, i32)| rect(p.0 - 200, p.1 - 10, r.w, r.h);
+    b.hold();
+    l.pointer.go(mid);
+    b.put(over(mid));
+    wait("both places", || (l.shown(), l.other()) == (Some(there), Some(own)));
+    wait("and a window for each", || bubbles() == 2);
+    assert_eq!((a.seen().right() < own.x, c.seen()), (true, there), "nothing moves yet");
+    // At its edge there is room made, and nobody has to go.
+    let edge = (there.x + 60, mid.1);
+    l.pointer.go(edge);
+    b.put(over(edge));
+    wait("only one", || l.other().is_none() && l.shown().is_some_and(|s| s.w < there.w) && bubbles() == 1);
+    l.pointer.go(mid);
+    b.put(over(mid));
+    wait("both again", || l.other().is_some() && bubbles() == 2);
+    b.drop();
+    wait("they have changed places", || (b.seen(), c.seen()) == (there, own));
+    l.columns("the other one is here", &[a, c]);
+    wait("both are gone", || bubbles() == 0);
+}
+
+#[test]
 fn hidden_an_app_opened_in_an_old_frame_is_new() {
     if !hidden("hidden_an_app_opened_in_an_old_frame_is_new") {
         return;

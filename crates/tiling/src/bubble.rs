@@ -1,5 +1,6 @@
 //! The place that a dragged window will have, as a shape of tinted glass. It lies right below that window, lets every click through, never
-//! becomes active, and is on no picture of the screen. It has a thread of its own, so that drawing never holds up the desk.
+//! becomes active, and is on no picture of the screen. If two windows change places between screens, there is a second one for the other.
+//! They have a thread of their own, so that drawing never holds up the desk.
 use crate::engine::Id;
 use crate::geom::Rect;
 use mantel_kit::compose::{self, Backdrop, Gfx, Glass, GlassStyle, Painter};
@@ -69,7 +70,8 @@ pub struct Shown {
 enum Ask {
     /// A drag begins, and the bar looks like this now.
     Look(Option<Look>),
-    Show(Option<Shown>),
+    /// For the window in hand, and on another screen for the one that it changes places with.
+    Show([Option<Shown>; 2]),
     End,
 }
 
@@ -96,7 +98,7 @@ impl Bubble {
     pub fn look(&self, bar: Option<Look>) {
         self.ask(Ask::Look(bar));
     }
-    pub fn show(&self, s: Option<Shown>) {
+    pub fn show(&self, s: [Option<Shown>; 2]) {
         self.ask(Ask::Show(s));
     }
 }
@@ -108,7 +110,8 @@ impl Drop for Bubble {
 
 fn run(asks: &Receiver<Ask>, thread: &AtomicU32) -> Option<()> {
     let _drawing = prepare_thread().ok()?;
-    let mut v = View::new().ok()?;
+    // The second one is made when it is needed first.
+    let (mut bar, mut views) = (None, [Some(View::new().ok()?), None]);
     let mut m = MSG::default();
     // SAFETY: the message lives through every call.
     unsafe {
@@ -118,24 +121,30 @@ fn run(asks: &Receiver<Ask>, thread: &AtomicU32) -> Option<()> {
             let mut show = None;
             for a in asks.try_iter() {
                 match a {
-                    Ask::Look(bar) => v.bar = bar,
+                    Ask::Look(look) => bar = look,
                     // Only the last one counts.
                     Ask::Show(s) => show = Some(s),
                     Ask::End => return Some(()),
                 }
             }
             if let Some(s) = show {
-                // A picture that fails is one that is missing, and no more.
-                let _ = match s {
-                    Some(s) => v.show(s),
-                    None => v.hide(),
-                };
+                for (v, s) in views.iter_mut().zip(s) {
+                    // A picture that fails is one that is missing, and no more.
+                    if v.is_none() && s.is_some() {
+                        *v = View::new().ok();
+                    }
+                    let _ = match (v, s) {
+                        (Some(v), Some(s)) => v.show(s, bar.as_ref()),
+                        (Some(v), None) => v.hide(),
+                        (None, _) => Ok(()),
+                    };
+                }
             }
             loop {
                 if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
                     return Some(());
                 }
-                if m.message == WM_TIMER && m.hwnd == v.window {
+                if let Some(v) = views.iter_mut().flatten().find(|v| m.message == WM_TIMER && m.hwnd == v.window) {
                     let _ = KillTimer(Some(v.window), 1);
                     let _ = v.end();
                 } else if m.message == WM_APP && m.hwnd.is_invalid() {
@@ -152,7 +161,6 @@ struct View {
     window: HWND,
     gfx: Rc<Gfx>,
     system: System,
-    bar: Option<Look>,
     target: DesktopWindowTarget,
     glass: Option<Dressed>,
     shown: Option<Shown>,
@@ -181,14 +189,14 @@ impl View {
             for a in [DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_EXCLUDED_FROM_PEEK] {
                 let _ = DwmSetWindowAttribute(window, a, (&raw const yes).cast(), size_of_val(&yes) as u32);
             }
-            Ok(View { window, gfx, system, bar: None, target, glass: None, shown: None })
+            Ok(View { window, gfx, system, target, glass: None, shown: None })
         }
     }
-    fn show(&mut self, s: Shown) -> Result<()> {
+    fn show(&mut self, s: Shown, bar: Option<&Look>) -> Result<()> {
         // Colours are asked for once in a drag. On another screen it is a new one, as nothing glides across the edge between two scales.
         let fresh = self.shown.is_none_or(|w| (w.work, w.scale) != (s.work, s.scale)) || self.glass.is_none();
         if fresh {
-            self.dress(&s)?;
+            self.dress(&s, bar)?;
         }
         let d = self.glass.as_ref().ok_or_else(Error::empty)?;
         let place = Rect { x: s.place.x - s.work.x, y: s.place.y - s.work.y, ..s.place };
@@ -208,8 +216,8 @@ impl View {
         self.shown = Some(s);
         Ok(())
     }
-    fn dress(&mut self, s: &Shown) -> Result<()> {
-        let looks = self.system.looks_with(self.bar.as_ref());
+    fn dress(&mut self, s: &Shown, bar: Option<&Look>) -> Result<()> {
+        let looks = self.system.looks_with(bar);
         let skin = Skin::new(&looks.tokens(), looks.glass);
         let size = (s.work.w as f32, s.work.h as f32);
         let c = &self.gfx.compositor;

@@ -119,6 +119,8 @@ pub struct Desk {
     ready: bool,
     /// The place that is shown for the window in hand.
     pub shown: Option<Rect>,
+    /// The one on another screen for the window that it changes places with.
+    pub other: Option<Rect>,
     /// The window in hand is followed.
     follows: bool,
     /// It was taken with the mouse. Once the button is up, Shift does not matter any more.
@@ -165,6 +167,7 @@ impl Desk {
                 quiet: 0,
                 ready: false,
                 shown: None,
+                other: None,
                 follows: false,
                 by_mouse: false,
                 bubble: None,
@@ -280,26 +283,28 @@ impl Desk {
         let shift = shift.or(self.engine.shifted().filter(|_| self.by_mouse && !self.world.pressed()));
         let hand = self.world.hand(id).map(|h| crate::engine::Hand { shift: shift.unwrap_or(h.shift), ..h });
         let place = hand.and_then(|h| self.engine.preview(&h));
-        self.show(id, place);
+        self.show(id, place, place.and(self.engine.preview_other()));
         if self.shown.is_some() {
             self.timer(HAND, 1_000);
         }
     }
-    fn show(&mut self, id: Id, place: Option<Rect>) {
-        if place == self.shown {
+    fn show(&mut self, id: Id, place: Option<Rect>, other: Option<Rect>) {
+        if (place, other) == (self.shown, self.other) {
             return;
         }
-        self.shown = place;
-        let on = place.and_then(|p| Some((p, self.engine.screens().iter().find(|s| s.area.has(p.centre()))?)));
+        (self.shown, self.other) = (place, other);
         if let Some(b) = &self.bubble {
-            b.show(on.map(|(place, s)| Shown { place, work: s.work, scale: s.scale, below: id }));
+            b.show([place, other].map(|p| {
+                let s = self.engine.screens().iter().find(|s| p.is_some_and(|p| s.area.has(p.centre())))?;
+                Some(Shown { place: p?, work: s.work, scale: s.scale, below: id })
+            }));
         }
     }
     /// One that hangs does not say that it was let go of. The place must not stay on the screen until it does.
     fn still_in_hand(&mut self) {
         let Some(id) = self.engine.grabbed() else { return };
         if self.world.hangs(id) {
-            self.show(id, None);
+            self.show(id, None, None);
         } else if !self.world.in_hand(id) {
             return self.dropped();
         }
@@ -328,7 +333,7 @@ impl Desk {
         // Before the look, which takes a while.
         let hand = self.engine.grabbed().and_then(|id| self.world.hand(id));
         keys::drag(false);
-        self.show(0, None);
+        self.show(0, None, None);
         let mut v = self.view();
         if let Some(h) = hand {
             (v.pointer, v.shift) = (h.pointer, h.shift);

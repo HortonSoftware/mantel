@@ -407,6 +407,10 @@ impl Lab {
     pub fn shown(&self) -> Option<Rect> {
         self.ask(|d| d.shown)
     }
+    /// The place on another screen for the one that it changes places with.
+    pub fn other(&self) -> Option<Rect> {
+        self.ask(|d| d.other)
+    }
     /// Until these stand beside each other from edge to edge, with the gap that is set.
     pub fn columns(&self, what: &str, all: &[Win]) {
         let (work, gap) = (self.screen.work, (8.0 * self.screen.scale).round() as i32);
@@ -438,6 +442,17 @@ pub fn bubble() -> Option<(WINDOW_EX_STYLE, Rect, Win)> {
         let h = FindWindowW(&HSTRING::from(mantel_tiling::bubble::CLASS), None).ok().filter(|h| IsWindowVisible(*h).as_bool())?;
         Some((WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32), Win(h.0 as Id).outer(), Win(GetWindow(h, GW_HWNDPREV).ok()?.0 as Id)))
     }
+}
+/// How many of them can be seen.
+pub fn bubbles() -> usize {
+    let (name, mut last, mut n) = (HSTRING::from(mantel_tiling::bubble::CLASS), None, 0);
+    // SAFETY: the name lives through the call.
+    while let Ok(h) = unsafe { FindWindowExW(None, last, &name, None) } {
+        // SAFETY: no pointers.
+        n += usize::from(unsafe { IsWindowVisible(h) }.as_bool());
+        last = Some(h);
+    }
+    n
 }
 pub fn folder(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("mantel-tiling-{name}-{}", std::process::id()))
