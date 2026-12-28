@@ -5,6 +5,7 @@ use mantel_protocol::files::{self, ListInput};
 use mantel_protocol::item::*;
 use mantel_protocol::look::Look;
 use mantel_protocol::message::{code, ItemRef, Stop};
+use mantel_protocol::phone::{pressed, ToPhone};
 use mantel_protocol::pipe::{connect, PipeName};
 use mantel_protocol::*;
 use std::error::Error;
@@ -17,7 +18,8 @@ const ITEMS: &str = "capture/items";
 const FILES: &str = "capture/files";
 
 /// What the bar gets to see. `trouble` is the last thing that went wrong, until something works again.
-pub fn items(store: &Store, trouble: Option<&str>) -> Items {
+/// `phone`: there is one that takes files.
+pub fn items(store: &Store, trouble: Option<&str>, phone: bool) -> Items {
     let shoot = |label: &str, role| Part::Button { label: label.into(), icon: Some(Mark::Glyph("camera".into())), role, press: Press::Action(Action::new("shoot")) };
     let mut parts = vec![shoot("Take a picture", ButtonRole::Primary)];
     if let Some(t) = trouble {
@@ -32,16 +34,17 @@ pub fn items(store: &Store, trouble: Option<&str>) -> Items {
                 role,
                 press: Press::Action(Action::with(command, id.clone())),
             };
+            let mut buttons = vec![button("Copy", "copy", ButtonRole::Normal, "copy"), button("Show in folder", "folder", ButtonRole::Normal, "show")];
+            if phone {
+                buttons.push(button("Send to phone", "phone", ButtonRole::Normal, "to_phone"));
+            }
+            buttons.push(button("Delete", "trash", ButtonRole::Danger, "delete"));
             parts.push(Part::Row(Row {
                 id: e.id.to_string(),
                 title: when(e.time),
                 detail: Some(format!("{} \u{d7} {}", e.w, e.h)),
                 icon: Some(Mark::Picture(store.path(e).to_string_lossy().into_owned())),
-                parts: vec![
-                    button("Copy", "copy", ButtonRole::Normal, "copy"),
-                    button("Show in folder", "folder", ButtonRole::Normal, "show"),
-                    button("Delete", "trash", ButtonRole::Danger, "delete"),
-                ],
+                parts: buttons,
                 action: Some(Action::with("copy", id.clone())),
                 ..Row::default()
             }));
@@ -59,6 +62,7 @@ struct Shown {
     hub: Hub,
     store: Arc<Mutex<Store>>,
     trouble: Mutex<Option<String>>,
+    phone: ToPhone,
 }
 impl Shown {
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -72,7 +76,7 @@ impl Shown {
         let trouble = self.trouble.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let (items, files) = {
             let s = self.store();
-            (items(&s, trouble.as_deref()), s.latest())
+            (items(&s, trouble.as_deref(), self.phone.there()), s.latest())
         };
         let _ = self.hub.set(ITEMS, serde_json::to_value(items).unwrap_or_default());
         let _ = self.hub.set(FILES, serde_json::to_value(files).unwrap_or_default());
@@ -112,10 +116,20 @@ fn answer(reply: Reply) -> Answer {
 impl Handler for Side {
     fn started(&self, conn: &Connection) {
         conn.subscribe(names::LOOK);
+        // Only for the phone.
+        conn.subscribe(names::MODULES);
     }
-    fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+    fn changed(&self, conn: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+        if self.shown.phone.changed(conn, topic, data) {
+            self.shown.show();
+        }
         if topic == names::LOOK {
             self.door.ask(Ask::Look(Look::read(data)));
+        }
+    }
+    fn topic_closed(&self, _: &Connection, topic: &str, _: &str, _: &str) {
+        if self.shown.phone.closed(topic) {
+            self.shown.show();
         }
     }
     fn call(&self, _: &Connection, call: Call, reply: Reply) {
@@ -128,6 +142,11 @@ impl Handler for Side {
             },
             "show" => match self.picture(&call) {
                 Some(p) => answer(reply)(show(&p).map_err(|e| e.to_string())),
+                None => gone(reply),
+            },
+            "to_phone" if !pressed(&call) => reply.finish(Outcome::denied("Only the person can do that, in the bar.")),
+            "to_phone" => match self.picture(&call) {
+                Some(p) => self.shown.phone.send(&[p], |o| reply.finish(o)),
                 None => gone(reply),
             },
             files::LIST => {
@@ -188,7 +207,7 @@ fn show(path: &Path) -> std::io::Result<()> {
 pub fn run() -> Result<(), Box<dyn Error>> {
     let launch = Launch::read(std::io::stdin())?;
     let store = Arc::new(Mutex::new(Store::open(&Path::new(&launch.data).join("pictures"))?));
-    let shown = Arc::new(Shown { hub: Hub::new(), store: store.clone(), trouble: Mutex::new(None) });
+    let shown = Arc::new(Shown { hub: Hub::new(), store: store.clone(), trouble: Mutex::new(None), phone: ToPhone::default() });
     shown.show();
     let app = App::new(store, shown.clone(), false)?;
     let side = Side { shown, door: app.door() };
@@ -217,12 +236,14 @@ mod tests {
             if with {
                 store.add(&Made::of(&Picture { w: 2, h: 1, bgra: vec![255; 8] }).unwrap()).unwrap();
             }
-            let all = items(&store, with.then_some("The picture could not be copied."));
+            let all = items(&store, with.then_some("The picture could not be copied."), with);
             let found = check(&all, &manifest);
             assert!(found.is_empty(), "{found:?}");
             let line = serde_json::to_string(&all).unwrap();
+            assert_eq!(line.contains("Send to phone"), with);
             assert_eq!(line.contains(" PM") || line.contains(" AM"), with);
         }
+        assert!(!serde_json::to_string(&items(&store, None, false)).unwrap().contains("to_phone"), "without a phone it is not offered");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

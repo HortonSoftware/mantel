@@ -34,6 +34,10 @@ impl Hands for Idle {
     fn show(&self, _: &Entry) {}
     fn copy(&self, _: &Entry) {}
     fn copy_all(&self, _: Handle, _: Vec<PathBuf>) {}
+    fn phone_takes(&self, _: usize) -> bool {
+        true
+    }
+    fn to_phone(&self, _: Vec<PathBuf>) {}
     fn delete(&self, _: Vec<Arc<Entry>>) {}
     fn draw(&self, _: &str, _: &Entry) {}
     fn play(&self, _: &Entry) {}

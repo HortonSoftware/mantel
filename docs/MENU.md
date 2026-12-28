@@ -42,7 +42,7 @@ Cut, copy, paste, delete, *Create shortcut*, *Properties*, writing names, the lo
 
 1. Icons: cut, copy, paste, rename, delete. For a folder: paste, new folder, refresh.
 2. What a double click does, and the other ways to open. For a folder: *View* and *Sort by*.
-3. *Send with Send Files* if that module is on, *Open in terminal*, *Copy path*, *Send to*. Ours are left out where Windows has the same.
+3. *Send with Send Files* if that module is on, *Send to phone* for files while a [phone](PHONE.md) is there that takes them, *Open in terminal*, *Copy path*, *Send to*. Ours are left out where Windows has the same.
 4. Everything else as Windows has it, then *Properties* and *More options*.
 
 A right click on an entry offers *Hide*. The icons, *More options* and what is in a submenu cannot be hidden. Shift and a right click show everything, also what is hidden, and there it can be shown again.

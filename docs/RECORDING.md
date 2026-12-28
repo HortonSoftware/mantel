@@ -8,6 +8,8 @@ A module that records a screen, a window or an area with sound, keeps the last s
 
 The first records without Core until Enter is pressed, the second opens the last recording in the folder for trimming. Without `--to` the folder is `mantel-recording-try` in the one for temporary files. In the bar, *Screen* starts at once with the screen of the pointer; *Area* and *Window* are chosen first, on the frozen screens of [Capture](CAPTURE.md).
 
+When a recording or a clip was saved, the pill says so for a few seconds, with *Trim*, *Show in folder*, and *Send to phone* while a [phone](PHONE.md) is there that takes files.
+
 **`mantel-check` changes every setting of a module.** With the real manifest it therefore turns on instant replay and the microphone, on the real screen. The test in `tests/program.rs` leaves these settings out, and those of background recording.
 
 ## What is in a file

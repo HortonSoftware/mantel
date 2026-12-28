@@ -8,6 +8,7 @@
 //! - [`line`]: one JSON object per line, with a cap. [`hello`]: who is there and which version.
 //! - [`connection`]: both ends of a conversation. [`events`]: topics with numbered changes.
 //! - [`ends`]: what a conversation runs over. [`pipe`]: the named pipe of Windows.
+//! - [`phone`]: "Send to phone", for modules that have a file at hand.
 //! - [`names`]: the commands and topics of Core itself. [`launch`]: what Core hands a module at its start.
 
 pub mod connection;
@@ -25,6 +26,7 @@ pub mod manifest;
 pub mod message;
 pub mod names;
 pub mod page;
+pub mod phone;
 pub mod pipe;
 pub mod schema;
 pub mod site;

@@ -1,8 +1,8 @@
 {"about": "A test in the sleep of the phone: one dismissed by the PC, one by the phone, and nothing to be seen."}
 {"on": "phone", "do": {"state": "deep_idle"}}
 {"on": "phone", "do": {"listening": []}}
-{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip"]}}
-{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "deep_idle"}]}}
 {"phone": {"kind": "all", "notices": []}}
 {"on": "both", "do": {"wait": 1000}}

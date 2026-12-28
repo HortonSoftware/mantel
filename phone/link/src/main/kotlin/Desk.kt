@@ -46,9 +46,10 @@ interface Phone {
 
 /**
  * What there is and what was dismissed. Everything runs on one thread. It has no line and no clock of its own, so recorded
- * conversations can be played with it.
+ * conversations can be played with it. `store`: where files go. Without one it is what the app was before 0.4.0, and has no use for a
+ * remote.
  */
-class Desk(private val phone: Phone, private val record: Record) {
+class Desk(private val phone: Phone, private val record: Record, private val store: Store? = null) {
     private class Sent(val since: Long, val what: String, val state: String, val trial: Boolean)
     private class Asked(val n: Long, val since: Long, val state: String)
 
@@ -58,6 +59,9 @@ class Desk(private val phone: Phone, private val record: Record) {
     private val sent = LinkedHashMap<Long, Sent>()
     private val asked = LinkedHashMap<String, Asked>()
     private var ping: Pair<Long, Long>? = null
+    internal val far: Far = Far(phone, store, { check() }) { ++n }
+    /** The PC, for whoever wants something of it. From any thread. */
+    val remote: Remote get() = far
     /** What the PC can do. */
     private var can = emptySet<String>()
     /** What became of the last answers of the PC, by the name that it gave each. Kept over a broken line, so nothing happens twice. */
@@ -131,9 +135,10 @@ class Desk(private val phone: Phone, private val record: Record) {
         record.add("up", state = phone.state())
         tell(message("hello").put("version", VERSION).put("name", phone.name).put("addresses", JSONArray(phone.addresses()))
             .put("access", access).put("unrestricted", phone.unrestricted())
-            .put("can", JSONArray(listOf(ANSWER, RING, CLIP))).put("life", phone.life))
+            .put("can", JSONArray(listOf(ANSWER, RING, CLIP) + if (store != null) listOf(MEDIA, DO, SHOTS, FILES) else emptyList())).put("life", phone.life))
         tell(message("record").put("lines", record.after(hello.optLong("seen"))))
         if (access) tell(message("all").put("notices", shelf.notices().json(ANSWER in can)))
+        far.open(can, ::tell)
         phone.changed()
     }
 
@@ -173,6 +178,7 @@ class Desk(private val phone: Phone, private val record: Record) {
                 phone.given(if (m.optBoolean("ok")) "done" else "failed")
             }
             "forget" -> phone.forgotten()
+            else -> far.hear(m)
         }
     }
     private fun answer(m: JSONObject): String {
@@ -243,11 +249,12 @@ class Desk(private val phone: Phone, private val record: Record) {
         val now = phone.run()
         asked.filterValues { it.since + CANCEL <= now }.keys.toList().forEach { confirm(it, "kept") }
         shelf.due()?.let { if (it <= now) pass(shelf.refresh(now)) }
+        far.tick(now)
         // A PC that does not answer this is not there either.
         return ping?.let { it.second <= now } ?: false || giving?.let { it.second <= now } ?: false
     }
     /** When `tick` has something to do again. */
-    fun due(): Long? = listOfNotNull(asked.values.minOfOrNull { it.since + CANCEL }, shelf.due(), ping?.second, giving?.second).minOrNull()
+    fun due(): Long? = listOfNotNull(asked.values.minOfOrNull { it.since + CANCEL }, shelf.due(), ping?.second, giving?.second, far.due()).minOrNull()
 
     fun closed() {
         if (say == null) return
@@ -259,6 +266,7 @@ class Desk(private val phone: Phone, private val record: Record) {
         giving = null
         if (ringing) phone.ring(false)
         ringing = false
+        far.closed()
         // Nobody confirmed these. The next look brings it in order.
         sent.values.forEach { record.add(it.what, null, null, it.trial) }
         sent.clear()

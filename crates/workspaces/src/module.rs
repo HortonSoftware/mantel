@@ -373,6 +373,18 @@ mod tests {
             assert!(manifest.shortcuts.iter().any(|s| s.id == format!("open-{i}") && s.input["key"] == i));
         }
     }
+    /// The phone finds its buttons in this. If this has to change, look at `crates/phone/src/pc.rs`, too.
+    #[test]
+    fn the_phone_knows_what_is_shown_here() {
+        let shown: Value = serde_json::from_str(include_str!("../../phone/samples/shown.json")).unwrap();
+        let one = Set { key: None, ..set(vec![item("a.exe", "A", crate::geom::area(0, 40, 900, 600))]) };
+        let two = Set { id: 2, name: "Code".into(), ..one.clone() };
+        let all = Shown { sets: vec![(one.clone(), None), (two, None)], before: Some((1_790_000_000_000, one, None)), now: 1_790_000_100_000, ..Shown::default() };
+        let mut all = serde_json::to_value(items(&all)).unwrap();
+        // The time in it is that of this PC.
+        all["panel"]["parts"][2].as_object_mut().unwrap().remove("detail");
+        assert_eq!(all, shown["workspaces"]);
+    }
     #[test]
     fn start_finds_them_by_name() {
         let all: Vec<Set> = [(1, "Homework"), (2, "Work"), (3, "Gaming")].iter().map(|(id, n)| Set { id: *id, name: n.to_string(), ..set(vec![]) }).collect();

@@ -1,0 +1,36 @@
+{"about": "The saved pictures and recordings of the PC, a page at a time, and one that goes."}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"], "life": "one"}}
+{"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"on": "phone", "do": {"shots": {"limit": 1}}}
+{"phone": {"kind": "shots", "n": 1, "limit": 1}}
+{"on": "pc", "do": {"asked": [{"shots": null, "n": 1, "limit": 1}]}}
+{"on": "pc", "do": {"gives": {"n": 1, "files": [{"key": "capture/41", "kind": "picture", "name": "shot", "time": 1790000000000, "width": 1280, "height": 720, "bytes": 310442}], "more": true}}}
+{"pc": {"kind": "shots", "n": 1, "files": [{"key": "capture/41", "kind": "picture", "name": "shot", "time": 1790000000000, "width": 1280, "height": 720, "bytes": 310442}], "more": true}}
+{"on": "phone", "do": {"shots": {"before": "capture/41", "limit": 60}}}
+{"phone": {"kind": "shots", "n": 2, "before": "capture/41", "limit": 60}}
+{"on": "pc", "do": {"asked": [{"shots": "capture/41", "n": 2, "limit": 60}]}}
+{"on": "pc", "do": {"gives": {"n": 2, "files": [{"key": "recording/9", "kind": "video", "name": "harbour", "time": 1789999000000, "width": 1920, "height": 1080, "bytes": 52428800, "seconds": 83.5}], "more": false}}}
+{"pc": {"kind": "shots", "n": 2, "files": [{"key": "recording/9", "kind": "video", "name": "harbour", "time": 1789999000000, "width": 1920, "height": 1080, "bytes": 52428800, "seconds": 83.5}], "more": false}}
+{"on": "phone", "do": {"browse": true}}
+{"phone": {"kind": "browse", "on": true}}
+{"on": "pc", "do": {"asked": [{"browse": true}]}}
+{"on": "phone", "do": {"remove": "capture/41"}}
+{"phone": {"kind": "remove", "n": 3, "key": "capture/41"}}
+{"on": "pc", "do": {"asked": [{"remove": "capture/41", "n": 3}]}}
+{"on": "pc", "do": {"did": {"n": 3}}}
+{"pc": {"kind": "did", "n": 3, "ok": true}}
+{"on": "phone", "do": {"browse": false}}
+{"phone": {"kind": "browse", "on": false}}
+{"on": "pc", "do": {"asked": [{"browse": false}]}}
+{"on": "phone", "do": {"browse": true}}
+{"phone": {"kind": "browse", "on": true}}
+{"on": "pc", "do": {"asked": [{"browse": true}]}}
+{"cut": "both ways"}
+{"on": "pc", "do": {"asked": [{"browse": false}]}}
+{"on": "pc", "do": {"gives": {"n": 2, "files": [], "more": false}}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 1, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"], "life": "one"}}
+{"phone": {"kind": "record", "lines": [{"n": 2, "at": 1790000000000, "what": "down", "state": "awake"}, {"n": 3, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"phone": {"kind": "browse", "on": true}}
+{"on": "pc", "do": {"asked": [{"browse": true}]}}

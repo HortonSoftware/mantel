@@ -9,7 +9,8 @@ fn the_checker_of_mantel_is_content() {
     std::fs::create_dir_all(&to).unwrap();
     std::fs::copy(env!("CARGO_BIN_EXE_mantel-capture"), to.join("mantel-capture.exe")).unwrap();
     std::fs::write(to.join("module.json"), include_str!("../module.json")).unwrap();
-    let calls = vec![("files.list".into(), json!({ "limit": 5 }))];
+    // A tool may not send anything to the phone. If it could, the one that is not there would be a fault.
+    let calls = vec![("files.list".into(), json!({ "limit": 5 })), ("to_phone".into(), json!({ "id": 1 }))];
     let r = check(&to, &Options { calls, ..Options::default() });
     for _ in 0..50 {
         if std::fs::remove_dir_all(&folder).is_ok() {

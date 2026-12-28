@@ -2,12 +2,15 @@
 
 use crate::desk::Held;
 use crate::engine::Inner;
+use crate::parcels::{Batch, Way};
 use crate::places::{link_in, of_app, whose};
-use crate::talk::{CLIP, RING};
+use crate::talk::{Why, CLIP, RING};
 use crate::tls::Fail;
 use crate::when::clock;
+use mantel_protocol::files::on_drive;
 use mantel_protocol::item::*;
 use mantel_protocol::json;
+use std::path::Path;
 
 pub const ISLAND: &str = "island";
 pub const PANEL: &str = "panel";
@@ -84,6 +87,75 @@ pub fn notice(h: &Held) -> Notice {
     }
 }
 
+fn files(n: usize) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
+}
+/// Files that are on their way, as a pill.
+fn activity(b: &Batch) -> Activity {
+    let (sign, label) = match b.way {
+        Way::In => ("download", "From the phone"),
+        Way::Out => ("upload", "To the phone"),
+    };
+    let what = if b.count == 1 { cut(&b.name, 60) } else { format!("{} of {}", (b.done + 1).min(b.count), files(b.count)) };
+    let progress = Part::Progress { level: b.share().map_or(Level::default(), Level::Share), label: label.into() };
+    let stop = Part::Button { label: "Cancel".into(), icon: None, role: ButtonRole::Normal, press: Press::Action(Action::with("stop_files", json!({ "way": b.way.word() }))) };
+    let icon = Part::Icon { mark: Mark::Glyph(sign.into()), label: Some(label.into()) };
+    let text = Part::Text { text: what, role: TextRole::default() };
+    Activity { label: label.into(), parts: vec![icon, progress.clone()], more: vec![text, progress, stop], urgency: Urgency::default(), open: None, action: None }
+}
+fn because(why: Why) -> &'static str {
+    match why {
+        Why::Away => "The connection broke.",
+        Why::Busy => "The phone is busy.",
+        Why::Full => "There is no room.",
+        Why::Gone => "The file is not there any more.",
+        Why::Large => "The file is too large.",
+        Why::Stopped => "Stopped.",
+        Why::Off | Why::Failed => "It did not work.",
+    }
+}
+/// How files went. None: somebody has stopped it before anything came of it, and knows that.
+fn outcome(b: &Batch) -> Option<Notice> {
+    if b.done == 0 && matches!(b.trouble, None | Some(Why::Stopped)) {
+        return None;
+    }
+    let (came, not) = match b.way {
+        Way::In => ("From the phone", "Not received"),
+        Way::Out => ("Sent to the phone", "Not sent"),
+    };
+    let text = match b.trouble {
+        None => came.into(),
+        Some(why) if b.done == 0 => format!("{not}. {}", because(why)),
+        Some(why) => format!("{came}: {} of {}. {}", b.done, b.count, because(why)),
+    };
+    let path = b.path.as_deref().filter(|_| b.way == Way::In);
+    let act =
+        |label: &str, icon: &str, command: &str| NoticeButton { label: label.into(), icon: glyph(icon), role: ButtonRole::Normal, action: Action::with(command, json!({ "id": b.id })), field: None };
+    let open = path.filter(|_| b.done == 1).map(|_| act("Open", "open", "open"));
+    Some(Notice {
+        source: "Phone".into(),
+        title: if b.count == 1 || b.done == 1 { cut(&b.name, 120) } else { files(if b.done > 0 { b.done } else { b.count }) },
+        text: Some(text),
+        icon: path.filter(|p| b.done == 1 && b.bytes < 30_000_000 && shows(p)).map(|p| Mark::Picture(p.display().to_string())).or_else(|| glyph(if b.trouble.is_some() { "warning" } else { "phone" })),
+        time: b.over.unwrap_or_default(),
+        group: None,
+        show: Show::Card,
+        buttons: open.into_iter().chain(path.map(|_| act("Show in folder", "folder", "show"))).collect(),
+        action: None,
+        leads: None,
+        dismiss: Action::with("hide", json!({ "id": b.id })),
+    })
+}
+/// Whether the bar can draw it.
+fn shows(p: &Path) -> bool {
+    let ending = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    on_drive(p) && p.as_os_str().len() < 500 && ["jpg", "jpeg", "png", "webp", "gif", "bmp"].contains(&ending.as_str())
+}
+
 pub fn items(s: &Inner, now: u64) -> Items {
     let mut all = Items::new();
     let mut notes: Vec<&str> = Vec::new();
@@ -158,9 +230,18 @@ pub fn items(s: &Inner, now: u64) -> Items {
     all.insert(ISLAND.into(), Item::Island(Island { label: "Phone".into(), parts: vec![mark], open: Some(PANEL.into()), action: None }));
     all.insert(PANEL.into(), Item::Panel(Panel { title: "Phone".into(), parts }));
 
+    for (busy, b) in s.desk.parcels.batches() {
+        if !busy {
+            all.extend(outcome(b).map(|n| (format!("n-{}", b.id), Item::Notice(n))));
+        } else if b.shown {
+            all.insert(format!("files-{}", b.way.word()), Item::Activity(activity(b)));
+        }
+    }
+    let ours = all.values().filter(|i| matches!(i, Item::Notice(_))).count();
+
     let mut held: Vec<&Held> = s.desk.notices().filter(|h| !(s.no_gmail && h.notice.package == "com.google.android.gm")).collect();
     held.sort_by_key(|h| std::cmp::Reverse(h.notice.time));
-    let mut shown: Vec<(&Held, Notice)> = held.into_iter().take(MAX_NOTICES).map(|h| (h, notice(h))).collect();
+    let mut shown: Vec<(&Held, Notice)> = held.into_iter().take(MAX_NOTICES - ours).map(|h| (h, notice(h))).collect();
     let size = |v: &dyn Fn() -> serde_json::Result<Vec<u8>>| v().map_or(0, |b| b.len() + 200);
     let mut room = MOST.saturating_sub(shown.iter().map(|(_, n)| size(&|| serde_json::to_vec(n))).sum());
     // The newest first: they are the ones to be answered.

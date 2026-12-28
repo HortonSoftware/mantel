@@ -2,8 +2,9 @@
 
 use crate::alarm::Network;
 use crate::desk::Fate;
-use crate::engine::Engine;
-use crate::{clip, lock, out, show, window, ID};
+use crate::engine::{Core, Engine, Tools};
+use crate::parcels::Way;
+use crate::{lock, out, show, window, ID};
 use mantel_protocol::message::{code, ItemRef, Stop};
 use mantel_protocol::*;
 use std::error::Error;
@@ -41,20 +42,45 @@ fn told(reply: Reply) -> crate::desk::Tell {
     })
 }
 
+/// The other modules.
+struct Through(Connection);
+impl Core for Through {
+    fn call(&self, call: Call, done: Box<dyn FnOnce(Outcome) + Send>) {
+        let mut done = Some(done);
+        self.0.call_then(call, move |u| {
+            if let (Update::Done(o), Some(done)) = (u, done.take()) {
+                done(o);
+            }
+        });
+    }
+    fn listen(&self, topics: &[&str], on: bool) {
+        topics.iter().for_each(|t| if on { self.0.subscribe(t) } else { self.0.unsubscribe(t) });
+    }
+}
+
 /// `from` is what Core says about who asks. What speaks for the person, gives away what they copied, or opens a page takes a press in
 /// the bar or of a shortcut; no other module and no script may do it.
 pub fn may(command: &str, from: &str) -> bool {
-    !matches!(command, "answer" | "ring" | "send_clip" | "follow") || matches!(from, names::BAR | names::CORE)
+    let person = matches!(from, names::BAR | names::CORE);
+    match command {
+        "answer" | "ring" | "send_clip" | "follow" | "open" | "show" | "stop_files" => person,
+        // These have the button for it.
+        "send_file" => person || matches!(from, "library" | "capture" | "recording" | "menu" | "files"),
+        _ => true,
+    }
 }
 
 impl Handler for Side {
     fn started(&self, conn: &Connection) {
         conn.subscribe(names::LOOK);
         conn.subscribe(&names::settings_topic(ID));
+        self.engine.meets(Arc::new(Through(conn.clone())));
     }
     fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
         if topic == names::LOOK {
             self.window.look(Look::read(data));
+        } else if topic != names::settings_topic(ID) {
+            self.engine.topic(topic, data);
         } else {
             self.engine.no_gmail(data["no_gmail"] == true);
         }
@@ -78,6 +104,12 @@ impl Handler for Side {
             "ring" => return e.ring(true, answer(reply)),
             "stop_ring" => return e.ring(false, answer(reply)),
             "send_clip" => return e.send_clip(answer(reply)),
+            "send_file" => {
+                let paths = call.input["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str().map(Into::into)).collect();
+                return e.send_files(paths, answer(reply));
+            }
+            "open" | "show" => return answer(reply)(e.open_files(call.input["id"].as_str().unwrap_or_default(), call.command == "show")),
+            "stop_files" => e.stop_files(if call.input["way"] == "out" { Way::Out } else { Way::In }),
             "test" => e.test(true),
             "stop_test" => e.test(false),
             "record" => {
@@ -116,6 +148,7 @@ impl Handler for Side {
 
 /// The two threads of the engine. They end with the program.
 pub fn run_by(engine: &Arc<Engine>) {
+    engine.starts();
     let (a, b) = (engine.clone(), engine.clone());
     std::thread::spawn(move || a.look_after());
     std::thread::spawn(move || b.stay());
@@ -126,7 +159,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let launch = Launch::read(std::io::stdin())?;
     // Only the phone gets to see it.
     let name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into());
-    let engine = Arc::new(Engine::with_board(launch.data.clone().into(), name, Box::new(clip::Windows))?);
+    let data = std::path::PathBuf::from(launch.data.clone());
+    let tools = if std::env::var_os("MANTEL_TEST").is_some() { Tools::made_up(&data) } else { Tools::windows() };
+    let engine = Arc::new(Engine::with_tools(data, name, tools)?);
     let (over, wait) = channel();
     let stream = pipe::connect(&pipe::PipeName::named(&launch.pipe)?, SHORT)?;
     let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };

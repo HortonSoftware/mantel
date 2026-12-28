@@ -15,10 +15,11 @@ use mantel_kit::compose::Gfx;
 use mantel_kit::system::{prepare_thread, System};
 use mantel_kit::Key;
 use mantel_protocol::look::Look;
+use mantel_protocol::phone::MOST;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -50,6 +51,8 @@ pub trait Around {
     fn open(&self, address: &'static str);
     /// To the module Send Files.
     fn send(&self, paths: Vec<PathBuf>);
+    /// To the phone, with the module Phone.
+    fn to_phone(&self, paths: Vec<PathBuf>);
     /// The entries that are hidden from now on.
     fn hidden(&self, all: Vec<String>);
 }
@@ -82,11 +85,11 @@ struct Asked {
 }
 impl Asked {
     /// On a thread that may wait.
-    fn new(menu: u64, place: Arc<dyn Place>, what: What, at: (i32, i32), extended: bool, keys: bool, by: By) -> Asked {
+    fn new(menu: u64, place: Arc<dyn Place>, what: What, at: (i32, i32), extended: bool, keys: bool, by: By, phone: bool) -> Asked {
         // With many things the first one speaks for all.
         let path = what.items.first().map_or(what.folder.clone(), |i| what.folder.join(i)).path();
         let folder = what.items.len() == 1 && path.as_ref().is_some_and(|p| p.is_dir());
-        let things = Things { items: what.items.len(), real: path.is_some(), folder, send: false };
+        let things = Things { items: what.items.len(), real: path.is_some(), folder, send: false, phone: phone && what.items.len() <= MOST && what.only_files() };
         Asked { menu, view: place.looks(), site: place.site(), place, what, at, extended, keys, by, things }
     }
 }
@@ -118,6 +121,8 @@ enum Note {
 pub struct Door {
     to: Sender<Note>,
     window: isize,
+    /// A phone is there that takes files. Known here already, so that no menu waits for Core.
+    phone: Arc<AtomicBool>,
 }
 impl Door {
     fn put(&self, n: Note) {
@@ -131,7 +136,7 @@ impl Door {
         // Counted apart from those of the hook.
         static LAST: AtomicU64 = AtomicU64::new(ASKED);
         let (door, menu) = (self.clone(), LAST.fetch_add(1, Relaxed) + 1);
-        away(move || door.put(Note::Begin(Box::new(Asked::new(menu, w.place, w.what, w.at, w.extended, false, By::Asked(Some(w.done)))))));
+        away(move || door.put(Note::Begin(Box::new(Asked::new(menu, w.place, w.what, w.at, w.extended, false, By::Asked(Some(w.done)), door.phone.load(Relaxed))))));
     }
     pub fn look(&self, l: Option<Look>) {
         self.put(Note::Look(l));
@@ -141,6 +146,9 @@ impl Door {
     }
     pub fn can_send(&self, yes: bool) {
         self.put(Note::CanSend(yes));
+    }
+    pub fn can_phone(&self, yes: bool) {
+        self.phone.store(yes, Relaxed);
     }
     /// As if the mouse had done it. For tests, which may not touch the real one.
     pub fn play(&self, w: Word) {
@@ -152,7 +160,7 @@ impl Door {
 }
 impl Hears for Door {
     fn found(&self, f: Found) {
-        self.put(Note::Begin(Box::new(Asked::new(f.menu, f.place, f.what, f.at, f.extended, f.keys, By::Hook))));
+        self.put(Note::Begin(Box::new(Asked::new(f.menu, f.place, f.what, f.at, f.extended, f.keys, By::Hook, self.phone.load(Relaxed)))));
     }
     fn show(&self, menu: u64) {
         self.put(Note::Show(menu));
@@ -271,7 +279,7 @@ impl Desk {
             CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED, c.lpszClassName, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(c.hInstance), None)?
         };
         let (to, notes) = channel();
-        let door = Door { to, window: window.0 as isize };
+        let door = Door { to, window: window.0 as isize, phone: Arc::default() };
         let d = door.clone();
         let keeper = Keeper::new(setup.program.clone(), setup.env.clone(), things(&setup.folder), Arc::new(move |id, say| d.put(Note::Said(id, say))));
         let system = System::new()?;
@@ -656,6 +664,10 @@ impl Desk {
                 Own::Send => {
                     self.close(true);
                     self.setup.around.send(what.paths());
+                }
+                Own::ToPhone => {
+                    self.close(true);
+                    self.setup.around.to_phone(what.paths());
                 }
                 Own::CopyPath => {
                     self.close(true);

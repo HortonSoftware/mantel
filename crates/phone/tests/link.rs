@@ -1,127 +1,18 @@
 //! The whole PC side but for the window, with a made-up phone on 127.0.0.1.
 
+mod common;
+
+use common::{boat, until, Folder, Phone, T};
 use mantel_phone::clip::{Board, Clip, Memory};
 use mantel_phone::desk::Fate;
-use mantel_phone::engine::Engine;
-use mantel_phone::keep::{hex, unhex, Identity};
+use mantel_phone::engine::{Engine, Tools};
+use mantel_phone::keep::{hex, unhex};
 use mantel_phone::pair::{code, commit, pair, No};
-use mantel_phone::talk::{Act, How, Notice, Say, State, Went, VERSION};
+use mantel_phone::talk::{Act, How, Say, State, Went, VERSION};
 use mantel_phone::{module, tls};
-use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, UnixTime};
-use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, ServerConnection, SignatureScheme, StreamOwned};
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::io::BufRead;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-#[derive(Debug)]
-struct Anybody;
-#[allow(deprecated)]
-fn provider() -> rustls::crypto::CryptoProvider {
-    rustls::crypto::ring::default_provider()
-}
-impl ClientCertVerifier for Anybody {
-    fn root_hint_subjects(&self) -> &[DistinguishedName] {
-        &[]
-    }
-    fn verify_client_cert(&self, _: &CertificateDer, _: &[CertificateDer], _: UnixTime) -> Result<ClientCertVerified, rustls::Error> {
-        Ok(ClientCertVerified::assertion())
-    }
-    fn verify_tls12_signature(&self, _: &[u8], _: &CertificateDer, _: &DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        unreachable!()
-    }
-    fn verify_tls13_signature(&self, m: &[u8], c: &CertificateDer, d: &DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(m, c, d, &provider().signature_verification_algorithms)
-    }
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        provider().signature_verification_algorithms.supported_schemes()
-    }
-}
-
-struct Phone {
-    us: Identity,
-    door: TcpListener,
-}
-struct Line(BufReader<StreamOwned<ServerConnection, TcpStream>>);
-
-impl Phone {
-    fn new() -> Self {
-        Self { us: tls::identity().unwrap(), door: TcpListener::bind("127.0.0.1:0").unwrap() }
-    }
-    fn address(&self) -> String {
-        self.door.local_addr().unwrap().to_string()
-    }
-    /// The next call.
-    fn answer(&self) -> Line {
-        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.us.key.clone()));
-        let config = ServerConfig::builder_with_provider(Arc::new(provider()))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .unwrap()
-            .with_client_cert_verifier(Arc::new(Anybody))
-            .with_single_cert(vec![self.us.certificate.clone().into()], key)
-            .unwrap();
-        let (tcp, _) = self.door.accept().unwrap();
-        tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        Line(BufReader::new(StreamOwned::new(ServerConnection::new(Arc::new(config)).unwrap(), tcp)))
-    }
-}
-impl Line {
-    fn hear(&mut self) -> Option<Say> {
-        let mut l = String::new();
-        self.0.read_line(&mut l).ok().filter(|n| *n > 0)?;
-        Some(serde_json::from_str(&l).unwrap())
-    }
-    fn say(&mut self, s: &Say) {
-        let to = self.0.get_mut();
-        to.write_all((serde_json::to_string(s).unwrap() + "\n").as_bytes()).unwrap();
-        to.flush().unwrap();
-    }
-    fn print(&self) -> [u8; 32] {
-        unhex(&tls::print(&self.0.get_ref().conn.peer_certificates().unwrap()[0])).unwrap()
-    }
-    fn greet(&mut self, notices: Vec<Notice>) {
-        let Some(Say::Hello { version: VERSION, .. }) = self.hear() else { panic!() };
-        self.say(&Say::Hello {
-            version: VERSION,
-            name: "Made-up phone".into(),
-            seen: None,
-            addresses: vec![],
-            access: Some(true),
-            unrestricted: Some(true),
-            can: ["answer", "ring", "clip"].map(String::from).into(),
-            life: Some("one".into()),
-        });
-        self.say(&Say::All { notices });
-    }
-}
-
-struct Folder(PathBuf);
-impl Folder {
-    fn new(name: &str) -> Self {
-        let f = std::env::temp_dir().join(format!("mantel-phone-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&f).unwrap();
-        Self(f)
-    }
-}
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn until(what: &str, f: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !f() {
-        assert!(start.elapsed() < Duration::from_secs(20), "{what}: it did not happen");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-fn boat(stamp: u64) -> Notice {
-    serde_json::from_value(serde_json::json!({ "id": "b0a7", "app": "Mail", "package": "example.mail", "title": "Boat", "time": stamp, "stamp": stamp, "dismissable": true })).unwrap()
-}
-const T: u64 = 1_790_000_000_000;
 
 /// What the phone does while it is paired. `lie`: it says another number than the one it was bound to, as somebody in between would.
 fn pairs(phone: &Phone, lie: bool, word: Say) -> String {
@@ -295,7 +186,7 @@ fn what_was_not_sent_outlives_the_pairing() {
     }
     let folder = Folder::new("outlives");
     let board = Arc::new(Memory::default());
-    let engine = Engine::with_board(folder.0.clone(), "PC".into(), Box::new(Shared(board.clone()))).unwrap();
+    let engine = Engine::with_tools(folder.0.clone(), "PC".into(), Tools { board: Box::new(Shared(board.clone())), ..Tools::made_up(&folder.0) }).unwrap();
     let mut chat = boat(T);
     chat.acts = vec![Act { id: "to-robin".into(), label: "Reply".into(), text: true }];
     engine.change(|s| {
@@ -317,6 +208,36 @@ fn what_was_not_sent_outlives_the_pairing() {
     assert!(left.len() == 1 && left[0].text.starts_with("Perhaps sent: The boat"));
     assert_eq!(answer(&left[0].id, &left[0].acts[0].id, None).try_recv(), Ok(Fate::Done));
     assert_eq!(board.read().unwrap().text, long);
+}
+
+/// Whoever sends a file looks after every piece whether the phone has said something. A line that has ended says so once and for all.
+#[test]
+fn a_line_that_has_ended_is_not_asked_for_ever() {
+    let phone = Phone::new();
+    let us = tls::identity().unwrap();
+    for ours in [false, true] {
+        let (address, print) = (phone.address().parse().unwrap(), tls::print(&phone.us.certificate));
+        let wire = std::thread::scope(|s| {
+            let wire = s.spawn(|| tls::Wire::open(address, Duration::from_secs(5), &us, Some(&print)).unwrap());
+            let mut line = phone.answer();
+            line.say(&Say::Go);
+            let wire = wire.join().unwrap();
+            assert_eq!(wire.hear(), Ok(Say::Go));
+            assert!(!wire.said());
+            // Without a word of TLS, as when an app is ended.
+            line.0.get_ref().sock.shutdown(std::net::Shutdown::Both).unwrap();
+            wire
+        });
+        if ours {
+            wire.close();
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let first = (0..200).any(|_| wire.said() || std::thread::sleep(Duration::from_millis(5)) != ());
+            tell.send((first, wire.said(), wire.hear().is_err())).unwrap();
+        });
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok((true, true, true)), "closed by us: {ours}");
+    }
 }
 
 #[test]

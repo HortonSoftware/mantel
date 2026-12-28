@@ -803,6 +803,7 @@ impl Page {
             Verb::New => ("New folder", "plus", "Ctrl+Shift+N"),
             Verb::Undo => (undo, "undo", "Ctrl+Z"),
             Verb::CopyPath => ("Copy path", "link", if inside { "" } else { "Ctrl+Shift+C" }),
+            Verb::Phone => ("Send to phone", "phone", ""),
             Verb::Show => (if inside { "Open in Explorer" } else { "Show in Explorer" }, "folder", ""),
             Verb::Terminal => ("Open in terminal", "window", ""),
             Verb::Hidden => ("Hidden files", "", "Ctrl+H"),

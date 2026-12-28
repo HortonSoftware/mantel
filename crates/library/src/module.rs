@@ -10,6 +10,7 @@ use mantel_protocol::files::{self, FileKind, Files, ListInput, OfFile};
 use mantel_protocol::item::*;
 use mantel_protocol::message::{code, ItemRef, Stop};
 use mantel_protocol::names::{self, ModuleInput, ModuleState, SearchInput};
+use mantel_protocol::phone::ToPhone;
 use mantel_protocol::pipe::{connect, PipeName};
 use mantel_protocol::*;
 use std::collections::HashSet;
@@ -86,6 +87,7 @@ pub fn offers(m: &Manifest) -> Option<(Can, bool)> {
 /// Everything there is besides the window.
 pub struct Side {
     pub shared: Arc<Shared>,
+    phone: ToPhone,
     hub: Hub,
     conn: Mutex<Option<Connection>>,
     /// The modules that run, by what Core said last.
@@ -96,7 +98,8 @@ pub struct Side {
 
 impl Side {
     pub fn new(over: Sender<()>) -> Arc<Side> {
-        let side = Arc::new_cyclic(|me| Side { shared: Arc::default(), hub: Hub::new(), conn: Mutex::new(None), on: Mutex::default(), over: Mutex::new(over), me: me.clone() });
+        let side =
+            Arc::new_cyclic(|me| Side { shared: Arc::default(), phone: ToPhone::default(), hub: Hub::new(), conn: Mutex::new(None), on: Mutex::default(), over: Mutex::new(over), me: me.clone() });
         side.publish();
         side
     }
@@ -243,6 +246,17 @@ impl Hands for Side {
             self.trouble(format!("Not copied: {}", e.message()));
         }
     }
+    fn phone_takes(&self, files: usize) -> bool {
+        self.phone.takes(files)
+    }
+    fn to_phone(&self, paths: Vec<PathBuf>) {
+        let me = self.me.clone();
+        self.phone.send(&paths, move |o| {
+            if let (Some(why), Some(side)) = (said(&o), me.upgrade()) {
+                side.trouble(format!("Not sent: {why}"));
+            }
+        });
+    }
     fn delete(&self, all: Vec<Arc<Entry>>) {
         let batch = Arc::new(Mutex::new(Batch::new(all.len())));
         for e in all {
@@ -317,7 +331,10 @@ impl Handler for Side {
         conn.subscribe(names::LOOK);
         conn.subscribe(names::MODULES);
     }
-    fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+    fn changed(&self, conn: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+        if self.phone.changed(conn, topic, data) {
+            self.shared.repaint();
+        }
         match topic {
             names::LOOK => self.shared.look(Look::read(data)),
             names::MODULES => self.modules(data),
@@ -327,6 +344,11 @@ impl Handler for Side {
                     Side::changed(self);
                 }
             }
+        }
+    }
+    fn topic_closed(&self, _: &Connection, topic: &str, _: &str, _: &str) {
+        if self.phone.closed(topic) {
+            self.shared.repaint();
         }
     }
     fn call(&self, _: &Connection, call: Call, reply: Reply) {
@@ -456,6 +478,7 @@ mod tests {
                         Outcome::ok(Value::Null)
                     }
                 }
+                "send_file" => Outcome::failed("full", "The phone is full."),
                 _ => Outcome::ok(Value::Null),
             });
         }
@@ -533,6 +556,21 @@ mod tests {
         assert_eq!(all().iter().map(|e| e.file.id).collect::<Vec<_>>(), [4, 2], "what is still there stays");
         assert!(lock(&core.asked).iter().filter(|c| c.command == files::DELETE).all(|c| c.confirmed && c.to == "capture"));
         assert_eq!(Batch::new(1).done(&Outcome::denied("No.")), (false, Some("Not deleted: No.".into())));
+    }
+    #[test]
+    fn files_go_to_the_phone_while_it_is_there_and_a_failure_is_said() {
+        let (side, core, _here, _there) = both(3);
+        core.hub.set("phone/ready", json!({ "files": true })).unwrap();
+        let paths = || vec![PathBuf::from(r"C:\Pictures\harbour.png")];
+        side.to_phone(paths());
+        assert_eq!(lock(&side.shared.model).trouble.as_deref(), Some("Not sent: The phone is not there."));
+        core.hub.set(names::MODULES, json!({ "phone": { "state": "on", "name": "Phone", "version": "1" } })).unwrap();
+        until("a phone", || side.phone.there());
+        side.to_phone(paths());
+        until("said", || lock(&side.shared.model).trouble.as_deref() == Some("Not sent: The phone is full."));
+        let asked = lock(&core.asked);
+        let call = asked.iter().find(|c| c.command == "send_file").unwrap();
+        assert_eq!((call.to.as_str(), &call.input), ("phone", &json!({ "paths": [r"C:\Pictures\harbour.png"] })));
     }
     #[test]
     fn search_finds_old_files_that_no_topic_holds() {

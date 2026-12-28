@@ -204,7 +204,7 @@ fn bar(to: &Path, store: &Store, last: u64) {
         ("no-card", Face { no_card: true, settings: on, ..Face::default() }),
     ];
     for (name, f) in states {
-        let v = json!({ "id": "recording", "name": "Recording", "items": items(&f, store) });
+        let v = json!({ "id": "recording", "name": "Recording", "items": items(&f, store, true) });
         std::fs::write(to.join(format!("items-{name}.json")), v.to_string()).expect("it can be written");
     }
 }

@@ -25,4 +25,6 @@ This takes one picture without Core and changes no settings. Saved pictures go t
 - What is hidden is drawn from a coarse grid of averages, in both styles, and only that reaches the file. The cells grow with the area, so that one letter as high as the area leaves no shape. An area far larger than its letters, or one pulled over only a part of them, says nothing about their size. For something short, such as a code of a few digits, a filled part or a crop is safer: someone who knows the letters could try out what gives the same averages.
 - Pictures are PNG files in the data folder of the module. `index.json` beside them is made again from the files if it is lost. `thumbs` has a small JPEG file of each. Others, such as the [library](LIBRARY.md), read them as [the protocol](PROTOCOL.md#files) says.
 
+The panel in the bar has the last picture, to copy, show in its folder, delete, and send to the phone while a [phone](PHONE.md) is there that takes files.
+
 The shortcut is Win+Shift+S, instead of the Snipping Tool, while capture is on. Core takes it from Windows in [a way of its own](CORE.md#winshifts). The person can choose others in the settings; whoever has done so keeps them.

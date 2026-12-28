@@ -60,6 +60,9 @@ pub trait Hands: Send + Sync {
     /// In Explorer: what is `inside` of it, or itself among its neighbours.
     fn show(&self, path: PathBuf, inside: bool, tell: Tell);
     fn terminal(&self, folder: PathBuf, tell: Tell);
+    /// Whether a phone is there that takes so many files.
+    fn phone_takes(&self, files: usize) -> bool;
+    fn to_phone(&self, files: Vec<PathBuf>, tell: Tell);
     fn drag(&self, window: Handle, folder: &Path, items: &[Item]) -> Result<(), String>;
     /// Another window.
     fn window(&self, place: Place);
@@ -113,6 +116,7 @@ pub enum Verb {
     Copy,
     Paste,
     CopyPath,
+    Phone,
     Rename,
     Delete,
     New,
@@ -970,6 +974,7 @@ impl Page {
             Of::Chosen => {
                 let rows = self.picked_rows();
                 let one = if let [i] = rows[..] { Some(self.shown.item(i)) } else { None };
+                let files = rows.iter().all(|i| !self.shown.item(*i).folder);
                 let (one, folder) = (one.is_some(), one.is_some_and(|i| i.folder));
                 let all = [
                     (Verb::Open, true),
@@ -978,6 +983,7 @@ impl Page {
                     (Verb::Copy, true),
                     (Verb::Paste, folder && change && pastes),
                     (Verb::CopyPath, true),
+                    (Verb::Phone, files && self.hands.phone_takes(rows.len())),
                     (Verb::Rename, one && change),
                     (Verb::Delete, change),
                     (Verb::Show, one),
@@ -1024,7 +1030,7 @@ impl Page {
             }
             return;
         };
-        if matches!(v, Verb::Cut | Verb::Copy | Verb::CopyPath | Verb::Show | Verb::Terminal) && !self.can_leave(paths.iter()) {
+        if matches!(v, Verb::Cut | Verb::Copy | Verb::CopyPath | Verb::Phone | Verb::Show | Verb::Terminal) && !self.can_leave(paths.iter()) {
             return;
         }
         match v {
@@ -1058,6 +1064,7 @@ impl Page {
                 }
                 self.said(self.hands.copy_text(self.window, &text));
             }
+            Verb::Phone => self.hands.to_phone(paths, self.tell.clone()),
             Verb::Show => self.hands.show(first, of != Of::Chosen, self.tell.clone()),
             Verb::Terminal => self.hands.terminal(first, self.tell.clone()),
             Verb::Hidden => self.hidden(),

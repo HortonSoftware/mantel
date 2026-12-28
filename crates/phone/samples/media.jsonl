@@ -1,0 +1,47 @@
+{"about": "What plays on the PC and its volume, only while the phone looks, and presses for it."}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"], "life": "one"}}
+{"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
+{"on": "pc", "do": {"plays": {"app": "Player", "title": "Harbour", "artist": "The Gulls", "playing": true, "position": 61000, "length": 183000, "next": true, "prev": true, "seek": true, "cover": "/9j/2Q=="}}}
+{"on": "phone", "do": {"watch": {"media": true, "pc": false}}}
+{"phone": {"kind": "watch", "media": true, "pc": false}}
+{"on": "pc", "do": {"asked": [{"look": {"media": true, "pc": false}}]}}
+{"on": "pc", "do": {"plays": {"app": "Player", "title": "Harbour", "artist": "The Gulls", "playing": true, "position": 61000, "length": 183000, "next": true, "prev": true, "seek": true, "cover": "/9j/2Q=="}}}
+{"pc": {"kind": "playing", "id": "937ed238744c416eaf2024b5", "title": "Harbour", "artist": "The Gulls", "app": "Player", "playing": true, "position": 61000, "length": 183000, "next": true, "prev": true, "seek": true, "cover": true}}
+{"phone": {"kind": "cover", "id": "937ed238744c416eaf2024b5"}}
+{"pc": {"kind": "cover", "id": "937ed238744c416eaf2024b5", "jpeg": "/9j/2Q=="}}
+{"on": "pc", "do": {"volume": {"level": 0.4, "muted": false}}}
+{"pc": {"kind": "volume", "level": 0.4, "muted": false}}
+{"on": "phone", "do": {"press": {"what": "toggle"}}}
+{"phone": {"kind": "press", "n": 1, "what": "toggle"}}
+{"on": "pc", "do": {"asked": [{"press": "toggle"}], "wait": 2000}}
+{"on": "pc", "do": {"plays": {"app": "Player", "title": "Harbour", "artist": "The Gulls", "playing": false, "position": 63000, "length": 183000, "next": true, "prev": true, "seek": true, "cover": "/9j/2Q=="}}}
+{"pc": {"kind": "playing", "id": "937ed238744c416eaf2024b5", "title": "Harbour", "artist": "The Gulls", "app": "Player", "playing": false, "position": 63000, "length": 183000, "next": true, "prev": true, "seek": true, "cover": true}}
+{"on": "phone", "do": {"press": {"what": "volume", "value": 0.5}}}
+{"phone": {"kind": "press", "n": 2, "what": "volume", "value": 0.5}}
+{"on": "pc", "do": {"asked": [{"press": "volume", "value": 0.5}]}}
+{"on": "pc", "do": {"volume": {"level": 0.5, "muted": false}}}
+{"pc": {"kind": "volume", "level": 0.5, "muted": false}}
+{"on": "pc", "do": {"volume": {"level": 0.5, "muted": false}}}
+{"on": "phone", "do": {"press": {"what": "seek", "value": 90000}}}
+{"phone": {"kind": "press", "n": 3, "what": "seek", "value": 90000}}
+{"on": "pc", "do": {"asked": [{"press": "seek", "value": 90000.0}]}}
+{"on": "pc", "do": {"plays": {"app": "Player", "title": "Second pier", "artist": "The Gulls", "playing": true, "position": 0, "length": 200000, "next": true, "prev": true, "seek": true}, "wait": 5000}}
+{"pc": {"kind": "playing", "id": "0fd67e1ca28336e8c061ae76", "title": "Second pier", "artist": "The Gulls", "app": "Player", "playing": true, "position": 0, "length": 200000, "next": true, "prev": true, "seek": true, "cover": false}}
+{"on": "pc", "do": {"plays": {"app": "Player", "title": "Second pier", "artist": "The Gulls", "playing": true, "position": 5200, "length": 200000, "next": true, "prev": true, "seek": true}}}
+{"on": "pc", "do": {"plays": null}}
+{"pc": {"kind": "playing"}}
+{"cut": "both ways"}
+{"on": "pc", "do": {"asked": [{"look": {"media": false, "pc": false}}], "wait": 60000}}
+{"on": "pc", "do": {"plays": {"app": "Player", "title": "Second pier", "artist": "The Gulls", "playing": true, "position": 0, "length": 200000, "next": true, "prev": true, "seek": true}}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 1, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
+{"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": false, "unrestricted": true, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"], "life": "one"}}
+{"phone": {"kind": "record", "lines": [{"n": 2, "at": 1790000007000, "what": "down", "state": "awake"}, {"n": 3, "at": 1790000067000, "what": "up", "state": "awake"}]}}
+{"phone": {"kind": "watch", "media": true, "pc": false}}
+{"on": "pc", "do": {"asked": [{"look": {"media": true, "pc": false}}]}}
+{"on": "pc", "do": {"plays": {"app": "Player", "title": "Second pier", "artist": "The Gulls", "playing": true, "position": 0, "length": 200000, "next": true, "prev": true, "seek": true}}}
+{"pc": {"kind": "playing", "id": "0fd67e1ca28336e8c061ae76", "title": "Second pier", "artist": "The Gulls", "app": "Player", "playing": true, "position": 0, "length": 200000, "next": true, "prev": true, "seek": true, "cover": false}}
+{"on": "phone", "do": {"watch": {"media": false, "pc": false}}}
+{"phone": {"kind": "watch", "media": false, "pc": false}}
+{"on": "pc", "do": {"asked": [{"look": {"media": false, "pc": false}}]}}
+{"on": "pc", "do": {"volume": {"level": 1.0, "muted": true}}}

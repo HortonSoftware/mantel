@@ -7,6 +7,7 @@ use crate::work::Work;
 use mantel_kit::compose::Gfx;
 use mantel_kit::window::{prepare_process, run, Handle, Options, Window};
 use mantel_kit::{system, Key};
+use mantel_protocol::phone::ToPhone;
 use mantel_protocol::Look;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -54,6 +55,7 @@ pub struct Cut {
 /// What all windows share.
 pub struct Shared {
     pub parts: Parts,
+    pub phone: ToPhone,
     look: Mutex<Option<Look>>,
     kept: Mutex<Kept>,
     /// Where that is written. Held while it is.
@@ -70,7 +72,7 @@ impl Shared {
         let told = all.clone();
         let parts = make(Arc::new(move || lock(&told.0).iter().for_each(|s| s.repaint())));
         let kept = file.as_deref().map_or_else(Kept::default, Kept::read);
-        Arc::new(Shared { parts, look: Mutex::new(None), kept: Mutex::new(kept), file: Mutex::new(file), cut: Mutex::default(), pulling: AtomicBool::new(false), all })
+        Arc::new(Shared { parts, phone: ToPhone::default(), look: Mutex::new(None), kept: Mutex::new(kept), file: Mutex::new(file), cut: Mutex::default(), pulling: AtomicBool::new(false), all })
     }
     pub fn kept(&self) -> Kept {
         *lock(&self.kept)

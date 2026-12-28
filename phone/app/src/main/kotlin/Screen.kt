@@ -2,139 +2,185 @@ package app.mantel.phone
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.Activity
+import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.Icon
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
-import android.view.Gravity
-import android.view.View
-import android.view.WindowInsets
+import android.util.Size
+import android.view.KeyEvent
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.content.FileProvider
 import app.mantel.phone.link.Pairing
+import app.mantel.phone.link.Remote
+import app.mantel.phone.link.Shot
+import app.mantel.phone.link.Transfer
+import java.io.File
+import java.util.concurrent.Executors
 
-/** What is still missing, the pairing, and whether the PC is there. A step that is done is not shown any more. */
-class Screen : Activity() {
+/** The app itself. What it shows is in [Model], how it looks in [App]. */
+class Screen : ComponentActivity(), Host {
     private val mantel get() = application as Mantel
-    private lateinit var list: LinearLayout
+    private lateinit var model: Model
     private var asked = 0L
+    private val reading = Executors.newFixedThreadPool(3)
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply { addView(list); clipToPadding = false }
-        scroll.setOnApplyWindowInsetsListener { v, i ->
-            val s = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            v.setPadding(s.left + dp(24), s.top + dp(24), s.right + dp(24), s.bottom + dp(24))
-            WindowInsets.CONSUMED
-        }
-        setContentView(scroll)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        model = Model(this)
+        if (savedInstanceState == null) go(intent)
+        setContent { Theme { App(model) } }
     }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); go(intent) }
+    private fun go(i: Intent) { if (i.action == HERE) { model.open = null; model.page = Page.Here } }
     override fun onResume() {
         super.onResume()
         mantel.screen = ::show
         mantel.settle()
+        mantel.watch()
         // Somebody looks, so what is said here should be true.
         mantel.loop.run { it.check() }
+        mantel.work.execute { runCatching { mantel.keep.clear() } }
         show()
+        model.front(true)
     }
     override fun onPause() {
         mantel.screen = null
+        mantel.watch()
+        model.front(false)
         super.onPause()
     }
-
+    override fun onDestroy() { reading.shutdown(); super.onDestroy() }
     private fun show() {
-        list.removeAllViews()
-        val pairing = mantel.door?.pairing ?: Pairing.Off
-        val busy = pairing is Pairing.Waiting || pairing is Pairing.Compare || pairing is Pairing.Said
+        model.refresh()
+        val busy = model.link.pairing.let { it is Pairing.Waiting || it is Pairing.Compare || it is Pairing.Said }
         window.run { if (busy) addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-        val pin = mantel.pins.read()
-        val pc = mantel.loop.desk.pc
-        text("Mantel", 28f)
-        when (pairing) {
-            Pairing.Waiting -> {
-                text("Waiting for the PC")
-                addresses()
-                button("Cancel") { mantel.door?.say(false) }
-                return
-            }
-            is Pairing.Compare -> {
-                if (pairing.code.isEmpty()) return text("Waiting for the PC")
-                text("Is this the code on ${pairing.name}?")
-                code(pairing.code)
-                button("Same") { mantel.door?.say(true) }
-                button("Not the same") { mantel.door?.say(false) }
-                return
-            }
-            is Pairing.Said -> {
-                text("Now on the PC")
-                code(pairing.code)
-                button("Cancel") { mantel.door?.say(false) }
-                return
-            }
-            Pairing.Failed -> text("Not paired. Try again.")
-            Pairing.Off -> {}
-        }
-        text(if (pc != null) "Connected to $pc" else if (pin != null) "Not connected to ${pin.name}" else "Not paired")
-        mantel.trouble?.let(::text)
-        if (pin != null && pc == null) addresses()
+    }
 
-        if (!mantel.mayListen()) button("Allow reading notifications") {
-            startActivity(
-                Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
-                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, Listener::class.java).flattenToString()),
-            )
+    /** The volume keys turn the PC, unless the phone has something to turn itself. */
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        if ((up || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && getSystemService(AudioManager::class.java).run { turns(isMusicActive, mode, model.link.ringing) }) {
+            // The end of a press belongs to its beginning, or Android would beep.
+            if (event.action == KeyEvent.ACTION_DOWN) { ours = model.key(up); if (ours) return true } else if (ours) return true
         }
-        if (Build.VERSION.SDK_INT >= 37 && !has(Manifest.permission.ACCESS_LOCAL_NETWORK)) button("Allow the home network") { ask(Manifest.permission.ACCESS_LOCAL_NETWORK) }
-        if (!mantel.unrestricted()) button("Allow working in the background") {
+        return super.dispatchKeyEvent(event)
+    }
+    private var ours = false
+
+    // What the screens need.
+
+    override val remote: Remote get() = mantel.remote
+    override val version: String by lazy { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }
+    override fun link(): Link {
+        val pc = mantel.loop.desk.pc
+        val pairing = mantel.door?.pairing ?: Pairing.Off
+        return Link(
+            pin = mantel.pins.read()?.name, pc = pc, pairing = pairing, addresses = if (pc == null) mantel.near() else emptyList(), trouble = mantel.trouble,
+            missing = buildList {
+                if (!mantel.mayListen()) add(Need.Listen)
+                if (Build.VERSION.SDK_INT >= 37 && !has(Manifest.permission.ACCESS_LOCAL_NETWORK)) add(Need.Network)
+                if (!mantel.unrestricted()) add(Need.Background)
+                if (!has(Manifest.permission.POST_NOTIFICATIONS)) add(Need.Notices)
+            },
+            ringing = mantel.loop.desk.ringing, media = mantel.prefs.media, keys = mantel.prefs.keys,
+        )
+    }
+    override fun run() = SystemClock.elapsedRealtime()
+    override fun now() = System.currentTimeMillis()
+    override fun ask(what: (Remote) -> Unit) = mantel.ask(what)
+    override fun main(what: () -> Unit) { mantel.main.post(what) }
+    override fun later(ms: Long, what: () -> Unit) { mantel.main.postDelayed(what, ms) }
+    override fun aside(what: () -> Unit) { runCatching { reading.execute(what) } }
+
+    override fun allow(n: Need) = when (n) {
+        Need.Listen -> startActivity(
+            Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, Listener::class.java).flattenToString()),
+        )
+        Need.Network -> ask(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        Need.Background -> {
             // The person installs this by hand, and without it the link sleeps when the phone does.
             @SuppressLint("BatteryLife")
             val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.fromParts("package", packageName, null))
             startActivity(i)
         }
-        if (!has(Manifest.permission.POST_NOTIFICATIONS)) button("Allow ringing and the test") { ask(Manifest.permission.POST_NOTIFICATIONS) }
-
-        if (mantel.loop.desk.ringing) button("Stop ringing") { mantel.loop.run { it.silence() } }
-        if (pc != null) button("Copy to the PC") { startActivity(Intent(this, GiveCopied::class.java)) }
-
-        if (pin == null) button("Pair") { mantel.pair() } else button("Forget ${pin.name}") { mantel.forget() }
+        Need.Notices -> ask(Manifest.permission.POST_NOTIFICATIONS)
     }
     private fun has(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
     private fun ask(permission: String) {
         asked = SystemClock.elapsedRealtime()
         requestPermissions(arrayOf(permission), 1)
     }
-    override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
-        super.onRequestPermissionsResult(code, permissions, results)
+    @Deprecated("The way with a contract needs a place for each permission")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        @Suppress("DEPRECATION")
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when {
-            results.firstOrNull() == PackageManager.PERMISSION_GRANTED -> if (permissions[0] == Manifest.permission.ACCESS_LOCAL_NETWORK) mantel.again()
+            grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED -> if (permissions[0] == Manifest.permission.ACCESS_LOCAL_NETWORK) mantel.again()
             // Android did not even ask, because the person said no before. Then only its settings help.
-            results.isNotEmpty() && SystemClock.elapsedRealtime() - asked < 400 ->
+            grantResults.isNotEmpty() && SystemClock.elapsedRealtime() - asked < 400 ->
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         }
         show()
     }
+    override fun pair() { mantel.pair() }
+    override fun same(yes: Boolean) { mantel.door?.say(yes) }
+    override fun forget() = mantel.forget()
+    override fun copy() = startActivity(Intent(this, GiveCopied::class.java))
+    override fun silence() = mantel.loop.run { it.silence() }
+    override fun media(on: Boolean) { mantel.prefs.media = on; mantel.changed() }
+    override fun keys(on: Boolean) { mantel.prefs.keys = on; mantel.changed() }
+    override fun tile(what: String) {
+        val (tile, label, icon) = when (what) {
+            "clip" -> Triple(ClipTile::class.java, R.string.clip, R.drawable.clip)
+            "lock" -> Triple(LockTile::class.java, R.string.lock, R.drawable.lock)
+            else -> Triple(CopyTile::class.java, R.string.tile, R.drawable.sign)
+        }
+        getSystemService(StatusBarManager::class.java).requestAddTileService(ComponentName(this, tile), getString(label), Icon.createWithResource(this, icon), mainExecutor) {
+            if (it == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) model.say("It is there already")
+        }
+    }
 
-    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
-    private fun add(v: View) = list.addView(v, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
-    private fun text(words: String) = text(words, 16f)
-    private fun text(words: String, size: Float) = add(TextView(this).apply { text = words; textSize = size; setTextIsSelectable(false) })
-    private fun code(digits: String) = add(
-        TextView(this).apply {
-            text = digits.chunked(3).joinToString(" ")
-            textSize = 44f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(24), 0, dp(24))
-        },
-    )
-    private fun addresses() = text(mantel.near().joinToString("\n").ifEmpty { "Not in a home or private network" }, 22f)
-    private fun button(words: String, press: () -> Unit) = add(Button(this).apply { text = words; isAllCaps = false; setOnClickListener { press() } })
+    override fun fetch(shot: Shot, look: Boolean, then: (Transfer) -> Unit) = mantel.fetch(shot, look, then)
+    override fun keep(where: String) { mantel.keep.save(where, Keep.ANY) }
+    override fun there(where: String) = !local(where) || File(Uri.parse(where).path.orEmpty()).exists()
+    override fun hold(where: Set<String>) { mantel.keep.held = where }
+    override fun share(where: List<Pair<String, Shot>>) {
+        val all = where.mapNotNull { (w, s) ->
+            val uri = Uri.parse(w)
+            val at = if (local(w)) runCatching { FileProvider.getUriForFile(this, "$packageName.looks", File(uri.path.orEmpty())) }.getOrNull() ?: return@mapNotNull null else uri
+            Saved(at, s.name, contentResolver.getType(at) ?: if (s.video) "video/*" else "image/*", s.bytes, s.time)
+        }
+        if (all.isEmpty()) model.say(why("gone")) else startActivity(Notes.share(all))
+    }
+    override fun saved() = mantel.keep.saved()
+    override fun small(s: Saved): Bitmap? = runCatching { contentResolver.loadThumbnail(s.uri, Size(256, 256), null) }.getOrNull()
+    override fun open(s: Saved) {
+        // The system does not say more about a file that nothing here can open.
+        runCatching { startActivity(Notes.view(s)) }.onFailure { model.say("No app here opens that") }
+    }
+    override fun picture(where: String): ImageBitmap? = runCatching {
+        fun read(o: BitmapFactory.Options) = contentResolver.openInputStream(Uri.parse(where))?.use { BitmapFactory.decodeStream(it, null, o) }
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        read(o)
+        read(BitmapFactory.Options().apply { inSampleSize = shrink(o.outWidth, o.outHeight) })?.asImageBitmap()
+    }.getOrNull()
+
+    companion object { const val HERE = "app.mantel.phone.HERE" }
 }

@@ -1,8 +1,11 @@
 //! What the phone shows and what was dismissed. Hears what is said and says what has to be done; it has no line, no clock and no
 //! disk, so recorded conversations can be played with it.
 
+use crate::parcels::{End, Go, Parcel, Parcels, Way};
+use crate::remote::{Heard, Remote};
 use crate::talk::*;
 use crate::when::{HOUR, MINUTE, SECOND};
+use mantel_protocol::Value;
 use std::collections::{BTreeMap, HashMap};
 
 /// Told how a dismissal ended, once.
@@ -46,6 +49,39 @@ pub enum Out {
         text: String,
         secret: bool,
     },
+    /// The phone looks at something else now, or not any more: see [`Desk::remote`].
+    Look,
+    /// The lane for small pictures: a new one, or none.
+    Browse(bool),
+    /// Of what plays.
+    Press {
+        what: String,
+        value: Option<f64>,
+    },
+    /// These three are answered with `did`, or with `shots`.
+    Do {
+        n: u64,
+        what: String,
+        id: Option<String>,
+    },
+    Remove {
+        n: u64,
+        key: String,
+    },
+    Shots {
+        n: u64,
+        before: Option<String>,
+        limit: usize,
+    },
+    /// It becomes a parcel with this number, or `did` says why not.
+    Fetch {
+        n: u64,
+        key: String,
+    },
+    /// Open a lane for this one. Then `ended` wants to know how it went.
+    Begin(Way, Parcel),
+    /// Close the lane with this id.
+    CloseLane(String),
     /// The phone does not answer any more, or not in our language.
     Close,
     /// The phone has ended the pairing.
@@ -135,6 +171,20 @@ pub struct Desk {
     pub ringing: bool,
     rings: Vec<(u64, Answer)>,
     clips: HashMap<u64, (u64, Answer)>,
+    /// What the phone sees of the PC.
+    pub remote: Remote,
+    pub parcels: Parcels,
+    /// The phone wants small pictures.
+    pub browsing: bool,
+    /// Counts the conversations, so that no answer goes to another one than the question came from.
+    pub round: u64,
+}
+fn told(go: Vec<Go>) -> impl Iterator<Item = Out> {
+    go.into_iter().map(|g| match g {
+        Go::Begin(way, p) => Out::Begin(way, p),
+        Go::Close(id) => Out::CloseLane(id),
+        Go::Say(s) => Out::Say(s),
+    })
 }
 
 fn note(at: At, what: What) -> Line {
@@ -171,7 +221,7 @@ impl Desk {
             addresses: Vec::new(),
             access: None,
             unrestricted: None,
-            can: [ANSWER, RING, CLIP].map(String::from).into(),
+            can: [ANSWER, RING, CLIP, MEDIA, DO, SHOTS, FILES].map(String::from).into(),
             life: None,
         }
     }
@@ -182,6 +232,7 @@ impl Desk {
             Say::Hello { version: VERSION, name, addresses, access, unrestricted, can, life, .. } => {
                 self.up = true;
                 self.closing = false;
+                self.round += 1;
                 (self.access, self.unrestricted, self.no_test) = (access, unrestricted, false);
                 (self.can, self.life) = (can, life.unwrap_or_default());
                 self.ask_after(at, &mut out);
@@ -244,6 +295,24 @@ impl Desk {
                 }
             }
             Say::Forget => out.push(Out::Forgotten),
+            Say::Watch { media, pc } => {
+                if (self.remote.media, self.remote.pc) != (media, pc) {
+                    self.remote.watch(media, pc);
+                    out.push(Out::Look);
+                }
+            }
+            Say::Press { what, value, .. } => out.push(Out::Press { what, value }),
+            Say::Cover { id, jpeg: None } => out.extend(self.remote.cover(&id).map(Out::Say)),
+            Say::Do { n, what, id } => out.push(Out::Do { n, what, id }),
+            Say::Remove { n, key } => out.push(Out::Remove { n, key }),
+            Say::Shots { n, before, limit, files: None, .. } => out.push(Out::Shots { n, before, limit: limit.unwrap_or(60).clamp(1, PAGE) }),
+            Say::Browse { on } => {
+                self.browsing = on;
+                out.push(Out::Browse(on));
+            }
+            Say::Fetch { n, key } => out.push(Out::Fetch { n, key }),
+            Say::Offer { id, name, mime, size } => out.extend(told(self.parcels.offer(Parcel { id, name, mime, size, ..Parcel::default() }, at))),
+            Say::Withdraw { id } => out.extend(told(self.parcels.withdrawn(&id, at))),
             _ => {}
         }
         out
@@ -400,7 +469,8 @@ impl Desk {
         }
         let mut ours = std::mem::take(&mut self.ours);
         ours.retain(|_, h| !h.notice.lines.is_empty());
-        *self = Self { ours, ..Self::new(self.seen) };
+        // The lanes still have to say that they have ended.
+        *self = Self { ours, round: self.round, parcels: std::mem::take(&mut self.parcels), remote: std::mem::take(&mut self.remote), ..Self::new(self.seen) };
     }
 
     /// Ring the phone, or stop it.
@@ -429,6 +499,64 @@ impl Desk {
         answer(Err(why));
         Vec::new()
     }
+    /// Files for the phone, looked at already.
+    pub fn send(&mut self, files: Vec<Parcel>, at: At) -> Result<Vec<Out>, &'static str> {
+        match () {
+            _ if !self.up => return Err(AWAY),
+            _ if !self.can(FILES) => return Err(OLD),
+            _ if files.len() > self.parcels.room(Way::Out) => return Err("Too many files wait for the phone already."),
+            _ => {}
+        }
+        Ok(files.into_iter().flat_map(|p| self.parcels.add(Way::Out, p, at)).collect::<Vec<_>>()).map(|go| told(go).collect())
+    }
+    /// What became of [`Out::Fetch`]. `round`: of the conversation in which it was asked for.
+    pub fn fetched(&mut self, round: u64, n: u64, file: Result<Parcel, Why>, at: At) -> Vec<Out> {
+        match file {
+            _ if !self.here(round) => Vec::new(),
+            Ok(_) if self.parcels.room(Way::Out) == 0 => self.did(round, n, Err(Why::Busy)),
+            Ok(p) => told(self.parcels.add(Way::Out, Parcel { n: Some(n), ..p }, at)).collect(),
+            Err(why) => self.did(round, n, Err(why)),
+        }
+    }
+    pub fn here(&self, round: u64) -> bool {
+        self.up && self.round == round
+    }
+    pub fn did(&self, round: u64, n: u64, how: Result<(), Why>) -> Vec<Out> {
+        let say = Out::Say(Say::Did { n, ok: how.is_ok(), why: how.err() });
+        self.here(round).then_some(say).into_iter().collect()
+    }
+    /// Of the app that is there.
+    pub fn life(&self) -> &str {
+        &self.life
+    }
+    pub fn shots(&self, round: u64, n: u64, files: Vec<Shot>, more: bool) -> Vec<Out> {
+        let say = Out::Say(Say::Shots { n, before: None, limit: None, files: Some(files), more: Some(more) });
+        self.here(round).then_some(say).into_iter().collect()
+    }
+    /// How a lane went.
+    pub fn ended(&mut self, way: Way, id: &str, end: End, at: At) -> Vec<Out> {
+        // Nobody has stopped it, and still it broke: that is a reason to ask whether the phone is there at all.
+        let broke = matches!(end, End::Not { why: Why::Away | Why::Failed, .. }) && self.parcels.wanted(way, id);
+        let mut out: Vec<Out> = told(self.parcels.ended(way, id, end, at)).collect();
+        if broke {
+            out.extend(self.check(at));
+        }
+        // With the line all this is known on the phone, and nobody would hear it.
+        out.retain(|o| self.up || !matches!(o, Out::Say(_)));
+        out
+    }
+    /// The person stops all that goes this way.
+    pub fn stop_files(&mut self, way: Way, at: At) -> Vec<Out> {
+        told(self.parcels.stop(way, at)).collect()
+    }
+    pub fn plays(&mut self, what: Heard, at: At) -> Vec<Out> {
+        self.remote.hear(what, at.run).map(Out::Say).into_iter().collect()
+    }
+    /// A topic of another module, while the phone looks.
+    pub fn topic(&mut self, topic: &str, data: &Value, sleeps: bool) -> Vec<Out> {
+        self.remote.topic(topic, data, sleeps).into_iter().map(Out::Say).collect()
+    }
+
     /// How `Out::Copy` went. `about`: some of it to be shown.
     pub fn copied(&mut self, n: u64, ok: bool, about: String, at: At) -> Vec<Out> {
         if ok {
@@ -457,7 +585,7 @@ impl Desk {
     /// The person dismisses one.
     pub fn hide(&mut self, id: &str, at: At, answer: Answer) -> Vec<Out> {
         let mut out = Vec::new();
-        if self.ours.remove(id).is_some() {
+        if self.ours.remove(id).is_some() || self.parcels.hide(id) {
             answer(Ok(()));
             return out;
         }
@@ -523,6 +651,7 @@ impl Desk {
             self.closing = true;
             out.push(Out::Close);
         }
+        self.parcels.tick(at);
         self.test.take_if(|t| t.until <= now);
         if let Some(t) = self.test.filter(|t| t.next <= now) {
             // From now, not from when it was due: a PC that slept does not do all of them at once.
@@ -544,7 +673,7 @@ impl Desk {
     /// When `tick` has something to do again.
     pub fn due(&self) -> Option<u64> {
         let silence = self.silences().chain(self.ping.map(|p| p.1)).filter(|_| !self.closing);
-        silence.chain(self.sends.values().filter_map(|s| s.until)).chain(self.records.iter().map(|r| r.0)).chain(self.test.iter().flat_map(|t| [t.next, t.until])).min()
+        silence.chain(self.sends.values().filter_map(|s| s.until)).chain(self.records.iter().map(|r| r.0)).chain(self.test.iter().flat_map(|t| [t.next, t.until])).chain(self.parcels.due()).min()
     }
 
     /// The line has ended. What was dismissed stays dismissed and is said again.
@@ -562,6 +691,14 @@ impl Desk {
                 answer(Ok(()));
             }
         }
+        if self.remote.media || self.remote.pc {
+            self.remote.watch(false, false);
+            out.push(Out::Look);
+        }
+        if std::mem::take(&mut self.browsing) {
+            out.push(Out::Browse(false));
+        }
+        out.extend(told(self.parcels.down(at)));
         self.ringing = false;
         let waits = self.records.drain(..).chain(self.rings.drain(..)).map(|r| r.1).chain(self.clips.drain().map(|(_, c)| c.1));
         waits.for_each(|a| a(Err(AWAY)));

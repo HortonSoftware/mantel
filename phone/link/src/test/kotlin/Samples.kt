@@ -37,6 +37,10 @@ class FakePhone : Phone {
     val given = ArrayList<String>()
     override fun given(how: String) { given += how }
 }
+/** Files go over lanes, and the samples have none. */
+private val nowhere = object : Store {
+    override fun slot(name: String, type: String, size: Long): Slot = error("no lane")
+}
 
 fun seen(o: JSONObject) = Seen(
     o.getString("key"), o.getString("pkg"), o.getString("app"), o.getString("title"), o.getString("text"), o.getLong("posted"),
@@ -54,7 +58,10 @@ class Samples {
     private fun play(name: String) {
         val phone = FakePhone()
         val record = Record(null) { START + phone.now }
-        var desk = Desk(phone, record)
+        val ids = ArrayDeque<String>()
+        var more = 0
+        fun desk() = Desk(phone, record, nowhere).also { it.far.id = { ids.removeFirstOrNull() ?: "f${more++}" } }
+        var desk = desk()
         val said = ArrayDeque<JSONObject>()
         var open = false
         File(folder, "$name.jsonl").readLines().drop(1).map(::JSONObject).forEachIndexed { i, step ->
@@ -74,7 +81,7 @@ class Samples {
             if (step.getString("on") == "pc") return@forEachIndexed
             if (d.has("state")) phone.state = d.getString("state")
             // The app has started anew.
-            if (d.has("life")) { phone.life = d.getString("life"); desk = Desk(phone, record) }
+            if (d.has("life")) { phone.life = d.getString("life"); desk = desk() }
             if (d.has("listening")) desk.listening(d.optJSONArray("listening")?.map { seen(it as JSONObject) })
             d.optJSONObject("posted")?.let { desk.posted(seen(it)) }
             if (d.has("removed")) desk.removed(d.getString("removed"))
@@ -83,6 +90,27 @@ class Samples {
             if (d.has("may")) phone.may = d.getBoolean("may")
             if (d.has("silence")) desk.silence()
             d.optJSONObject("give")?.let { desk.give(it.getString("text"), it.optBoolean("secret")) }
+            val r = desk.remote
+            d.optJSONObject("watch")?.let { r.watch(it.getBoolean("media"), it.getBoolean("pc")) }
+            d.optJSONObject("press")?.let { r.press(it.getString("what"), if (it.has("value")) it.getDouble("value") else null) }
+            d.optJSONObject("act")?.let { r.act(it.getString("what"), it.optString("id").ifEmpty { null }) {} }
+            d.optJSONObject("shots")?.let { r.shots(it.optString("before").ifEmpty { null }, it.getInt("limit")) { _, _ -> } }
+            if (d.has("browse")) r.browse(d.getBoolean("browse"))
+            if (d.has("remove")) r.remove(d.getString("remove")) {}
+            if (d.has("fetch")) r.fetch(Shot(d.getString("fetch"), false, "shot", 0, 0, 0, 5, null)) {}
+            d.optJSONArray("send")?.let { all ->
+                r.send(all.map { g ->
+                    g as JSONObject
+                    ids += g.getString("id")
+                    Gift(g.getString("name"), g.getString("type"), g.optLong("size", -1)) { ByteArray(0).inputStream() }
+                })
+            }
+            if (d.has("stop")) r.stop(r.transfers.first { it.name == d.getString("stop") }.id)
+            // How the files stand that are named, or why they did not go.
+            d.optJSONObject("files")?.let { want ->
+                val got = r.transfers.associate { (it.key ?: it.name) to (it.why ?: it.state.name.lowercase()) }
+                for (k in want.keySet()) assertEquals(want.getString(k), got[k], "$at $k")
+            }
             fun same(what: String, got: MutableList<out Any>) = d.optJSONArray(what)?.let {
                 assertTrue(it.similar(JSONArray(got)), "$at: $got")
                 got.clear()
@@ -109,9 +137,16 @@ class Samples {
     @Test fun clip() = play("clip")
     @Test fun place() = play("place")
     @Test fun oldPc() = play("old-pc")
+    @Test fun media() = play("media")
+    @Test fun remote() = play("remote")
+    @Test fun shots() = play("shots")
+    @Test fun files() = play("files")
     /** `old-phone` is what the first app says. Only the PC plays it. */
     @Test fun allOfThemArePlayed() =
-        assertEquals(setOf("day", "away", "changed", "test", "access", "reply", "broken", "ring", "clip", "place", "old-pc", "old-phone"), folder.list()!!.filter { it.endsWith(".jsonl") }.map { it.removeSuffix(".jsonl") }.toSet())
+        assertEquals(
+            setOf("day", "away", "changed", "test", "access", "reply", "broken", "ring", "clip", "place", "media", "remote", "shots", "files", "old-pc", "old-phone"),
+            folder.list()!!.filter { it.endsWith(".jsonl") }.map { it.removeSuffix(".jsonl") }.toSet(),
+        )
 
     companion object { const val START = 1790000000000 }
 }

@@ -654,6 +654,37 @@ fn a_menu_has_only_what_can_be_done() {
     assert!(lines(&d).is_empty());
 }
 #[test]
+fn files_are_sent_to_the_phone_while_it_is_there_and_folders_never() {
+    let mut d = Desk::new(r"C:\Harbour");
+    let lines = |d: &Desk| d.rec.spots.iter().filter(|s| s.role == Role::MenuLine).map(|s| s.name.clone()).collect::<Vec<_>>();
+    d.told.phone(true);
+    d.right("boat.txt");
+    assert_eq!(lines(&d), ["Open", "Cut", "Copy", "Copy path", "Send to phone", "Rename", "Delete", "Show in Explorer"]);
+    d.click("Send to phone", NONE);
+    d.click("crew.zip", CTRL);
+    d.right("boat.txt");
+    d.click("Send to phone", NONE);
+    assert_eq!(d.told.all(), [r"to phone C:\Harbour\boat.txt", r"to phone C:\Harbour\boat.txt | C:\Harbour\crew.zip"]);
+    d.click("Ropes", CTRL);
+    d.right("boat.txt");
+    assert!(d.chosen().len() == 3 && !lines(&d).contains(&"Send to phone".into()), "a folder is among them");
+    d.press(Key::Escape, NONE);
+    // It goes while the menu is open: the module says so afterwards.
+    d.right("dock.txt");
+    d.told.phone(false);
+    d.click("Send to phone", NONE);
+    assert_eq!(d.told.all().len(), 1);
+    d.right("dock.txt");
+    assert!(!lines(&d).contains(&"Send to phone".into()));
+    d.press(Key::Escape, NONE);
+    d.told.phone(true);
+    let mut d2 = Desk::new(r"C:\Harbour\Ropes");
+    d2.told.phone(true);
+    d2.press(Key::Char('a'), CTRL);
+    d2.right("rope 000.txt");
+    assert!(d2.chosen().len() == 500 && !lines(&d2).contains(&"Send to phone".into()), "too many at once");
+}
+#[test]
 fn many_at_once_are_asked_about() {
     let mut d = Desk::new(r"C:\Harbour");
     d.press(Key::Char('a'), CTRL);

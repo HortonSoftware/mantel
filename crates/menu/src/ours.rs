@@ -47,6 +47,8 @@ pub struct Things {
     pub folder: bool,
     /// Send Files is there.
     pub send: bool,
+    /// These are files, and a phone is there that takes them.
+    pub phone: bool,
 }
 
 pub fn lines(t: Things, view: Option<Looks>) -> Vec<OwnLine> {
@@ -82,6 +84,9 @@ pub fn lines(t: Things, view: Option<Looks>) -> Vec<OwnLine> {
         if t.send && t.items > 0 {
             add(Own::Send, "Send with Send Files", "send");
         }
+        if t.phone && t.items > 0 {
+            add(Own::ToPhone, "Send to phone", "phone");
+        }
         if t.items == 0 || t.folder {
             add(Own::Terminal, "Open in terminal", "window");
         }
@@ -102,7 +107,8 @@ mod tests {
         let file = Things { items: 1, real: true, ..Things::default() };
         assert_eq!(all(file, Some(Looks::default())), ["Copy path"]);
         assert_eq!(all(Things { send: true, folder: true, ..file }, None), ["Send with Send Files", "Open in terminal", "Copy path"]);
-        assert!(all(Things { real: false, send: true, ..file }, None).is_empty(), "the bin has no path");
+        assert_eq!(all(Things { send: true, phone: true, ..file }, None), ["Send with Send Files", "Send to phone", "Copy path"]);
+        assert!(all(Things { real: false, send: true, phone: true, ..file }, None).is_empty(), "the bin has no path");
         assert_eq!(all(Things { items: 0, ..file }, None), ["New folder", "Open in terminal", "Copy path"], "without a view there is nothing to sort");
     }
     #[test]

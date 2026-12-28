@@ -1,8 +1,12 @@
 # Phone
 
-The notifications of an Android phone in Mantel. Dismissed on one side, gone on the other, and answered from the PC. Android 13 or newer.
+The notifications of an Android phone in Mantel: dismissed on one side, gone on the other, and answered from the PC. And the PC on the phone:
+what is playing there, its pictures and clips, a few buttons, and files both ways. Android 13 or newer.
 
-Built and tried against a made-up phone on one computer. Used with one real phone since; replies and ringing have not been tried with it yet.
+What the two say to each other since 0.4.0 is in [PHONE-LINK.md](PHONE-LINK.md).
+
+The code of both sides is tried against each other on one computer, without Android. One real phone has used it since; replies and ringing have
+not been tried with it yet, and nothing of 0.4.0 has.
 
 ## Set up
 
@@ -12,26 +16,54 @@ Built and tried against a made-up phone on one computer. Used with one real phon
 - copy the file to the phone and open it there. Android asks whether that app may install others, and may warn about an unknown
   developer.
 
-**2. Open Mantel on the phone** and go through the buttons. Each one disappears when it is done.
+**2. Open Mantel on the phone.** It asks for one thing after the other. *Not now* leaves one for later: it is in the settings then, and a
+yellow dot at their sign says so.
 
-| Button | For |
+| Step | For |
 | --- | --- |
-| *Allow reading notifications* | Everything else depends on it. |
-| *Allow the home network* | Android 17 and newer: the PC could not reach the phone otherwise. |
-| *Allow working in the background* | Being there while the phone sleeps. |
-| *Allow ringing and the test* | Ringing the phone from the PC, and the test below. |
+| *Notifications* | Reading them. Without it the connection does not stay. |
+| *Home network* | Android 17 and newer: the PC could not reach the phone otherwise. |
+| *Work in the background* | Being there while the phone sleeps. |
+| *Notices from Mantel* | Files, what is playing, ringing the phone from the PC, and the test below. |
 
 If Android calls the first one a *restricted setting*: Settings, Apps, Mantel, the three dots at the top, *Allow restricted settings*,
 then try again. It does that for apps that were installed from a file.
 
 **3. Pair.** Both have to be in the same home network, or in the same private network such as Tailscale.
 
-1. On the phone: *Pair*. It shows its addresses.
+1. On the phone: *Pair*, the last step. It shows its addresses.
 2. On the PC: *Pair* in the Phone panel, and type one of them. One of the private network (`100.…`) also works away from home and does
    not change; it needs that network to be on, on both.
 3. Both show six digits. If they are the same, say so on both.
 
 After three minutes, or one try, the phone does not let anybody pair any more until *Pair* is pressed again.
+
+## Without opening the app
+
+- **Share menu**, *Mantel: to the PC*: files of any kind, up to 200 at once, or a text. A notice has the progress and *Stop*, then *Sent*. If the
+  PC is away it says so at once, and nothing is kept for later. *Stop* also works while another app is still handing its files over; one that
+  has not done so after 5 minutes is given up.
+- **Notification shade**: what is playing on the PC, with its cover, pause, next, previous and the place in the song. It is there while
+  something plays and for ten minutes after a pause, while the screen of the phone is on. Swiped away, it comes back with the next song.
+  Volume keys, headset and car stay with the phone's own music. *Playing on the PC* in the settings switches it off.
+- **Quick settings**: *Save clip*, *Lock PC* and *Copy to the PC*. *Add* in the settings of the app puts them there. Below the name stands why
+  one cannot be pressed: *PC is away*, *Nothing to save*, *Switched off*.
+- **Files from the PC** make a notice with the picture, *Open* and *Share*. Those that come within 5 seconds of the last one are in the same notice.
+
+## The app
+
+- **Home**: what is playing with its volume, the buttons of the PC (*Sleep* asks first), its workspaces, and the newest pictures and clips. Files
+  on their way are on top, with *Stop*. *Record* takes the whole screen, because an area would have to be chosen on the PC. What a module of the
+  PC does that is switched off is not there.
+- **Pictures and clips**: all of them, by day. A long press selects. *Save to phone*, *Share*, *Delete* (from the PC, asks first). Full screen,
+  two fingers or a double tap enlarge a picture; a recording is fetched before it plays.
+- Unfolded, on its side and on tablets the pictures are beside the buttons. On a phone that is nearly square when unfolded, each has half, so
+  that nothing lies on the hinge. Folding or turning it keeps the place in the pictures, what is selected and a question.
+- The volume keys turn the PC while the app is in front, unless the phone itself is playing, ringing or in a call. *Volume keys* in
+  the settings switches it off.
+- **Away**: it says so. What was loaded can still be looked at, and *On this phone* has the files that came from the PC.
+- What is only looked at or shared is kept in the cache of the app, 500 MB at most. What is older than a day goes when the app is opened or
+  the next one comes, and all of it goes when the pairing ends.
 
 ## Answering
 
@@ -79,17 +111,26 @@ disturb holds back alarms, it is as quiet as those.
 
 Text only, up to 100,000 characters, and each time only because somebody pressed for it.
 
-- **To the PC**: share a text to *Mantel*; or *Copy to the PC* in the app, or as a tile in the quick settings, for what was copied last.
-  Android does not let an app read that in the background. A notice says that it has come.
+- **To the PC**: share a text to *Mantel*; or *Copy to the PC* in the settings of the app or in the quick settings, for what was
+  copied last. Android does not let an app read that in the background. A notice says that it has come.
 - **To the phone**: *Copy to phone* in the Phone panel.
 - What a program has marked as secret stays marked on the other side, and is not shown.
 
-Files are not sent this way. They would need pieces, a place to be saved and a way to stop, next to replies that must not wait; *Send
-Files* is there for them.
+## Files
+
+- **To the PC**: with the share menu of the phone. They land in the Downloads folder, wherever Windows has it, under their own name or the next
+  one that is free. Windows asks before it opens a program among them, as with one from the browser.
+- **To the phone**: *Send to phone*, while the phone is there: at files in the library, the window for files and the right-click menu, at the last
+  picture in the Capture panel, and after a recording. No folders. Pictures are in *Pictures/Mantel* there, videos in *Movies/Mantel*, the rest in
+  *Download/Mantel*.
+- What takes longer than a moment has a pill on the PC with its progress and *Cancel*. Afterwards there is one card for all that went together, with
+  *Show in folder*, and *Open* for a single one. What the phone fetches by itself is only shown there.
+- Up to 200 wait in line, one goes at a time each way, 20 GB at most each. If the connection breaks they have to be sent again. Notifications and
+  replies never wait behind them.
 
 ## The test over night
 
-1. Connected, and the four *Allow* buttons gone? Then press *Test overnight* in the Phone panel.
+1. Connected, and no yellow dot at the settings of the app? Then press *Test overnight* in the Phone panel.
 2. Lay the phone on the table, screen off and **not charging**. On a charger it hardly ever goes into its deep sleep.
 3. Leave the PC on; it must not go to sleep.
 4. In the morning, in a terminal, from the folder of Mantel (for a trial with `scripts\try.ps1`, `%LOCALAPPDATA%\MantelTrial`):
@@ -145,18 +186,20 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
 
 | It says | Do this |
 | --- | --- |
-| *Nobody answers there* | Same network? *Allow the home network* on the phone done? Some guest networks keep devices apart. |
+| *Nobody answers there* | Same network? *Home network* on the phone allowed? Some guest networks keep devices apart. |
 | *Not connected*, and the phone is at home | *Try now*. The PC tries less and less often, at last every 5 minutes. If the phone has got another address in the home network, pair again, or give it a fixed one in the router. |
 | *The phone does not know this PC any more* | *Pair again*. |
 | *Another device answers at the address of the phone* | The same. Nothing was told to the other device. |
+| *Not received* or *Not sent* on the card of a file | The reason stands behind it. Nothing half is left. Send it again. |
 | *The app on the phone is too old for that* | Install the new app over it. The pairing stays. |
-| *On the phone, Mantel may not post notifications* | *Allow ringing and the test* on the phone. |
-| It ends whenever the phone sleeps | *Allow working in the background*. With Tailscale, its app needs the same: Settings, Apps, Tailscale, Battery, Unrestricted. Some makers have a list of sleeping apps of their own on top. |
+| *On the phone, Mantel may not post notifications* | Allow *Notices from Mantel* on the phone. |
+| It ends whenever the phone sleeps | Allow *Work in the background*. With Tailscale, its app needs the same: Settings, Apps, Tailscale, Battery, Unrestricted. Some makers have a list of sleeping apps of their own on top. |
 
 ## What is kept
 
 - **PC**, in the data folder of the module: `phone.dat` (our key and certificate, the name, addresses and certificate print of the
   phone), protected by Windows for your user, and `record.jsonl`. Notifications are only in memory.
+- While a file comes in, `unfinished.txt` there has the path of its first half, so that it can be taken away after a crash.
 - Replies and copied text are only in memory, on both sides, and never in a log.
 - **Phone**: the key in Android's key store, which never gives it out; the name and certificate print of the PC; `record.jsonl`. It
   is left out of backups.
@@ -176,14 +219,36 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
   Somebody in between has one chance in a million each time *Pair* is pressed. `crates/phone/src/pair.rs` has the details.
 - **What is said** is one JSON object on each line. `crates/phone/samples` has recorded conversations that both sides play in their tests.
 - **Old and new go together.** Both say in their first line what they can do beyond the first version, and nothing else is asked of them.
+- **Files and small pictures** go over up to four more connections, the lanes, which the PC opens and the phone takes only while the line to
+  the same PC is there. They end with it, and after 30 seconds without a byte. Whatever was asked and not answered by then has failed: *away*.
+  Nothing of it is begun again by itself.
 - **At most once**: the PC gives each reply a random name. The phone notes it before it presses anything, and never presses twice for one
   name. After a break the PC only asks about the name. An app that has started anew meanwhile says that it does not know.
 - **Nothing asks at intervals.** Windows makes sure every 5 minutes that a silent phone is still there; that wakes neither program.
   The PC tries at once when an address of its own comes or goes.
 - **Dismissed while the phone is away**: said again when it is back. That is only in memory, so it is lost when the module ends.
 - **To be reachable in its sleep** the app is on Android's list of apps that may work in the background, keeps a visible service (*Ready
-  for the PC*, silent), and holds the phone awake for three seconds whenever something is said or heard. What is left
-  out does not keep it awake.
+  for the PC*, silent), and holds the phone awake for three seconds whenever something is said or heard, and as long as a file is going.
+  What is left out does not keep it awake.
+
+### The PC as the phone sees it
+
+- **Only while the phone looks** does the module listen: to the players and the volume, and to the topics of the other modules. Without that there
+  is no thread for it.
+- **Sleep**: while a file is on its way the PC does not fall asleep by itself. Its screen may, and *Sleep* still works.
+- **Is the phone still there?** That is asked when a lane breaks, too. If no answer comes within 8 seconds, the line is closed.
+- **Files that come within 5 seconds** of the last one belong to it: one pill, and one card, which comes out again when all are there.
+- **What can be pressed** is what the modules show in the bar at that time, see `src/pc.rs`. There is no way to run anything else.
+- **Pictures and recordings** come from `files.list` of the two modules, merged by time. Only what these list can be seen, fetched or
+  deleted, and nothing by its path.
+- **Other modules** see in the topic `phone/ready` whether files can be sent, `{"files":true}`, and send them with `send_file` and
+  `{"paths":["C:\\…"]}`. It answers when they stand in line. Allowed are the bar, Core, and the modules library, capture, recording, menu and
+  files. For them `crates/protocol/src/phone.rs` does both. Capture and recording send only when the person has pressed for it, not when a script
+  calls them.
+- `crates/phone/samples/shown.json` is what recording and workspaces show in the bar. Their tests and ours read the same file, so a change there
+  that would hide a button on the phone is noticed.
+- `src/play.rs` and `src/power.rs` are the only places that reach the players, the volume, the lock and the sleep of the PC. With `MANTEL_TEST`
+  the program has made-up ones instead, and its own clipboard and Downloads folder.
 
 ## Building the app
 
@@ -193,11 +258,31 @@ With Gradle 9.9, JDK 25 and an Android SDK that has platform 37 and build tools 
 gradle -p phone :link:test :app:assembleRelease
 ```
 
+### The parts of the app
+
+| File in `phone/app/src/main/kotlin` | |
+| --- | --- |
+| `Mantel.kt`, `Listener.kt`, `Buttons.kt`, `Key.kt` | What is there without a screen. `Mantel.remote` is all that the app knows of the PC; the code behind it is in `phone/link`. |
+| `Playback.kt`, `Notes.kt`, `Give.kt` | What is playing, notices about files, share menu and tiles. |
+| `Keep.kt` | Where files from the PC go, and those that are only looked at. |
+| `Rules.kt` | What can be thought through without Android. |
+| `Model.kt`, `Screen.kt` | What the screens show, and what they need from Android. |
+| `App.kt`, `Home.kt`, `Pictures.kt`, `Viewer.kt`, `Setup.kt` | The screens. |
+| `Theme.kt`, `Kit.kt`, `Icons.kt` | Colours, controls and signs, after `crates/kit`. |
+
+The session of what is playing is never made active. Android gives the volume keys, the headset and the car only to active ones, and the notice
+works by the token of the session. It never asks for the sound of the phone.
+
+The screens are Jetpack Compose. R8 takes out what is not used of it.
+
+`gradle -p phone :app:testDebugUnitTest --tests app.mantel.phone.Looks` draws all screens with made-up data into `phone/app/build/shots`,
+without a phone. `--tests app.mantel.phone.Thought` tests the rest.
+
 The file is `phone/app/build/outputs/apk/release/app-release.apk`. It is signed with Android's key for tests in `~/.android`, not in this repo. A
 file that was signed with another key does not install over this one; remove the old app first, and pair again.
 
 `gradle -p phone :link:madeUpPhone`, then `cargo test -p mantel-phone --test kotlin -- --ignored`: the PC side against the real code of
-the app, without Android.
+the app, without Android. What else the made-up phone can be told, such as sending a file, is in `phone/link/src/test/kotlin/MadeUp.kt`.
 
 ## Sources
 
@@ -209,4 +294,6 @@ the app, without Android.
 [replies](https://developer.android.com/reference/android/app/RemoteInput) ·
 [the clipboard](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste) ·
 [the website in a tag of Chrome](https://chromium.googlesource.com/chromium/src/+/main/chrome/browser/notifications/) ·
+[media sessions](https://developer.android.com/reference/android/media/session/MediaSession) ·
+[files for everybody](https://developer.android.com/training/data-storage/shared/media) ·
 [hidden codes](https://developer.android.com/about/versions/15/behavior-changes-all)
