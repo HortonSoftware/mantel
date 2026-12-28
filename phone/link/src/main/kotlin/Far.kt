@@ -16,7 +16,7 @@ internal class Job(var transfer: Transfer, var wire: String?, var type: String, 
 internal class Admitted(val lane: Lane?, val why: String = "busy")
 
 /** The PC as the phone sees it. Everything that changes does so on the thread of the loop. The files themselves go over a [Lane] each. */
-internal class Far(private val phone: Phone, private val store: Store?, private val next: () -> Long) : Remote {
+internal class Far(private val phone: Phone, private val store: Store?, private val doubt: () -> Unit, private val next: () -> Long) : Remote {
     private class Ask(val until: Long, val then: (JSONObject?, String?) -> Unit)
     private class Thumb(val key: String, val then: ArrayList<(ByteArray?) -> Unit>)
 
@@ -77,8 +77,6 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
         this.can = can
         watched = false to false
         watching()
-        // Nobody has told us what happened meanwhile.
-        if (watched.second && SHOTS in can) fresh++
         if (browsing) browse()
     }
     fun closed() {
@@ -152,8 +150,11 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
     private fun watching() {
         val now = (wants.first && MEDIA in can) to (wants.second && (DO in can || SHOTS in can))
         if (now == watched) return
+        // Nobody has told us what happened meanwhile.
+        val again = now.second && !watched.second && SHOTS in can
         watched = now
         say?.invoke(message("watch").put("media", now.first).put("pc", now.second))
+        if (again) { fresh++; phone.changed() }
     }
     override fun press(what: String, value: Double?) {
         run {
@@ -373,8 +374,21 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
             settle(listOf(job to why), done, where)
         }
     }
+    /** Its lane broke. If nobody has said why by now, the PC may be gone, and the line would find that out much later. */
+    fun broke(lane: Lane, job: Job, done: Long) {
+        run {
+            if (job.transfer.id in going) doubt()
+            lanes -= lane
+            settle(listOf(job to "failed"), done)
+        }
+    }
     /** The lane is no more. What became of its file is said later. */
-    fun left(lane: Lane) { run { lost(lane) } }
+    fun left(lane: Lane) {
+        run {
+            if (lane === pictures) doubt()
+            lost(lane)
+        }
+    }
     private fun lost(lane: Lane) {
         lanes -= lane
         if (lane !== pictures) return
@@ -403,7 +417,8 @@ internal class Far(private val phone: Phone, private val store: Store?, private 
         const val LANES = 4
         /** So many files may wait in each direction. */
         const val LINE = 200
-        const val PAST = 50
+        /** As many as can end at once when the line breaks. Fewer, and nobody could say how many of them did not go. */
+        const val PAST = 2 * LINE
         const val LARGEST = 20_000_000_000
         /** So many small pictures are asked for at the same time, and so many more may wait for that. */
         const val OPEN = 24

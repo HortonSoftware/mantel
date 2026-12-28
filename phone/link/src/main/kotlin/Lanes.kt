@@ -139,7 +139,7 @@ internal class Into(far: Far, line: Line, raw: Socket, private val job: Job, pri
             end()
             far.left(this)
             Thread.sleep(GRACE)
-            far.ended(this, job, "failed", so.total)
+            far.broke(this, job, so.total)
         } finally {
             drop()
         }
@@ -214,7 +214,7 @@ internal class Out(far: Far, line: Line, raw: Socket, private val job: Job) : La
             else -> {
                 far.left(this)
                 Thread.sleep(GRACE)
-                far.ended(this, job, "failed", total)
+                far.broke(this, job, total)
             }
         }
     }

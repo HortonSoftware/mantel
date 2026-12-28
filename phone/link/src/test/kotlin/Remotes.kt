@@ -138,7 +138,33 @@ class Remotes {
         call()
         line.hear("watch").let { assertTrue(it.getBoolean("pc")); assertFalse(it.getBoolean("media")) }
         assertTrue(line.hear("browse").getBoolean("on"))
+        until { remote.fresh == 2 }
+    }
+
+    /** While nobody looks the PC says nothing about new pictures. Whoever comes back has to look for them. */
+    @Test fun whoeverComesBackLooksForNewPictures() = each {
+        remote.watch(false, true)
         until { remote.fresh == 1 }
+        remote.watch(true, false)
+        until { !line.hear("watch").getBoolean("pc") }
+        assertEquals(1, remote.fresh)
+        remote.watch(true, true)
+        until { remote.fresh == 2 }
+        line.say("""{"kind":"fresh"}""")
+        until { remote.fresh == 3 }
+        // Music alone brings no pictures.
+        remote.watch(false, true)
+        until { !line.hear("watch").getBoolean("media") }
+        assertEquals(3, remote.fresh)
+    }
+
+    /** A lane that breaks may be the first sign that the PC has gone. */
+    @Test fun afterABrokenLaneThePcIsAskedWhetherItIsThere() = each {
+        give(100).use { it.hear("go"); it.piece(content(10)) }
+        line.hear("ping")
+        assertEquals("failed", transfer(Transfer.State.Failed).why)
+        // No answer.
+        until("the line ends") { phone.desk.pc == null }
     }
 
     @Test fun anOldPcIsAskedForNothing() = each {
@@ -356,10 +382,13 @@ class Remotes {
         until { remote.transfers.size == 203 }
         assertEquals(3, remote.transfers.count { it.why == "busy" })
         remote.send(List(60) { gift() })
-        until { remote.transfers.size == 250 }
+        until { remote.transfers.size == 263 }
         assertEquals(200 + 60, opened.get())
         line.close()
-        until { closed.get() == 260 && remote.transfers.size == 50 }
+        until { closed.get() == 260 && remote.transfers.count { it.why == "away" } == 200 }
+        assertEquals(263, remote.transfers.size, "all can still be told")
+        remote.send(List(200) { gift() })
+        until { remote.transfers.size == 400 }
     }
 
     @Test fun progressIsNotToldTooOften() = each {

@@ -64,7 +64,7 @@ interface Remote {
     val state: Pc?
     /** Goes up when the PC has other pictures and recordings. */
     val fresh: Int
-    /** Those that go on, and the last 50 that have ended, the newest first. */
+    /** Those that go on, and the last 400 that have ended, the newest first. */
     val transfers: List<Transfer>
 
     /** Holds until something else is said, also when the PC comes back. So does [browse]. */

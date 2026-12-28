@@ -59,7 +59,7 @@ class Desk(private val phone: Phone, private val record: Record, private val sto
     private val sent = LinkedHashMap<Long, Sent>()
     private val asked = LinkedHashMap<String, Asked>()
     private var ping: Pair<Long, Long>? = null
-    internal val far = Far(phone, store) { ++n }
+    internal val far: Far = Far(phone, store, { check() }) { ++n }
     /** The PC, for whoever wants something of it. From any thread. */
     val remote: Remote get() = far
     /** What the PC can do. */
