@@ -47,7 +47,7 @@ const RESOLVE_MS: i32 = 10_000;
 const CONNECT_MS: i32 = 15_000;
 const TALK_MS: i32 = 30_000;
 
-struct Handle(*mut c_void);
+pub(crate) struct Handle(pub(crate) *mut c_void);
 // SAFETY: handles of WinHTTP may be used from any thread.
 unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
@@ -57,7 +57,7 @@ impl Drop for Handle {
         let _ = unsafe { WinHttpCloseHandle(self.0) };
     }
 }
-fn handle(h: *mut c_void) -> Result<Handle, NetError> {
+pub(crate) fn handle(h: *mut c_void) -> Result<Handle, NetError> {
     // Nothing has left the computer yet when a handle cannot be made.
     (!h.is_null()).then_some(Handle(h)).ok_or(NetError::Unreachable)
 }
