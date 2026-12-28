@@ -1345,7 +1345,7 @@ fn decoded(s: &str) -> String {
     to
 }
 /// Gives out the letters one by one, as long as they are wanted. In a value, names without a `;` count less, for addresses have `&` as well.
-fn decode(s: &str, value: bool, to: &mut impl FnMut(char) -> bool) {
+pub(crate) fn decode(s: &str, value: bool, to: &mut impl FnMut(char) -> bool) {
     let mut at = 0;
     while let Some(c) = s[at..].chars().next() {
         let (c, long) = if c == '&' { entity(&s[at..], value).unwrap_or(('&', 1)) } else { (c, c.len_utf8()) };

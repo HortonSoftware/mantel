@@ -112,31 +112,12 @@ pub fn thread_url(base: &str, id: &str) -> String {
 
 /// Gmail hands out the first words as they would stand in a web page.
 fn unescape(text: &str) -> String {
-    let (mut out, mut rest) = (String::new(), text);
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let sign = rest[1..].find(';').filter(|n| (1..=8).contains(n)).and_then(|n| {
-            let c = match &rest[1..=n] {
-                "amp" => '&',
-                "lt" => '<',
-                "gt" => '>',
-                "quot" => '"',
-                "apos" => '\'',
-                "nbsp" => ' ',
-                s => {
-                    let s = s.strip_prefix('#')?;
-                    let n = s.strip_prefix(['x', 'X']).map_or_else(|| s.parse().ok(), |h| u32::from_str_radix(h, 16).ok())?;
-                    char::from_u32(n)?
-                }
-            };
-            Some((c, n + 2))
-        });
-        let (c, long) = sign.unwrap_or(('&', 1));
-        out.push(c);
-        rest = &rest[long..];
-    }
-    out + rest
+    let mut out = String::with_capacity(text.len());
+    crate::prose::decode(text, true, &mut |c| {
+        out.push(if c == '\u{a0}' { ' ' } else { c });
+        true
+    });
+    out
 }
 
 /// "Sam Reed" and "sam@example.com" of `"Sam Reed" <sam@example.com>`. Without a name, the address twice.
@@ -332,16 +313,16 @@ mod tests {
     fn a_mail_becomes_plain_text() {
         let v = json!({
             "id": "a", "threadId": "t", "labelIds": ["UNREAD"], "internalDate": "1798390800000",
-            "snippet": "Tides &amp; boats &lt;b&gt;at&lt;/b&gt; 4 &#39;sharp&#x27; &unknown; & more",
+            "snippet": "Tides &amp; boats &lt;b&gt;at&lt;/b&gt; 4 &#39;sharp&#x27; &unknown; & more &middot; one &hellip;",
             "payload": { "headers": [{ "name": "from", "value": "\"Reed, Sam\" <sam@example.com>" }, { "name": "Subject", "value": "Harbour\r\n plan" }] }
         });
         let m = read(&v).unwrap();
-        assert_eq!(m.text, "Tides & boats <b>at</b> 4 'sharp' &unknown; & more");
+        assert_eq!(m.text, "Tides & boats <b>at</b> 4 'sharp' &unknown; & more · one …");
         assert_eq!((m.from.as_str(), m.subject.as_str(), m.time), ("Reed, Sam", "Harbour plan", 1_798_390_800_000));
         assert_eq!((m.address.as_str(), m.unread, m.inbox), ("sam@example.com", true, false));
         for from in ["sam@example.com", "<sam@example.com>"] {
             assert_eq!(sender(from), ("sam@example.com".to_string(), "sam@example.com".to_string()));
         }
-        assert_eq!(unescape("a &\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}; &#0;&#99999999;"), "a &\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}; \u{0}&#99999999;");
+        assert_eq!(unescape("a &\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}; &#0;&#99999999;"), "a &\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}; \u{fffd}\u{fffd}");
     }
 }

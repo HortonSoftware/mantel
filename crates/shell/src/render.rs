@@ -699,7 +699,7 @@ fn mail(st: &mut State, open: bool) -> mantel_protocol::message::ItemRef {
     let mails = list.iter().enumerate().map(|(i, (from, about, text, time, new))| {
         let id = format!("m{}", i + 1);
         json!({ "part": "row", "id": id, "title": from, "detail": about, "text": text, "aside": time, "strong": new, "action": act("read", &id),
-            "parts": [button("Archive", "archive", "archive", &id), button("Delete", "trash", "delete", &id)] })
+            "parts": [button("Mark read", "mail-open", "seen", &id), button("Archive", "archive", "archive", &id)] })
     });
     let inbox = json!({ "part": "section", "id": "inbox", "title": "Inbox", "main": true, "parts": mails.collect::<Vec<_>>() });
     let text = "Hello,\n\nhere is the plan for the new pier: harbour.example/plan. The second page has the part about the crane, and that is the one I am not sure about. If we move it ten metres to the west there is room for two more boats, but the path to the office gets longer.\n\nCould you look at it before Friday? Per has the old drawings, and there are photos of how it looked before the storm on the page of the association.\n\nThe rules for building near the water are long, but the short version is here: water.example/rules\n\nThank you, and see you on Friday\nOla";
@@ -713,13 +713,12 @@ fn mail(st: &mut State, open: bool) -> mantel_protocol::message::ItemRef {
         link("water.example/rules", "https://water.example/rules"),
     ];
     let one = json!({ "part": "section", "id": "mail:m1", "title": "Harbour plan", "main": true, "back": { "command": "inbox" }, "parts": [
+        button("Archive", "archive", "archive", "m1"), button("Mark unread", "mail", "unseen", "m1"), button("Open in Gmail", "open", "open", "m1"),
         { "part": "row", "id": "c1", "title": "Per", "detail": "per@harbour.example", "text": "The old drawings are in the boat house.", "aside": "Mon, 9:30 AM", "action": act("unfold", "c1") },
         { "part": "row", "id": "c2", "title": "Per", "detail": "per@harbour.example", "aside": "Tue, 8:05 AM", "action": act("unfold", "c2") },
         { "part": "prose", "text": "Does anybody know who has the new plan?\n\nPer" },
         { "part": "row", "id": "c3", "title": "Ola", "detail": "ola@harbour.example", "aside": "4:12 PM", "action": act("unfold", "c3") },
-        { "part": "prose", "text": text, "links": links },
-        { "part": "field", "id": "reply:m1", "label": "Reply to Ola", "action": act("reply", "m1") },
-        button("Archive", "archive", "archive", "m1"), button("Delete", "trash", "delete", "m1")
+        { "part": "prose", "text": text, "links": links }
     ] });
     let task = |id: &str, title: &str, day: Option<&str>, detail: Option<&str>, on: bool| {
         json!({ "part": "row", "id": id, "title": title, "aside": detail, "check": { "on": on, "action": act("tick", id) }, "edit": {
