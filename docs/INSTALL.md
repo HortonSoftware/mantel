@@ -51,13 +51,31 @@ While something is going on that would be cut off, such as a recording, a transf
 Built, signed and checked on the computer that has the key, then sent to GitHub. GitHub builds nothing.
 
 1. Once: `scripts\release-key.ps1`. The private half stays in the key store of Windows and cannot be exported. Put the printed line into `crates/setup/keys.txt`. The first version with that line has to be installed from a folder; the ones after it can come from GitHub.
-2. Raise `version` in `Cargo.toml`, run the full checks, commit, and push `main`.
+2. Raise `version` in `Cargo.toml`, run the [full checks](#the-full-checks), commit, and push `main`.
 3. `powershell -ExecutionPolicy Bypass -File scripts\publish.ps1`. Without more it builds and signs the package and stops: the three files are in `dist\release`, and nothing has left the computer.
 4. The same with `-Publish -NoBuild`. It uploads them as a draft, fetches them again, compares every byte, and only then makes the release visible. That moment every installed Mantel can find it.
 
 `publish.ps1` refuses if `main` is not clean and pushed, if the version was released already, if the package was made from another commit, or if the key is not one that Mantel believes.
 
 A new key: add its line one release before the old one goes.
+
+Then on a PC that should have it at once: `mantel-core.exe busy` in the installed folder says what must not be interrupted. If it says nothing, `mantel-setup.exe update` in `%LOCALAPPDATA%\Programs\Mantel Setup` installs it, and `mantel-core.exe status` should then show every module as on.
+
+### The full checks
+
+Once, on the commit that is released:
+
+```
+cargo fmt --all --check
+cargo test --workspace --no-run
+cargo test --no-fail-fast --workspace --exclude mantel-setup
+cargo test --no-fail-fast -p mantel-setup -- --test-threads=4
+cargo test -p smooth-platform --test webview -- --ignored --exact a_hostile_page_reaches_nobody
+```
+
+- Setup comes alone and with few threads, because its tests start and stop programs and wait for them. `whoever_quits_too_late_is_started_again` has failed on a PC with all cores busy and passed right after. Run it by its name before believing it.
+- The last one takes about six minutes and is not part of the others. It opens made-up hostile mails in the browser that shows mails, and nobody may be reached. It rests on switches of Edge that Microsoft does not promise to keep, so it is run for every release. The other tests with a browser are `#[ignore]`d as well: run those of what has changed.
+- After a change to types that many crates share, `cargo check --workspace --all-targets --keep-going` first shows all errors at once.
 
 **No program may be in the folder.** Windows does not move a folder that is the current one of any program, and what a program opens inherits it. So setup, the bar, Core, the modules in the package and everything they open start in the folder of the user.
 

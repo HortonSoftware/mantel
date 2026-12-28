@@ -1,6 +1,10 @@
 # Working on Mantel
 
-Read [the plan](docs/PLAN.md) first.
+Read [the plan](docs/PLAN.md) first. It says where things stand and what is open.
+
+Each module has a page in `docs`, with what it does, how it is built and how to test it. [CORE.md](docs/CORE.md) and [PROTOCOL.md](docs/PROTOCOL.md) are how they talk to each other, [BAR.md](docs/BAR.md) is the bar.
+
+When somebody reports a problem, `mantel-core.exe status` in the installed folder says which modules run, and `mantel-setup.exe state` in `%LOCALAPPDATA%\Programs\Mantel Setup` which version is installed. Crash dumps are in `%LOCALAPPDATA%\CrashDumps`. Mails, tasks and events of the person are private: count them if you must, and never print them.
 
 ## At the start of work
 
