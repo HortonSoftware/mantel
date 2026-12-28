@@ -8,7 +8,7 @@ Run `bash scripts/smooth-check.sh`. It fetches and counts; it merges and builds 
 
 ## Rules
 
-- **The person's taskbar is live.** It is a separate program (`Smooth`) with its own settings. Never stop, replace or configure it, and never read its settings folder. Test builds run with a scratch folder.
+- **The person's taskbar is live.** It is the installed Mantel (`%LOCALAPPDATA%\Programs\Mantel`), or Smooth where Mantel has not taken its place. Never stop, replace or configure it unasked, and never read its settings folder (`%LOCALAPPDATA%\Mantel`, `%LOCALAPPDATA%\Smooth`). Test builds run with a scratch folder.
 - **Nothing private in the repo:** no accounts, tokens, client secrets, addresses, towns, names of people, or settings of a real computer.
 - **Quiet tests:** no sound, no window that takes the focus, no made-up mouse or keyboard input, no notification on the real desktop. Listeners use named pipes, or `127.0.0.1` if they must.
 - **Named tests only** while working. The lead runs the full suite and release build once, at the end. No CI.
@@ -18,6 +18,7 @@ Run `bash scripts/smooth-check.sh`. It fetches and counts; it merges and builds 
   - Put what is needed into one command, with only the packages that changed: `cargo test -p <package> <names>` compiles and tests in one go.
   - No compiling for changes that cannot break it, such as docs and comments. No release build to look for errors.
 - **Heavy builds** go through `hearth run -- <command>` on a PC that has it: the first one in a new worktree, release builds, and the whole workspace. A small one of a single package does not have to wait in the line.
+- **Releases are built here, never on GitHub.** Build, sign and check on this computer, then ship the finished files: `scripts\publish.ps1`, then the same with `-Publish -NoBuild`. No GitHub Actions, no workflow files, no build started by a tag. Only the lead releases, and only when the person asked for it. The steps are in [docs/INSTALL.md](docs/INSTALL.md#making-a-release).
 - **Work side by side.** Parts that do not touch the same files start at the same time, each in a worktree of its own. Say so in the prompt of each agent, together with the rule about batches.
 - **Licences:** code from Smooth's GPL crates stays in the bar. See [docs/LICENCES.md](docs/LICENCES.md) before moving code between folders.
 - Few dependencies. A new one needs a reason in the commit message.
