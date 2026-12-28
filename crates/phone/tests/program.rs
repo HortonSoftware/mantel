@@ -9,7 +9,8 @@ use mantel_kit::{offscreen, system, Line, State, Tokens};
 use mantel_phone::engine::Engine;
 use mantel_phone::keep::Paired;
 use mantel_phone::pair::No;
-use mantel_phone::talk::Say;
+use mantel_phone::parcels::{not, End, Parcel, Way};
+use mantel_phone::talk::{Say, Why};
 use mantel_phone::window::{size, Form, Step};
 use mantel_phone::{module, show, tls};
 use mantel_protocol::item::{self, Item, Show};
@@ -48,6 +49,11 @@ fn only_the_person_speaks_for_the_person() {
         assert!(module::may(command, "bar") && module::may(command, "core"));
         assert!(["tool", "capture", ""].iter().all(|from| !module::may(command, from)), "{command}");
     }
+    for command in ["open", "show", "stop_files"] {
+        assert!(module::may(command, "bar") && !module::may(command, "library"), "{command}");
+    }
+    assert!(["bar", "core", "library", "capture", "recording", "menu", "files"].iter().all(|from| module::may("send_file", from)));
+    assert!(["tool", "downloads", ""].iter().all(|from| !module::may("send_file", from)));
     assert!(module::may("stop_ring", "tool") && module::may("record", "tool"));
 }
 
@@ -132,6 +138,50 @@ fn a_phone_with_everything_is_shown() {
         let all = engine.with(|s| show::items(s, now));
         std::fs::write(Path::new(&to).join("phone-quiet.json"), json!({ "id": "phone", "name": "Phone", "items": all }).to_string()).unwrap();
     }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Files on their way and those that are over. With MANTEL_PICTURES they are kept there.
+#[test]
+fn files_have_a_pill_and_then_a_card() {
+    let (manifest, _) = Manifest::read(module::MANIFEST).unwrap();
+    let folder = folder("files");
+    let engine = Engine::open(folder.clone(), "PC".into()).unwrap();
+    let now = mantel_phone::when::now();
+    let at = |ms: u64| mantel_phone::desk::At { clock: now + ms, run: ms };
+    let of = |i: u64, name: &str, size: Option<u64>| Parcel { id: format!("{i:024x}"), name: name.into(), size, ..Parcel::default() };
+    let look = |name: &str| {
+        let all = engine.with(|s| show::items(s, now));
+        assert!(item::check(&all, &manifest).is_empty(), "{:?}", item::check(&all, &manifest));
+        if let Some(to) = std::env::var_os("MANTEL_PICTURES") {
+            std::fs::write(Path::new(&to).join(format!("phone-{name}.json")), json!({ "id": "phone", "name": "Phone", "items": all }).to_string()).unwrap();
+        }
+        all
+    };
+    engine.change(|s| {
+        s.desk.hear(serde_json::from_value(json!({ "kind": "hello", "version": 1, "name": "Phone", "can": ["files"] })).unwrap(), at(0));
+        s.desk.parcels.offer(of(1, "harbour.jpg", Some(1000)), at(0));
+        s.desk.parcels.offer(of(2, &"long name ".repeat(30), Some(1000)), at(0));
+        s.desk.parcels.add(Way::Out, of(3, "plan.pdf", None), at(0));
+    });
+    assert!(!look("soon").contains_key("files-in"), "what is over at once does not flash");
+    engine.change(|s| {
+        s.desk.tick(at(600));
+        s.desk.parcels.moved(Way::In, &of(1, "", None).id, 500);
+    });
+    let all = look("going");
+    let pill = serde_json::to_string(&all["files-in"]).unwrap();
+    assert!(pill.contains("0.25") && pill.contains("1 of 2 files") && pill.contains(r#"{"way":"in"}"#), "{pill}");
+    assert!(serde_json::to_string(&all["files-out"]).unwrap().contains("plan.pdf"));
+    engine.change(|s| {
+        s.desk.ended(Way::In, &of(1, "", None).id, End::Done(r"C:\Downloads\harbour.jpg".into()), at(700));
+        s.desk.ended(Way::In, &of(2, "", None).id, not(Why::Full), at(800));
+        s.desk.ended(Way::Out, &of(3, "", None).id, not(Why::Stopped), at(900));
+    });
+    let all = look("over");
+    let notes: Vec<_> = all.values().filter_map(|i| if let Item::Notice(n) = i { Some((n.title.as_str(), n.text.as_deref().unwrap(), n.buttons.len(), n.show)) } else { None }).collect();
+    // Whoever has stopped a file knows it.
+    assert_eq!(notes, [("harbour.jpg", "From the phone: 1 of 2. There is no room.", 2, Show::Card)]);
     std::fs::remove_dir_all(folder).unwrap();
 }
 

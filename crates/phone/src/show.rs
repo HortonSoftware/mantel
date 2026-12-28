@@ -88,7 +88,11 @@ pub fn notice(h: &Held) -> Notice {
 }
 
 fn files(n: usize) -> String {
-    if n == 1 { "1 file".into() } else { format!("{n} files") }
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
 }
 /// Files that are on their way, as a pill.
 fn activity(b: &Batch) -> Activity {
@@ -129,13 +133,8 @@ fn outcome(b: &Batch) -> Option<Notice> {
         Some(why) => format!("{came}: {} of {}. {}", b.done, b.count, because(why)),
     };
     let path = b.path.as_deref().filter(|_| b.way == Way::In);
-    let act = |label: &str, icon: &str, command: &str| NoticeButton {
-        label: label.into(),
-        icon: glyph(icon),
-        role: ButtonRole::Normal,
-        action: Action::with(command, json!({ "id": b.id })),
-        field: None,
-    };
+    let act =
+        |label: &str, icon: &str, command: &str| NoticeButton { label: label.into(), icon: glyph(icon), role: ButtonRole::Normal, action: Action::with(command, json!({ "id": b.id })), field: None };
     let open = path.filter(|_| b.done == 1).map(|_| act("Open", "open", "open"));
     Some(Notice {
         source: "Phone".into(),

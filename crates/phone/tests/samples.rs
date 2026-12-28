@@ -31,7 +31,11 @@ fn asked(desk: &Desk, o: &Out) -> Value {
     })
 }
 fn way(v: &Value) -> Way {
-    if v == "in" { Way::In } else { Way::Out }
+    if v == "in" {
+        Way::In
+    } else {
+        Way::Out
+    }
 }
 fn parcel(v: &Value) -> Parcel {
     Parcel { id: v["id"].as_str().unwrap().into(), name: v["name"].as_str().unwrap().into(), ..Parcel::default() }
@@ -43,7 +47,18 @@ fn track(v: &Value) -> Track {
         assert_eq!(c, "/9j/2Q==");
         Arc::new(vec![0xff, 0xd8, 0xff, 0xd9])
     });
-    Track { app: word("app"), title: word("title"), artist: word("artist"), playing: on("playing"), position: ms("position"), length: ms("length"), next: on("next"), prev: on("prev"), seek: on("seek"), cover }
+    Track {
+        app: word("app"),
+        title: word("title"),
+        artist: word("artist"),
+        playing: on("playing"),
+        position: ms("position"),
+        length: ms("length"),
+        next: on("next"),
+        prev: on("prev"),
+        seek: on("seek"),
+        cover,
+    }
 }
 
 fn play(name: &str) {

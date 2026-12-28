@@ -356,7 +356,9 @@ fn saved_pictures_are_seen_fetched_and_deleted() {
     let mut pc = Pc::new("shots", &NEW, move |c| {
         let path = where_.lock().unwrap().display().to_string();
         match (c.to.as_str(), c.command.as_str()) {
-            ("capture", "files.list") => Outcome::ok(json!({ "files": [{ "id": 41, "kind": "picture", "path": path, "name": "shot", "time": 1_790_000_000_000u64, "width": 40, "height": 20, "bytes": 3254 }] })),
+            ("capture", "files.list") => {
+                Outcome::ok(json!({ "files": [{ "id": 41, "kind": "picture", "path": path, "name": "shot", "time": 1_790_000_000_000u64, "width": 40, "height": 20, "bytes": 3254 }] }))
+            }
             ("capture", "delete") if c.confirmed => Outcome::ok(Value::Null),
             _ => Outcome::unavailable("off"),
         }
