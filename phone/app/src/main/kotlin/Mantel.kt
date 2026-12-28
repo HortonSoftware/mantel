@@ -14,6 +14,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
@@ -35,21 +36,28 @@ import app.mantel.phone.link.Phone
 import app.mantel.phone.link.Pin
 import app.mantel.phone.link.Pins
 import app.mantel.phone.link.Record
+import app.mantel.phone.link.Remote
+import app.mantel.phone.link.Shot
+import app.mantel.phone.link.Transfer
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Everything that is there once. The screen and the listener come and go. */
 class Mantel : Application(), Phone {
     private val power by lazy { getSystemService(PowerManager::class.java) }
     val notifications: NotificationManager by lazy { getSystemService(NotificationManager::class.java) }
     private val wake by lazy { power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mantel:link").apply { setReferenceCounted(false) } }
-    private val main = Handler(Looper.getMainLooper())
+    val main = Handler(Looper.getMainLooper())
     /** For what may take a while: the key store, opening the door. */
-    private val work = Executors.newSingleThreadExecutor()
+    val work: ExecutorService = Executors.newSingleThreadExecutor()
+    /** Files from the share menu are opened here. One that comes from a cloud holds up nothing else. */
+    val opening: ExecutorService = Executors.newCachedThreadPool()
 
     /** Set while Android tells us about notifications. */
     @Volatile var listener: Listener? = null
@@ -73,8 +81,47 @@ class Mantel : Application(), Phone {
     // Long enough for the network and Android to do their part, and it ends by itself.
     val loop by lazy { Loop(Desk(this, Record(File(filesDir, "record.jsonl"), System::currentTimeMillis)), ::run, stir = { wake.acquire(3000) }) }
 
+    val prefs by lazy { Prefs(getSharedPreferences("settings", Context.MODE_PRIVATE)) }
+    val keep by lazy { Keep(this) }
+    /** What the PC can do, see [plug]. Its answers and all that is asked of it are on the thread of the loop. */
+    val remote: Remote by lazy { plug(this) }
+    val notes by lazy { Notes(this) }
+    val playback by lazy { Playback(this) }
+    /** Those that can be seen right now. Only used on the main thread. */
+    val tiles = LinkedHashSet<PcTile>()
+    var lit = true
+        private set
+    private var watched: Triple<Boolean, Boolean, Boolean>? = null
+
+    fun ask(what: (Remote) -> Unit) = loop.run { what(remote) }
+    /** Tells the PC what we want to hear: about music while the screen is on, about the rest while somebody looks at it. */
+    fun watch() {
+        val pc = screen != null || tiles.isNotEmpty()
+        // The third is for a PC that has come back and knows nothing of it.
+        val now = Triple(lit && (prefs.media || screen != null), lit && pc, remote.can.isNotEmpty())
+        if (now == watched) return
+        watched = now
+        ask { it.watch(now.first, now.second) }
+    }
+    /** Brings a file of the PC. `look`: not to the pictures of the phone. `then` comes on the main thread, perhaps more than once. */
+    fun fetch(shot: Shot, look: Boolean, then: (Transfer) -> Unit) {
+        val want = keep.want(shot, look)
+        ask { r ->
+            r.fetch(shot) { t ->
+                if (t.state == Transfer.State.Done || t.state == Transfer.State.Failed) {
+                    val strays = keep.met(want, t.where)
+                    if (strays.isNotEmpty()) main.post { notes.arrived(strays) }
+                }
+                main.post { then(t) }
+            }
+        }
+    }
+    fun toast(words: String) { main.post { Toast.makeText(this, words, Toast.LENGTH_SHORT).show() } }
+
     override fun onCreate() {
         super.onCreate()
+        lit = power.isInteractive
+        work.execute { runCatching { keep.tidy() } }
         notifications.createNotificationChannels(
             listOf(
                 NotificationChannel(STAY, "Connection", NotificationManager.IMPORTANCE_MIN).apply { setShowBadge(false) },
@@ -86,10 +133,20 @@ class Mantel : Application(), Phone {
                     vibrationPattern = longArrayOf(0, 600, 400)
                     setShowBadge(false)
                 },
+                NotificationChannel(Playback.PLAYING, "Playing on the PC", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
+                NotificationChannel(Notes.FILES, "Files for the PC", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
+                NotificationChannel(Notes.CAME, "Files from the PC", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) },
             ),
         )
         val idle = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) = loop.run { it.idle() }
+            override fun onReceive(c: Context, i: Intent) {
+                loop.run { it.idle() }
+                if (lit != power.isInteractive) {
+                    lit = !lit
+                    watch()
+                    playback.update()
+                }
+            }
         }
         val which = IntentFilter().apply {
             addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
@@ -99,9 +156,13 @@ class Mantel : Application(), Phone {
         }
         registerReceiver(idle, which, RECEIVER_NOT_EXPORTED)
         val quiet = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) = loop.run { it.silence() }
+            override fun onReceive(c: Context, i: Intent) = when (i.action) {
+                STOP -> notes.stop()
+                SWIPED -> playback.swiped()
+                else -> loop.run { it.silence() }
+            }
         }
-        registerReceiver(quiet, IntentFilter(QUIET), RECEIVER_NOT_EXPORTED)
+        registerReceiver(quiet, IntentFilter(QUIET).apply { addAction(STOP); addAction(SWIPED) }, RECEIVER_NOT_EXPORTED)
         settle()
     }
 
@@ -231,11 +292,23 @@ class Mantel : Application(), Phone {
             "long" -> "That is too long"
             else -> "The PC did not take it"
         }
-        main.post { Toast.makeText(this, words, Toast.LENGTH_SHORT).show() }
+        toast(words)
     }
 
     override fun run() = SystemClock.elapsedRealtime()
-    override fun changed() { main.post { screen?.invoke() } }
+    private val coming = AtomicBoolean()
+    /** Often many times in a row, and then only looked at once. */
+    override fun changed() {
+        if (!coming.compareAndSet(false, true)) return
+        main.post {
+            coming.set(false)
+            watch()
+            playback.update()
+            notes.update()
+            tiles.forEach(PcTile::show)
+            screen?.invoke()
+        }
+    }
     override fun forgotten() {
         pins.write(null)
         door?.hangUp()
@@ -249,10 +322,25 @@ class Mantel : Application(), Phone {
         const val RING = "ring"
         /** Somebody has found the phone. */
         const val QUIET = "app.mantel.phone.QUIET"
+        /** Somebody has stopped the files that go to the PC, or does not want to see what is playing. */
+        const val STOP = "app.mantel.phone.STOP"
+        const val SWIPED = "app.mantel.phone.SWIPED"
         /** So long it rings at most. */
         const val RINGS = 120_000L
         /** Which side dismisses it. */
         val TRIALS = listOf("here", "there")
         private val NOT_THESE = listOf("rmnet", "ccmni", "v4-", "dummy")
     }
+}
+
+/** What the person has chosen. */
+class Prefs(private val kept: SharedPreferences) {
+    /** What is playing on the PC, in the notification shade. */
+    var media: Boolean
+        get() = kept.getBoolean("media", true)
+        set(on) = kept.edit().putBoolean("media", on).apply()
+    /** The volume keys turn the PC while the app is in front. */
+    var keys: Boolean
+        get() = kept.getBoolean("keys", true)
+        set(on) = kept.edit().putBoolean("keys", on).apply()
 }

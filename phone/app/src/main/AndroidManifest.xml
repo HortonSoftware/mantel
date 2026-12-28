@@ -26,7 +26,7 @@
         android:theme="@style/Plain">
         <activity
             android:name=".Screen"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density|fontScale"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|uiMode|layoutDirection|locale|colorMode|touchscreen"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>
@@ -42,19 +42,23 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
-        <!-- In the share menu. Only text, and only to the PC. -->
+        <!-- In the share menu: files and text, and only to the PC. -->
         <activity
             android:name=".Give"
             android:excludeFromRecents="true"
             android:exported="true"
             android:label="@string/give"
-            android:noHistory="true"
             android:taskAffinity=""
             android:theme="@style/Unseen">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
         <!-- Reads the clipboard, so only we may start it. -->
@@ -75,6 +79,36 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+        <service
+            android:name=".ClipTile"
+            android:exported="true"
+            android:icon="@drawable/clip"
+            android:label="@string/clip"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".LockTile"
+            android:exported="true"
+            android:icon="@drawable/lock"
+            android:label="@string/lock"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <!-- Gives a file that is only here for looking at to the app that it is shared with. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="app.mantel.phone.looks"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/looks" />
+        </provider>
         <service
             android:name=".Stay"
             android:exported="false"
