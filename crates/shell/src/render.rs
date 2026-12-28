@@ -124,6 +124,9 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
+    // Two above each other and one beside them, which has no bar.
+    let screen = |id, model: &str, x, y, w, h, bar| Screen { id, key: model.into(), model: model.into(), main: id == 1, bar, at: smooth_core::rect(x, y, w, h) };
+    st.desk = vec![screen(1, "Harbour 34", 0.0, 0.0, 3440.0, 1440.0, true), screen(2, "Laptop", 760.0, 1440.0, 1920.0, 1200.0, true), screen(3, "Pier 27", 3440.0, 0.0, 2560.0, 1440.0, false)];
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {

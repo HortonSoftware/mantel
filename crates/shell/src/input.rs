@@ -698,6 +698,10 @@ impl App {
         if self.st.field == f {
             return;
         }
+        if f.is_some() && self.st.hearing.take().is_some() {
+            // The keys are for the text now, and not for a shortcut.
+            self.dirty |= topic::VIEW;
+        }
         self.cancel_ime();
         self.commit_field();
         // It may have been kept only for what was typed there.

@@ -752,7 +752,7 @@ impl App {
                 if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
                     self.revealed = Some(s.m.id);
                     self.look_around();
-                } else if let Some(b) = self.brinks.iter().find(|b| Some(b.screen()) == self.touched && b.beyond(self.pointer())) {
+                } else if let Some(b) = self.brinks.iter().find(|b| Some(b.screen()) == self.touched && b.beyond(self.pointer())).filter(|_| self.run.hands_off || !os::mouse::held()) {
                     // It was at the edge, and has gone on to the next screen since.
                     self.went_over(b.screen(), self.pointer().0);
                 }
@@ -1455,10 +1455,20 @@ impl App {
     fn monitors(&self) -> Vec<util::Monitor> {
         let all = util::monitors();
         match self.run.screens {
-            0 if self.st.cfg.bar.all_screens => all,
-            0 => all.into_iter().take(1).collect(),
+            0 => {
+                let screens = self.look_at_screens(&all);
+                all.into_iter().zip(screens).filter(|(_, s)| s.bar).map(|m| m.0).collect()
+            }
             bits => all.into_iter().enumerate().filter(|(n, _)| bits >> n & 1 == 1).map(|m| m.1).collect(),
         }
+    }
+    /// Every screen, and whether it is to have a bar.
+    fn look_at_screens(&self, all: &[util::Monitor]) -> Vec<Screen> {
+        let known = util::known(all);
+        let names: Vec<_> = all.iter().zip(&known).map(|(m, k)| (k.0.as_str(), m.primary)).collect();
+        let on = self.st.cfg.bar.stands_on(&names);
+        let at = |m: &util::Monitor| rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32);
+        all.iter().zip(&known).zip(on).map(|((m, k), bar)| Screen { id: m.id, key: k.0.clone(), model: k.1.clone(), main: m.primary, bar, at: at(m) }).collect()
     }
     fn build(&mut self) -> Result<()> {
         self.screens.clear();
@@ -1471,6 +1481,7 @@ impl App {
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
         self.st.main = self.st.monitor;
+        self.know_screens();
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -1490,6 +1501,8 @@ impl App {
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
         };
         if same {
+            // One without a bar may have come or gone.
+            self.know_screens();
             if self.gfx.recover() {
                 for s in &mut self.screens {
                     s.recover_thumbs();
@@ -1751,17 +1764,26 @@ impl App {
         }
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
-            // Where the pointer does not stop at the edge, it gets the time to come back.
+            let at = self.pointer();
+            let there = self.screens.iter().any(|s| s.m.id == m && self.near(s));
+            // Where the pointer does not stop at the edge, it gets the time to come back, once each time it goes over.
+            if there {
+                self.over = None;
+            } else if self.over.is_none() && self.brinks.iter().any(|b| b.screen() == m && b.beyond(at)) {
+                self.over = Some((m, at.0, Instant::now() + COME_BACK));
+            }
             let back = self.over.is_some_and(|o| o.0 == m && Instant::now() < o.2);
-            let near = !covered.contains(&m) && (back || self.screens.iter().any(|s| s.m.id == m && self.near(s)));
-            let busy = self.shown.panel.is_some() || self.shown.menu.is_some() || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
+            let near = !covered.contains(&m) && (back || there);
+            // What is open in the middle of a screen, such as the settings, does without the bar.
+            let hangs = self.shown.panel.as_ref().is_some_and(|p| p.monitor == m && !in_the_middle(&p.what)) || self.shown.menu.as_ref().is_some_and(|p| p.monitor == m);
+            let busy = hangs || !matches!(self.grab, crate::input::Grab::None) || self.in_tray_menu();
             if !near && !busy {
                 self.revealed = None;
             } else {
                 self.after(Tick::Look, 400);
             }
         }
-        if self.over.is_some_and(|o| Instant::now() >= o.2) {
+        if self.revealed.is_none() {
             self.over = None;
         }
         self.covered = covered;
@@ -1829,6 +1851,17 @@ impl App {
         self.over = Some((id, x, Instant::now() + COME_BACK));
         self.revealed = Some(id);
         self.look_around();
+    }
+    /// Those that are plugged in, for the settings and for the windows on them.
+    fn know_screens(&mut self) {
+        let mut all = self.look_at_screens(&util::monitors());
+        for s in &mut all {
+            s.bar = self.screens.iter().any(|x| x.m.id == s.id);
+        }
+        if self.st.desk != all {
+            self.st.desk = all;
+            self.dirty |= topic::VIEW | topic::APPS;
+        }
     }
     /// Which edges have another screen behind them, also one without a bar.
     fn find_brinks(&mut self) {
@@ -2464,12 +2497,19 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens {
+        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || was.bar.all_screens != now.bar.all_screens || was.bar.screens != now.bar.screens {
             let open = self.shown.panel.clone();
+            let words = self.st.drafts.get(&Field::Settings).cloned();
+            let typing = self.st.field == Some(Field::Settings);
             self.start_over();
             // Stay in the settings while trying things out.
             if let Some(p) = open {
                 self.open(p.what, Some(p.monitor), None);
+                // What was found there is still what they are looking at.
+                self.st.drafts.extend(words.map(|t| (Field::Settings, t)));
+                if typing {
+                    self.set_field(Some(Field::Settings));
+                }
             }
         }
         let g = |c: &Config| {

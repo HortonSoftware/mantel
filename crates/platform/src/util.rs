@@ -218,6 +218,42 @@ pub fn monitors() -> Vec<Monitor> {
     v.sort_by_key(|m| (!m.primary, m.x, m.y));
     v
 }
+/// For each screen, what stays the same when the computer starts again, and the name of the model. The numbers in
+/// [`Monitor::name`] are given out anew each time.
+pub fn known(all: &[Monitor]) -> Vec<(String, String)> {
+    let found = models();
+    all.iter().map(|m| found.iter().find(|f| f.0 == m.name).map_or((m.name.clone(), String::new()), |f| (f.1.clone(), f.2.clone()))).collect()
+}
+/// The screens in use: name, place where it is plugged in, model.
+fn models() -> Vec<(String, String, String)> {
+    use windows::Win32::Devices::Display::*;
+    let mut out = vec![];
+    // SAFETY: each structure says how long it is, and both lists have the length that was asked for.
+    unsafe {
+        let (mut np, mut nm) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).is_err() {
+            return out;
+        }
+        let (mut paths, mut modes) = (vec![DISPLAYCONFIG_PATH_INFO::default(); np as usize], vec![DISPLAYCONFIG_MODE_INFO::default(); nm as usize]);
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, paths.as_mut_ptr(), &mut nm, modes.as_mut_ptr(), None).is_err() {
+            return out;
+        }
+        paths.truncate(np as usize);
+        for p in &paths {
+            let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            s.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: size_of_val(&s) as u32, adapterId: p.sourceInfo.adapterId, id: p.sourceInfo.id };
+            let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            t.header = DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size: size_of_val(&t) as u32, adapterId: p.targetInfo.adapterId, id: p.targetInfo.id };
+            if DisplayConfigGetDeviceInfo(&mut s.header) == 0 && DisplayConfigGetDeviceInfo(&mut t.header) == 0 {
+                let path = text(&t.monitorDevicePath);
+                if !path.is_empty() {
+                    out.push((text(&s.viewGdiDeviceName), path, text(&t.monitorFriendlyDeviceName)));
+                }
+            }
+        }
+    }
+    out
+}
 pub fn cursor() -> (i32, i32) {
     let mut p = POINT::default();
     unsafe {

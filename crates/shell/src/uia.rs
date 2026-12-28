@@ -155,6 +155,12 @@ pub fn publish(a: &App) {
         }),
         Some(What::Clips) => a.st.clips.get(a.st.selected).and_then(|id| a.st.stash.get(*id)).map(crate::views::clips::title),
         Some(What::Switcher) => a.st.switch.get(a.st.selected).and_then(|h| a.st.wins.iter().find(|w| w.hwnd == *h)).map(|w| w.title.clone()),
+        // The first thing that was found.
+        Some(What::Settings(_)) if crate::views::settings::looking(&a.st) => {
+            let page = a.screens.iter().find_map(|s| s.surface(Slot::Sheet)).map(|f| &f.page);
+            let first = page.and_then(|g| g.order().into_iter().filter(|p| matches!(p, Place::Body(_))).find_map(|p| g.spot(p)).map(|s| s.label.clone()));
+            Some(first.unwrap_or_else(|| smooth_core::i18n::tr("Nothing found").into()))
+        }
         _ => None,
     };
     let chosen = chosen.unwrap_or_default();

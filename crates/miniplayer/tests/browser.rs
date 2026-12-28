@@ -408,6 +408,13 @@ fn a_public_page_by_hand() {
     let main = l.windows();
     const YT: &str = "({title: !!document.title, ad: movie_player.classList.contains('ad-showing'), box: [movie_player.clientWidth, movie_player.clientHeight], style: movie_player.getAttribute('style'), inner: [innerWidth, innerHeight], paused: movie_player.querySelector('video').paused, t: movie_player.querySelector('video').currentTime})";
     println!("home: {}", l.page_state(YT));
+    // The controls are not there during an advertisement.
+    for _ in 0..90 {
+        if l.page_state(YT)["ad"] != true {
+            break;
+        }
+        settle(1000);
+    }
     toggle(&player).unwrap();
     let small = l.new_window(&main);
     settle(1500);
@@ -418,6 +425,20 @@ fn a_public_page_by_hand() {
     settle(400);
     l.shot("miniplayer-youtube");
     l.capture(small, "miniplayer-youtube-window");
+    // A live stream: where its player is after ours was used. Its bar is at the bottom of the window.
+    const AT: &str = "(s => ({behind: s.seekableEnd - s.current, back: s.seekableEnd - s.seekableStart, can: s.allowSeeking, head: s.isAtLiveHead}))(movie_player.getProgressState())";
+    if l.page_state("!!movie_player.querySelector('.ytp-time-display.ytp-live')") == true {
+        for (name, x, y) in [("live", 0, 0), ("bar", 240, 252), ("back", 170, 135), ("go-live", 40, 230)] {
+            if x > 0 {
+                l.click(x, y);
+            }
+            settle(2000);
+            l.mouse("mouseMoved", 205, 61, 0);
+            settle(700);
+            println!("{name}: {}", l.page_state(AT));
+            l.shot(&format!("miniplayer-youtube-{name}"));
+        }
+    }
     toggle(&player).unwrap();
     settle(1500);
     println!("back: {}", l.page_state(YT));

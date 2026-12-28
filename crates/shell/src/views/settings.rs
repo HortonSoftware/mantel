@@ -74,7 +74,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
     let h = {
-        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, aimed: false, also: String::new(), seek: None };
+        let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, aimed: false, also: String::new(), keep: false, seek: None };
         l.fill(p);
         1e5 - l.a.h
     };
@@ -90,7 +90,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
 
 pub fn body(ui: &mut Ui, p: Page) {
     let a = ui.p.area();
-    List { ui, a, dry: false, aimed: false, also: String::new(), seek: None }.fill(p);
+    List { ui, a, dry: false, aimed: false, also: String::new(), keep: false, seek: None }.fill(p);
 }
 
 /// Whether there is something to look for, instead of a page.
@@ -130,9 +130,9 @@ const ALSO: [(&str, &str); 26] = [
 /// Whether each of the words is somewhere in `text`: at the start of a word, or anywhere if it is not too short for that.
 fn has(words: &str, text: &str) -> bool {
     // Both ways to write it, whichever the title has.
-    let plain = |s: &str| s.chars().map(smooth_core::search::fold).collect::<String>().replace("colour", "color");
+    let plain = |s: &str| s.chars().map(smooth_core::search::fold).collect::<String>().replace("colou", "colo");
     let text = plain(text);
-    plain(words).split_whitespace().all(|w| {
+    plain(words).split_whitespace().map(|w| w.trim_matches(',')).all(|w| {
         // One sign can be a whole word in Chinese or Japanese.
         let short = w.is_ascii() && w.len() < 3;
         if short {
@@ -172,6 +172,8 @@ struct List<'u, 'a, 'p> {
     aimed: bool,
     /// More that the next row can be found by.
     also: String,
+    /// The next row stays whatever is looked for, because the person is in the middle of changing it.
+    keep: bool,
     seek: Option<Seek>,
 }
 
@@ -211,20 +213,29 @@ impl List<'_, '_, '_> {
             self.aimed = true;
         }
     }
+    /// Whether the next row is to be there. While something is looked for, only if it fits, and under the name of its place.
+    fn wanted(&mut self, title: &str, sub: &str) -> bool {
+        let also = std::mem::take(&mut self.also);
+        let keep = std::mem::take(&mut self.keep);
+        let Some(k) = &mut self.seek else { return true };
+        // Those that stay come in the first pass, and not again in the second.
+        let wanted = if keep { !k.by_place } else { k.fits(title, &format!("{sub} {also}")) };
+        if !wanted {
+            return false;
+        }
+        if !std::mem::replace(&mut k.named, true) {
+            let at = if k.section.is_empty() || k.section == k.page { k.page.to_string() } else { format!("{} \u{b7} {}", k.page, k.section) };
+            self.heading(&at);
+        }
+        true
+    }
     /// Inline controls use the padded content area. A switch uses the entire card.
     fn row(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
         self.card(title, sub, ctl).map(|r| r.inset(ROW_PAD, 0.0))
     }
     fn card(&mut self, title: &str, sub: &str, ctl: f32) -> Option<Rect> {
-        let also = std::mem::take(&mut self.also);
-        if let Some(k) = &mut self.seek {
-            if !k.fits(title, &format!("{sub} {also}")) {
-                return None;
-            }
-            if !std::mem::replace(&mut k.named, true) {
-                let at = if k.section.is_empty() || k.section == k.page { k.page.to_string() } else { format!("{} \u{b7} {}", k.page, k.section) };
-                self.heading(&at);
-            }
+        if !self.wanted(title, sub) {
+            return None;
         }
         let r = self.a.cut_top(if sub.is_empty() { 50.0 } else { 62.0 }).inset(0.0, 3.0);
         let aimed = std::mem::take(&mut self.aimed);
@@ -272,6 +283,7 @@ impl List<'_, '_, '_> {
     /// A choice among many, which opens as a menu under the pointer.
     fn select(&mut self, title: &str, sub: &str, label: &str, widest: f32, menu: Menu) {
         let w = (widest + 52.0).min((self.a.w - 2.0 * ROW_PAD) * 0.5);
+        self.also = label.into();
         let Some(q) = self.row(title, sub, w) else { return };
         let r = rect(q.right() - w, q.cy() - 16.0, w, 32.0);
         self.ui.p.icon(g::DOWN, rect(r.right() - 30.0, r.y, 20.0, r.h), 12.0, self.ui.c.dim);
@@ -279,7 +291,7 @@ impl List<'_, '_, '_> {
     }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
-        self.also = label.into();
+        self.also = format!("{} {label}", self.also);
         if let Some(q) = self.row(title, sub, w) {
             self.ui.button(rect(q.right() - w, q.cy() - 16.0, w, 32.0), None, label, Kind::Normal, act).detail =
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
@@ -287,6 +299,7 @@ impl List<'_, '_, '_> {
     }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
+        self.also = hint.into();
         if let Some(q) = self.row(title, sub, w) {
             self.ui.field(rect(q.right() - w, q.cy() - 17.0, w, 34.0), f, hint, None, 13.0);
             if let Some(s) = self.ui.out.spots.last_mut() {
@@ -379,8 +392,21 @@ fn rows(l: &mut List, p: Page) {
         Page::Bar => {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
-            l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
-            if cfg.bar.all_screens {
+            let bars = st.desk.iter().filter(|s| s.bar).count();
+            let all = if st.desk.len() > 1 { bars == st.desk.len() } else { cfg.bar.all_screens };
+            l.switch(
+                tr("On every screen"),
+                "",
+                all,
+                Act::Set(Rc::new(move |c| {
+                    c.bar.all_screens = !all;
+                    c.bar.screens.clear();
+                })),
+            );
+            if st.desk.len() > 1 {
+                screens(l);
+            }
+            if bars > 1 {
                 l.pick(
                     tr("Open apps"),
                     tr("On the bar of each screen"),
@@ -582,6 +608,8 @@ fn rows(l: &mut List, p: Page) {
                 None => {
                     l.field(tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), Field::Town, tr("Search for a town"));
                     for t in st.towns.iter().take(6) {
+                        // Found by whatever finds the field.
+                        l.also = format!("{} {} {}", tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), tr("Search for a town"));
                         l.button(&t.name, &t.region, tr("Choose"), Act::Town(t.clone()));
                     }
                 }
@@ -620,6 +648,7 @@ fn rows(l: &mut List, p: Page) {
             if st.installed {
                 if let Some(v) = &st.newer {
                     if st.updating {
+                        l.also = format!("{} update", tr("New versions"));
                         l.row(tr("Fetching the new version"), v, 0.0);
                     } else {
                         l.button(tr("New version"), v, &tr("Update to {}").replace("{}", v), Act::Update);
@@ -632,6 +661,8 @@ fn rows(l: &mut List, p: Page) {
                         Answer::Newest => (tr("You have the newest version"), ""),
                         Answer::Failed(why) => (tr("That did not work"), why.as_str()),
                     };
+                    // It is the same row, whatever it says by now.
+                    l.also = format!("{} update", tr("New versions"));
                     l.button(title, sub, tr("Check now"), Act::CheckNow);
                 }
                 l.toggle(tr("Look for new versions"), "", cfg.general.updates, |c| c.general.updates ^= true);
@@ -639,6 +670,47 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
+    }
+}
+
+/// The screens as they stand on the desk, each a switch for its bar.
+fn screens(l: &mut List) {
+    const TALL: f32 = 132.0;
+    let st = l.ui.st;
+    l.also = st.desk.iter().map(|s| s.model.as_str()).collect::<Vec<_>>().join(" ");
+    if !l.wanted(tr("On every screen"), "") {
+        return;
+    }
+    let r = l.a.cut_top(TALL).inset(0.0, 3.0);
+    if l.dry {
+        return;
+    }
+    let c = l.ui.c;
+    l.ui.p.fill(r, ROW_RADIUS, c.card);
+    let all = &st.desk;
+    let (x, y) = all.iter().fold((f32::MAX, f32::MAX), |a, s| (a.0.min(s.at.x), a.1.min(s.at.y)));
+    let (right, bottom) = all.iter().fold((f32::MIN, f32::MIN), |a, s| (a.0.max(s.at.right()), a.1.max(s.at.bottom())));
+    let room = r.inset(ROW_PAD, 12.0);
+    let k = (room.w / (right - x)).min(room.h / (bottom - y));
+    let from = room.center((right - x) * k, (bottom - y) * k);
+    let only = all.iter().filter(|s| s.bar).count() == 1;
+    for (n, s) in all.iter().enumerate() {
+        let q = rect(from.x + (s.at.x - x) * k, from.y + (s.at.y - y) * k, s.at.w * k, s.at.h * k).inset(1.5, 1.5);
+        l.ui.p.fill(q, 7.0, if s.bar { c.accent.alpha(0.3) } else { c.well });
+        if s.bar {
+            // Where the bar is on it.
+            let w = q.w * 0.5;
+            let y = if st.cfg.bar.edge == Edge::Bottom { q.bottom() - 7.0 } else { q.y + 4.0 };
+            l.ui.p.fill(rect(q.cx() - w / 2.0, y, w, 3.0), 1.5, c.accent);
+        }
+        let name = if s.model.is_empty() { format!("{}", n + 1) } else { s.model.clone() };
+        l.ui.center(&name, q.inset(5.0, 8.0), 11.0, 600, if s.bar { c.text } else { c.dim });
+        let (key, on) = (s.key.clone(), !s.bar);
+        // The last bar stays.
+        let act = if s.bar && only { Act::None } else { Act::Set(Rc::new(move |c| c.bar.screens.extend([(key.clone(), on)]))) };
+        let spot = l.ui.spot(q, &name, 7.0, act);
+        spot.role = Role::Toggle(s.bar);
+        spot.detail = format!("{} \u{d7} {}", s.at.w, s.at.h);
     }
 }
 
@@ -707,6 +779,7 @@ fn setting(l: &mut List, module: &str, s: &Setting, now: &Value, control: Contro
         }
         Control::Number | Control::Text => {
             if l.ui.st.editing == Some(here()) {
+                l.keep = true;
                 return l.field(&s.title, about, Field::Module, "");
             }
             let (module, key) = here();
@@ -729,6 +802,7 @@ fn shortcut(l: &mut List, module: &str, id: &str, s: &ShortcutStatus) {
         Some(h) => (if h.unfit { tr("These keys cannot be used").to_string() } else { String::new() }, tr("Press the keys…")),
         None => (if s.state == ShortcutState::Taken { taken } else { String::new() }, s.keys.as_deref().unwrap_or(tr("No keys"))),
     };
+    l.keep = hearing.is_some();
     l.button(&s.title, &sub, label, Act::Open(What::Menu(Menu::Shortcut(module.into(), id.into()))));
 }
 
@@ -738,6 +812,7 @@ const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "use
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
+    l.also = format!("{} {}", tr("Automatic"), tr("As in Windows"));
     let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 321.0) else { return };
     let c = l.ui.c;
     let choices = ["", "windows", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];

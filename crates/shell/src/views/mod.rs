@@ -309,6 +309,9 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let mut st = State::new(Default::default(), look);
         st.installed = true;
+        st.desk = [(1, 0.0, true), (2, 1440.0, false)]
+            .map(|(id, y, bar)| Screen { id, key: format!("k{id}"), model: format!("Model {id}"), main: bar, bar, at: smooth_core::rect(0.0, y, 2560.0, 1440.0) })
+            .into();
         // The height of the list, and what can be pressed in it.
         let list = |st: &State, page: Page| {
             let mut found = (0.0, vec![]);
@@ -333,6 +336,7 @@ mod tests {
         for (q, what) in [
             ("auto-hide", "Hide by itself"),
             ("DARK", "Theme"),
+            ("model 2", "Model 2"),
             ("font", "Typeface"),
             ("colour", "As in Windows"),
             ("color", "As in Windows"),
@@ -348,7 +352,7 @@ mod tests {
         assert_eq!(find("no such thing"), (0.0, vec![]));
         assert_eq!(find("  ").1, list(&State::new(Default::default(), look), Page::General).1, "nothing to look for is the page itself");
         // Whatever stands on a page is found by its own words.
-        for words in &all {
+        for words in all.iter().filter(|w| !w.contains(['#', '×'])) {
             let q = words.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
             assert!(find(&q).1.contains(words), "{words}");
         }

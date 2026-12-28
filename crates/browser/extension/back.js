@@ -180,8 +180,26 @@ function connect() {
 /** Out from an earlier life of this worker: Chrome or the extension has been started again meanwhile. */
 const recover = () => inTurn(() => back());
 
-chrome.runtime.onMessage.addListener((m, from) => {
+/**
+ * Runs in the page itself, since only the player of YouTube knows how far back a live stream goes and whether it may be moved in: its
+ * video says it ends an hour from now. `to`: where to go, or null only to ask.
+ */
+const stream = to => {
+  try {
+    const p = document.querySelector('#movie_player');
+    if (to !== null) p.seekTo(to, true);
+    const s = p.getProgressState();
+    return { from: s.seekableStart, to: s.seekableEnd, at: s.current, can: s.allowSeeking === true, head: s.isAtLiveHead === true };
+  } catch { return null; }
+};
+chrome.runtime.onMessage.addListener((m, from, answer) => {
   if (from.id !== chrome.runtime.id || !from.tab) return;
+  if ('live' in m) {
+    chrome.scripting.executeScript({ target: { tabId: from.tab.id, frameIds: [from.frameId] }, world: 'MAIN', func: stream, args: [Number.isFinite(m.live) ? m.live : null] })
+      .then(r => answer(r[0]?.result ?? null), () => answer(null));
+    // The answer comes later.
+    return true;
+  }
   if ('playing' in m) return plays(from.tab.id, from.frameId, m.playing);
   inTurn(async () => {
     if ((await saved())?.tab !== from.tab.id) return;

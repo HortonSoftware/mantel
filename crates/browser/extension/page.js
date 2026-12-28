@@ -195,7 +195,12 @@
     .bar b { position: absolute; top: 3px; left: calc(var(--at) * 100% - 5px); width: 10px; height: 10px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / .5); }
     .seek { --fill: var(--accent); }
     .volume { --fill: #fff; width: 68px; }
-    .live .seek { display: none; }
+    .row .air { display: none; grid-auto-flow: column; gap: 6px; width: auto; padding: 0 8px; margin-left: -8px; border-radius: 14px; font-variant-numeric: normal; text-shadow: 0 1px 3px rgb(0 0 0 / .6); }
+    .air::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: rgb(255 255 255 / .5); }
+    .head .air::before { background: #ff4040; }
+    .live .air { display: grid; }
+    /* A stream that can only be watched as it comes. */
+    .fixed :is(.seek, .jump) { display: none; }
     .edge { position: absolute; pointer-events: auto; }
     /* An advertisement is left alone: it keeps the controls of its page, and none of ours that would pass over it. */
     .ad .middle, .ad .low, .ad .shade { display: none; }
@@ -235,17 +240,54 @@
     sheet.replaceSync(CSS); quiet.replaceSync(QUIET);
     root.adoptedStyleSheets = [sheet];
     if (player) document.adoptedStyleSheets = [...document.adoptedStyleSheets, quiet];
-    const jump = s => { const v = video(); if (v && !ad()) v.currentTime = Math.min(Math.max(0, v.currentTime + s), Number.isFinite(v.duration) ? v.duration - 0.1 : Infinity); draw(); };
+    // A live stream of YouTube, as its player last told, and when that was. The number of the last question: older answers no longer count.
+    let film = null, asked = 0, turn = 0, wait = 0;
+    const live = v => player ? !!player.querySelector('.ytp-time-display.ytp-live') : !Number.isFinite(v.duration);
+    async function ask(to) {
+      asked = performance.now();
+      const mine = ++turn;
+      let r = null;
+      try { r = await chrome.runtime.sendMessage({ live: to ?? null }); } catch { /* the extension is gone */ }
+      if (mine === turn) { film = r; draw(); }
+    }
+    /** From where to where one can go, and where it is. */
+    function span(v) {
+      if (!live(v)) return { from: 0, to: v.duration || 0, at: v.currentTime, can: Number.isFinite(v.duration) };
+      if (player) return film ?? { from: 0, to: 0, at: 0, can: false, head: true };
+      const r = v.seekable, from = r.length ? r.start(0) : 0, to = r.length ? r.end(r.length - 1) : 0;
+      // The newest part is always some seconds behind, and many keep only the last few for going back.
+      return { from, to, at: v.currentTime, can: Number.isFinite(to) && to - from > 60, head: to - v.currentTime < 20 };
+    }
+    function go(where) {
+      const v = video();
+      if (!v || ad()) return;
+      const s = span(v);
+      if (!s.can) return;
+      const to = Math.min(Math.max(s.from, where(s)), live(v) ? s.to : s.to - 0.1);
+      if (live(v) && player) {
+        // Shown at once. The player is told where the pointer comes to rest.
+        film = { ...s, at: to, head: to === s.to };
+        turn++;
+        clearTimeout(wait);
+        asked = Infinity;
+        wait = setTimeout(() => ask(to), 120);
+      } else v.currentTime = to;
+      draw();
+    }
+    const jump = s => go(f => f.at + s);
     const ad = () => !!player?.classList.contains('ad-showing');
-    const ten = (name, icon, s) => { const b = press(name, icon, () => jump(s)); b.append(make('span', 'ten', '10')); return b; };
+    const ten = (name, icon, s) => { const b = press(name, icon, () => jump(s)); b.classList.add('jump'); b.append(make('span', 'ten', '10')); return b; };
     const play = press('Pause', 'pause', () => toggle(), 'play solid');
     const loud = press('Mute', 'sound', () => { const v = video(); if (v) v.muted = !v.muted; draw(); });
     const time = make('span', 'time');
-    const seek = slide('Position', 'seek', f => { const v = video(); if (v && !ad() && Number.isFinite(v.duration)) v.currentTime = f * v.duration; draw(); });
+    const seek = slide('Position', 'seek', f => go(s => s.from + f * (s.to - s.from)));
+    const air = make('button', 'air', 'Live');
+    air.ariaLabel = 'Go to live'; air.tabIndex = 0; air.setAttribute('role', 'button');
+    air.addEventListener('click', () => go(s => s.to));
     const volume = slide('Volume', 'volume', f => { const v = video(); if (v) { v.volume = f; v.muted = f === 0; } draw(); });
     const shown = make('div', 'shown', make('div', 'shade'),
       make('div', 'middle', ten('Back 10 seconds', 'back', -10), play, ten('Forward 10 seconds', 'on', 10)),
-      make('div', 'low', make('div', 'row', time, loud, volume), seek),
+      make('div', 'low', make('div', 'row', air, time, loud, volume), seek),
       make('div', 'top', press('Back to the tab', 'tab', () => say({ back: true })), press('Close', 'close', () => say({ close: true }))));
     const all = make('div', 'all', make('div', 'ring'), shown);
     all.style.setProperty('--accent', /^#[0-9a-f]{6}$/i.test(look?.accent) ? look.accent : '#4cc2ff');
@@ -271,11 +313,15 @@
     function draw() {
       const v = video();
       if (!v || !all.classList.contains('awake') && icon) return;
-      const live = !Number.isFinite(v.duration), silent = v.muted || v.volume === 0, now = `${v.paused}${silent}`;
+      const silent = v.muted || v.volume === 0, now = `${v.paused}${silent}`;
       all.classList.toggle('ad', ad());
-      all.classList.toggle('live', live);
-      time.textContent = live ? 'Live' : `${clock(v.currentTime)} / ${clock(v.duration || 0)}`;
-      seek.at(live ? 1 : v.currentTime / (v.duration || 1));
+      const onAir = live(v), s = span(v);
+      if (onAir && player && performance.now() - asked > 1000) ask();
+      all.classList.toggle('live', onAir);
+      all.classList.toggle('head', !!s.head);
+      all.classList.toggle('fixed', onAir && !s.can);
+      time.textContent = !onAir ? `${clock(s.at)} / ${clock(s.to)}` : s.head ? '' : `-${clock(s.to - s.at)}`;
+      seek.at(s.head ? 1 : (s.at - s.from) / (s.to - s.from || 1));
       volume.at(silent ? 0 : v.volume);
       if (now === icon) return;
       icon = now;
@@ -303,6 +349,7 @@
       raise() { if (host.matches(':popover-open')) host.hidePopover(); host.showPopover(); },
       end() {
         clearTimeout(sleep);
+        clearTimeout(wait);
         removeEventListener('pointermove', wake, true);
         document.removeEventListener('pointerout', leave, true);
         for (const n of news) document.removeEventListener(n, draw, true);

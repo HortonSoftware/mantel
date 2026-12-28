@@ -189,6 +189,8 @@ pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
     pub all_screens: bool,
+    /// The screens where the person chose, by what Windows calls the place they are plugged in. All others follow `all_screens`.
+    pub screens: BTreeMap<String, bool>,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
     /// Open panels beside the bar without moving its islands.
@@ -349,6 +351,7 @@ impl Default for Bar {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             all_screens: true,
+            screens: BTreeMap::new(),
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
             hide: Hide::Never,
@@ -410,6 +413,20 @@ impl Ai {
             Count::Left => 1.0 - used,
             Count::Used => used,
         }
+    }
+}
+impl Bar {
+    /// On which of these screens there is a bar. `all`: what each is called, and whether it is the main one. There is
+    /// always one, also if those that were chosen are not plugged in.
+    pub fn stands_on(&self, all: &[(&str, bool)]) -> Vec<bool> {
+        let mut on: Vec<_> = all.iter().map(|(key, main)| *self.screens.get(*key).unwrap_or(&(self.all_screens || *main))).collect();
+        if !on.contains(&true) {
+            on = all.iter().map(|a| a.1).collect();
+        }
+        if let (false, Some(first)) = (on.contains(&true), on.first_mut()) {
+            *first = true;
+        }
+        on
     }
 }
 impl Config {
@@ -489,6 +506,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn each_screen_can_be_without_a_bar_but_not_all() {
+        let desk = [("a", true), ("b", false), ("c", false)];
+        let mut bar = Bar::default();
+        assert_eq!(bar.stands_on(&desk), [true; 3], "as long as nobody chose");
+        bar.screens = [("b".to_string(), false)].into();
+        assert_eq!(bar.stands_on(&desk), [true, false, true]);
+        assert_eq!(bar.stands_on(&[("b", true)]), [true], "the only one that is plugged in");
+        bar.screens.insert("a".into(), false);
+        assert_eq!(bar.stands_on(&desk), [false, false, true], "the main one can be without");
+        assert_eq!(bar.stands_on(&desk[..2]), [true, false], "then the main one has it");
+        bar.all_screens = false;
+        bar.screens = [("c".to_string(), true)].into();
+        assert_eq!(bar.stands_on(&desk), [true, false, true], "only the main one, and one more");
+        assert!(bar.stands_on(&[]).is_empty());
+        let mut c = Config::default();
+        c.bar.screens = [(r"\\?\DISPLAY#ABC1234#5&1&0&UID1#{e6f0}".to_string(), false)].into();
+        assert_eq!(Config::parse(&toml::to_string(&c).unwrap()).bar.screens, c.bar.screens, "such names can be saved");
+    }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

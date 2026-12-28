@@ -116,6 +116,27 @@ pub enum Tab {
     Module(ItemRef),
 }
 
+/// Each test has a thread of its own. When the last one that uses Windows Runtime ends, Windows unloads its libraries, but the
+/// next test still has the way into them that was kept. In the bar the main thread is there for as long as the program.
+#[cfg(test)]
+fn stay_loaded() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: no pointers. It is never given back, so it lasts until the tests end.
+    ONCE.call_once(|| drop(unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }));
+}
+
+/// A screen that is plugged in, for the settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Screen {
+    pub id: isize,
+    /// What it is remembered by.
+    pub key: String,
+    pub model: String,
+    pub main: bool,
+    pub bar: bool,
+    pub at: smooth_core::Rect,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
@@ -543,6 +564,8 @@ pub struct State {
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
+    /// All screens, also those without a bar.
+    pub desk: Vec<Screen>,
     pub claude_ready: bool,
     pub autostart: bool,
     /// A trial by `scripts/try.ps1`: whatever would still be there after it is not offered.
@@ -563,6 +586,8 @@ pub struct State {
 
 impl State {
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
+        #[cfg(test)]
+        stay_loaded();
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
@@ -648,6 +673,7 @@ impl State {
             switch: vec![],
             monitor: 0,
             main: 0,
+            desk: vec![],
             claude_ready: false,
             autostart: false,
             tried: false,
@@ -834,19 +860,23 @@ impl State {
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
         let b = &self.cfg.bar;
-        b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
+        self.desk.iter().filter(|s| s.bar).count() > 1 && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
+    }
+    /// Whether the bar of a screen is where to look for this window. One on a screen without a bar is on the main one.
+    fn belongs(&self, w: &os::wins::Win, monitor: isize) -> bool {
+        w.monitor == monitor || monitor == self.main && !self.desk.iter().any(|s| s.bar && s.id == w.monitor)
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
         if !self.own_only(monitor) {
             return self.tasks.clone();
         }
-        smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
+        smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && self.belongs(w, monitor)))
     }
     /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
     pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
         let all: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect();
-        let own: Vec<_> = all.iter().copied().filter(|w| w.monitor == monitor).collect();
+        let own: Vec<_> = all.iter().copied().filter(|w| self.belongs(w, monitor)).collect();
         if own.is_empty() || !self.own_only(monitor) {
             all
         } else {
@@ -1451,6 +1481,7 @@ mod tests {
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.main = 1;
+        st.desk = [(1, true), (2, true), (3, false)].map(|(id, bar)| Screen { id, bar, ..Default::default() }).into();
         for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
             st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
             st.owner.insert(hwnd, id.into());
@@ -1466,9 +1497,15 @@ mod tests {
         assert_eq!(windows(&st, "b", 2), [12], "better the one elsewhere than a second one");
         st.cfg.bar.apps_on = AppsOn::Own;
         assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a1 b1".into(), "a1".into()));
+        // A third screen has no bar. What is on it must be somewhere.
+        st.wins.push(os::wins::Win { hwnd: 13, title: "x".into(), aumid: "c".into(), exe: String::new(), pid: 1, minimized: false, monitor: 3 });
+        st.owner.insert(13, "c".into());
+        st.tasks.push(task("c", &[13], false));
+        assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a1 b1 c1".into(), "a1".into()));
+        assert_eq!(windows(&st, "c", 1), [13]);
         // With a single bar nothing may go missing.
-        st.cfg.bar.all_screens = false;
-        assert_eq!(shown(&st, 1), "pin0 a2 b1");
+        st.desk[1].bar = false;
+        assert_eq!(shown(&st, 1), "pin0 a2 b1 c1");
     }
     #[test]
     fn a_holiday_lasts_all_day() {

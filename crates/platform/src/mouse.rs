@@ -68,7 +68,8 @@ fn hear(w: HWND, on: bool) {
         eprintln!("cannot listen to the mouse: {e}");
     }
 }
-fn held() -> bool {
+/// Whether a button is down, so that something may be on its way to somewhere else.
+pub fn held() -> bool {
     // SAFETY: no pointers.
     [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
 }

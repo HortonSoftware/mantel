@@ -26,6 +26,12 @@ shell    state, views, input, and the loop that ties them together
 `compose` knows nothing about the shell, `platform` draws nothing, and `core` has no Windows in it. Of `protocol`, which the bar shares with
 Core and the modules, `core` uses only the types; the pipe in it belongs to the shell.
 
+## Which screens
+
+*Settings > Bar* has a small map of the screens, each a switch for its bar. What was chosen is remembered by the place where the screen is plugged in
+(`util::known`), since the numbers of Windows change. A screen nobody chose for follows *On every screen*. There is always one bar: if none of the chosen
+ones is plugged in, the main screen has it. Windows on a screen without a bar belong to the bar of the main one.
+
 ## One screen
 
 Each monitor has a pair of windows covering all of it:

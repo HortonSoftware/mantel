@@ -55,6 +55,7 @@ The place is written down before the tab leaves: window, neighbours, pin, group.
 
 ## Limits
 
+- A live stream has a *Live* button in place of its length, red while it is at the newest part. The bar covers what can be gone back to. YouTube's own player is asked for that (`stream` in `back.js`), because the length of its video is an hour too long. Where a stream does not allow going back, there is no bar.
 - Advertisements are left alone: while YouTube shows one, its own controls are there, and ours that would pass over it are not. On other sites this cannot be known.
 - A real full-screen game covers it. F11 fills the screen with it, and F11 again makes it small.
 - Closing the window with Alt+F4 or Ctrl+W closes the tab, as in any window of Chrome.
