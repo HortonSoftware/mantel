@@ -304,6 +304,24 @@ fn another_program_gets_its_menus_without_waiting_for_a_helper() {
         gone();
     }
     assert!(quick < Duration::from_millis(700), "{quick:?}");
+    // With a phone, and only for files.
+    door.can_phone(true);
+    std::fs::create_dir_all(l.dir.join("fleet")).unwrap();
+    for (names, offered) in [(&["sail.txt", "fleet"][..], false), (&["sail.txt", "anchor.txt"], true)] {
+        let all: Vec<_> = names.iter().map(|n| Pidl::parse(l.dir.join(n).to_str().unwrap()).unwrap()).collect();
+        let what = What::items(&all).unwrap();
+        door.show(Wanted { what, at: (200, 200), extended: false, place: std::sync::Arc::new(Nowhere), done: Box::new(|_| {}) });
+        let w = first();
+        let lines = wait("its lines", || Some(l.lines(w)).filter(|n| n.len() > 5));
+        assert_eq!(lines.iter().any(|n| n.0 == "Send to phone"), offered, "{names:?}");
+        if offered {
+            l.press(w, "Send to phone");
+            assert_eq!(wait("it is sent", || Some(took()).filter(|t| !t.is_empty())), ["to phone 2"]);
+        } else {
+            key(w, 0x1b);
+        }
+        gone();
+    }
     door.quit();
     thread.join().unwrap();
 }

@@ -10,6 +10,7 @@ use crate::window::{self, Shared};
 use crate::work::exact;
 use mantel_kit::out as kit;
 use mantel_kit::window::Handle;
+use mantel_protocol::Outcome;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -417,6 +418,16 @@ impl Hands for Real {
             }
         });
     }
+    fn phone_takes(&self, files: usize) -> bool {
+        self.shared.phone.takes(files)
+    }
+    fn to_phone(&self, files: Vec<PathBuf>, tell: Tell) {
+        self.shared.phone.send(&files, move |o| {
+            if let Outcome::Denied { message } | Outcome::Failed { message, .. } | Outcome::Unavailable { message } | Outcome::Uncertain { message } = o {
+                tell.trouble(format!("Not sent: {message}"));
+            }
+        });
+    }
     /// Lasts until the person lets go. Whoever takes them may move them, which is all theirs to do: we delete nothing afterwards.
     fn drag(&self, window: Handle, folder: &Path, items: &[Item]) -> std::result::Result<(), String> {
         kit::drag(window.hwnd(), DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, || data(folder, items)).map_err(|e| e.message())
@@ -430,8 +441,12 @@ impl Hands for Real {
 
 /// Writes down what it was told to do, for tests and pictures.
 #[derive(Default)]
-pub struct Told(std::sync::Mutex<Vec<String>>, std::sync::Mutex<(u32, Option<Paste>)>);
+pub struct Told(std::sync::Mutex<Vec<String>>, std::sync::Mutex<(u32, Option<Paste>)>, std::sync::atomic::AtomicBool);
 impl Told {
+    /// A phone comes or goes.
+    pub fn phone(&self, there: bool) {
+        self.2.store(there, std::sync::atomic::Ordering::Relaxed);
+    }
     /// Something is on the clipboard, or nothing that is a file.
     pub fn board(&self, paths: &[&str], cut: bool) {
         self.put((!paths.is_empty()).then(|| (paths.iter().map(PathBuf::from).collect(), cut)));
@@ -494,6 +509,12 @@ impl Hands for Told {
     }
     fn terminal(&self, folder: PathBuf, _: Tell) {
         self.say("terminal", &[folder]);
+    }
+    fn phone_takes(&self, files: usize) -> bool {
+        files <= mantel_protocol::phone::MOST && self.2.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn to_phone(&self, files: Vec<PathBuf>, _: Tell) {
+        self.say("to phone", &files);
     }
     fn drag(&self, _: Handle, folder: &Path, items: &[Item]) -> std::result::Result<(), String> {
         self.say("drag", &items.iter().map(|i| folder.join(&i.name)).collect::<Vec<_>>());

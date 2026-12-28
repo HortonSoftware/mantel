@@ -6,6 +6,7 @@ use crate::pidl::{Pidl, What};
 use mantel_protocol::look::Look;
 use mantel_protocol::message::{code, ItemRef, Stop};
 use mantel_protocol::names::{ModuleState, Modules};
+use mantel_protocol::phone::ToPhone;
 use mantel_protocol::pipe::{connect, PipeName};
 use mantel_protocol::*;
 use serde::Deserialize;
@@ -60,6 +61,7 @@ fn what(s: &Show) -> Option<What> {
 struct Side {
     door: Door,
     module: String,
+    phone: Arc<ToPhone>,
 }
 impl Handler for Side {
     fn started(&self, conn: &Connection) {
@@ -67,7 +69,10 @@ impl Handler for Side {
         conn.subscribe(names::MODULES);
         conn.subscribe(&names::settings_topic(&self.module));
     }
-    fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+    fn changed(&self, conn: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+        if self.phone.changed(conn, topic, data) {
+            self.door.can_phone(self.phone.there());
+        }
         if topic == names::LOOK {
             self.door.look(Look::read(data));
         } else if topic == names::MODULES {
@@ -75,6 +80,11 @@ impl Handler for Side {
             self.door.can_send(all.get(SEND).is_some_and(|m| m.state == ModuleState::On));
         } else if topic == names::settings_topic(&self.module) {
             self.door.settings(settings(data));
+        }
+    }
+    fn topic_closed(&self, _: &Connection, topic: &str, _: &str, _: &str) {
+        if self.phone.closed(topic) {
+            self.door.can_phone(false);
         }
     }
     fn call(&self, _: &Connection, call: Call, reply: Reply) {
@@ -114,6 +124,7 @@ type Line = Arc<OnceLock<Connection>>;
 struct Computer {
     core: Line,
     module: String,
+    phone: Arc<ToPhone>,
 }
 impl Around for Computer {
     fn front(&self, w: HWND) {
@@ -144,6 +155,10 @@ impl Around for Computer {
                 c.call_then(Call::new(SEND, "open", json!({ "page": "send" })), |_| {});
             }
         });
+    }
+    fn to_phone(&self, paths: Vec<PathBuf>) {
+        // The module Phone shows how it goes.
+        self.phone.send(&paths, |_| {});
     }
     fn hidden(&self, all: Vec<String>) {
         if let Some(c) = self.core.get() {
@@ -197,7 +212,8 @@ fn quiet() -> bool {
 pub fn run() -> Result<(), Box<dyn Error>> {
     let launch = Launch::read(std::io::stdin())?;
     let core: Line = Arc::default();
-    let around = Box::new(Computer { core: core.clone(), module: launch.module.clone() });
+    let phone = Arc::<ToPhone>::default();
+    let around = Box::new(Computer { core: core.clone(), module: launch.module.clone(), phone: phone.clone() });
     let setup = Setup { program: std::env::current_exe()?, env: vec![], folder: Path::new(&launch.data).join("warm"), around, hands: (!quiet()).then_some(|| Box::new(Real)), real: true, warm: false };
     let failed: Arc<Mutex<Option<Box<dyn Error + Send + Sync>>>> = Arc::default();
     let f = failed.clone();
@@ -205,7 +221,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         let opened = (|| -> Result<Connection, Box<dyn Error + Send + Sync>> {
             let stream = connect(&PipeName::named(&launch.pipe)?, SHORT)?;
             let role = Role::Module { module: launch.module.clone(), token: launch.token.clone() };
-            let side = Side { door: door.clone(), module: launch.module.clone() };
+            let side = Side { door: door.clone(), module: launch.module.clone(), phone };
             Ok(Connection::open(stream.ends()?, &Hello::new("Right-click menu", env!("CARGO_PKG_VERSION"), role), Arc::new(side), SHORT)?)
         })();
         match opened {
@@ -244,6 +260,10 @@ mod tests {
         let two = of(json!({ "paths": [path("harbour"), path("sail.txt")], "x": 0, "y": 0 })).unwrap();
         assert_eq!(two.paths(), [dir.join("harbour"), dir.join("sail.txt")]);
         assert!(of(json!({ "folder": path("harbour"), "x": 0, "y": 0 })).unwrap().items.is_empty());
+        assert!(!two.only_files(), "one is a folder");
+        std::fs::write(dir.join("boat.zip"), "").unwrap();
+        assert!(of(json!({ "paths": [path("boat.zip"), path("sail.txt")], "x": 0, "y": 0 })).unwrap().only_files());
+        assert!(!of(json!({ "folder": path("harbour"), "x": 0, "y": 0 })).unwrap().only_files());
         assert!(of(json!({ "paths": [path("gone.txt")], "x": 0, "y": 0 })).is_none());
         assert!(of(json!({ "paths": ["sail.txt"], "x": 0, "y": 0 })).is_none(), "from where?");
         assert!(of(json!({ "paths": [path("harbour")], "folder": path("harbour"), "x": 0, "y": 0 })).is_none());

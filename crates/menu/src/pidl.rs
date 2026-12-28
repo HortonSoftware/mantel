@@ -156,6 +156,20 @@ impl What {
         let list = |i: usize| Pidl::read(b.get(word(4 + 4 * i)?..)?);
         (count <= b.len() / 4).then(|| Some(What { folder: list(0)?, items: (1..=count).map(list).collect::<Option<_>>()? }))?
     }
+    /// There are some, and all of them are files. The folder knows that by their lists, so no disk is asked.
+    pub fn only_files(&self) -> bool {
+        let all: Vec<_> = self.items.iter().map(Pidl::ptr).collect();
+        // SAFETY: the lists live through the calls.
+        let common = || unsafe {
+            let folder: IShellFolder = if self.folder.is_desktop() { SHGetDesktopFolder()? } else { SHBindToObject(None, self.folder.ptr(), None)? };
+            let mut a = (SFGAO_STREAM | SFGAO_FILESYSTEM).0 as u32;
+            folder.GetAttributesOf(&all, &mut a)?;
+            Result::Ok(a)
+        };
+        // A zip file is a folder, too, but no folder has a stream.
+        let wanted = (SFGAO_STREAM | SFGAO_FILESYSTEM).0 as u32;
+        !all.is_empty() && common().is_ok_and(|a| a & wanted == wanted)
+    }
     pub fn paths(&self) -> Vec<PathBuf> {
         if self.items.is_empty() {
             return self.folder.path().into_iter().collect();

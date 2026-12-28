@@ -78,7 +78,7 @@ fn main() -> Result<()> {
     let _drawing = system::prepare_thread()?;
     let gfx = Gfx::new()?;
     let more = Wish { more: true, ..Wish::default() };
-    let own = lines(Things { items: 1, real: true, folder: false, send: true }, None);
+    let own = lines(Things { items: 1, real: true, folder: false, send: true, phone: true }, None);
     let of_file = arrange(&file(), &own, more);
     let hidden = ["Print".to_string(), "Give access to".into()];
     let everything = arrange(&file(), &own, Wish { hidden: &hidden, all: true, ..more });

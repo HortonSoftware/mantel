@@ -341,6 +341,9 @@ impl Around for Fake {
     fn send(&self, paths: Vec<PathBuf>) {
         done(format!("send {}", paths.len()));
     }
+    fn to_phone(&self, paths: Vec<PathBuf>) {
+        done(format!("to phone {}", paths.len()));
+    }
     fn hidden(&self, all: Vec<String>) {
         done(format!("hidden {all:?}"));
     }

@@ -10,6 +10,7 @@ use mantel_protocol::files::{File, FileKind, Files};
 use mantel_protocol::item::*;
 use mantel_protocol::look::Look;
 use mantel_protocol::message::{code, ItemRef, Stop};
+use mantel_protocol::phone::ToPhone;
 use mantel_protocol::pipe::{connect, PipeName};
 use mantel_protocol::*;
 use std::collections::{HashMap, HashSet};
@@ -140,8 +141,8 @@ fn background(face: &Face) -> Vec<Part> {
     out
 }
 
-/// What the bar gets to see.
-pub fn items(face: &Face, store: &Store) -> Items {
+/// What the bar gets to see. `phone`: there is one that takes files.
+pub fn items(face: &Face, store: &Store, phone: bool) -> Items {
     let s = &face.settings;
     let mut parts = vec![];
     let mut out = Items::new();
@@ -176,7 +177,10 @@ pub fn items(face: &Face, store: &Store) -> Items {
         parts.push(Part::Switch { label: "Microphone".into(), on: s.hear.microphone, action: Action::new("microphone") });
         if let Some(id) = face.saved {
             let parts = vec![Part::Icon { mark: Mark::Glyph("check".into()), label: None }, Part::Text { text: "Saved".into(), role: TextRole::Heading }];
-            let more = vec![button("Trim", "cut", ButtonRole::Normal, of("trim", id)), button("Show in folder", "folder", ButtonRole::Normal, of("show", id))];
+            let mut more = vec![button("Trim", "cut", ButtonRole::Normal, of("trim", id)), button("Show in folder", "folder", ButtonRole::Normal, of("show", id))];
+            if phone {
+                more.push(button("Send to phone", "phone", ButtonRole::Normal, of("to_phone", id)));
+            }
             out.insert("saved".into(), Item::Activity(Activity { label: "Recording saved".into(), parts, more, urgency: Urgency::Normal, open: None, action: None }));
         }
     }
@@ -207,12 +211,13 @@ struct Shown {
     face: Mutex<Face>,
     /// What is in the topic with the files, so that it goes out only when it is different.
     files: Mutex<Value>,
+    phone: ToPhone,
 }
 impl Shown {
     fn show(&self) {
         let (items, files) = {
             let (face, store) = (lock(&self.face).clone(), lock(&self.store));
-            (items(&face, &store), store.latest())
+            (items(&face, &store, self.phone.there()), store.latest())
         };
         let _ = self.hub.set(ITEMS, serde_json::to_value(items).unwrap_or_default());
         let mut was = lock(&self.files);
@@ -322,6 +327,9 @@ impl Handler for Side {
         conn.subscribe(&names::settings_topic(&self.module));
     }
     fn changed(&self, conn: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+        if self.shown.phone.changed(conn, topic, data) {
+            self.shown.show();
+        }
         if topic == names::LOOK {
             self.door.ask(Window::Look(Look::read(data)));
         } else if topic == names::settings_topic(&self.module) {
@@ -333,6 +341,11 @@ impl Handler for Side {
                 // Without footage there is nothing to mark.
                 self.ask(Ask::Mark(Moment::new(Kind::Picture, f.time, Some(f.path)), Box::new(|_| {})));
             }
+        }
+    }
+    fn topic_closed(&self, _: &Connection, topic: &str, _: &str, _: &str) {
+        if self.shown.phone.closed(topic) {
+            self.shown.show();
         }
     }
     fn call(&self, conn: &Connection, call: Call, reply: Reply) {
@@ -371,6 +384,10 @@ impl Handler for Side {
             }
             "copy" => match self.path(&call) {
                 Some(p) => self.door.ask(Window::Copy(p, answer(reply))),
+                None => gone(reply),
+            },
+            "to_phone" => match self.path(&call) {
+                Some(p) => self.shown.phone.send(&[p], |o| reply.finish(o)),
                 None => gone(reply),
             },
             "show" => match self.path(&call) {
@@ -420,7 +437,7 @@ pub fn show(path: &Path) -> std::io::Result<()> {
 pub fn run() -> Result<(), Box<dyn Error>> {
     let launch = Launch::read(std::io::stdin())?;
     let store = Arc::new(Mutex::new(Store::open(&Path::new(&launch.data).join("videos"))?));
-    let shown = Arc::new(Shown { hub: Hub::new(), store: store.clone(), face: Mutex::default(), files: Mutex::default() });
+    let shown = Arc::new(Shown { hub: Hub::new(), store: store.clone(), face: Mutex::default(), files: Mutex::default(), phone: ToPhone::default() });
     shown.show();
     let face = shown.clone();
     let (live, to) = Live::new(
@@ -477,7 +494,7 @@ mod tests {
             Face { saved: Some(id), trouble: Some("The disk is full, so the recording has ended.".into()), no_card: true, settings: on, ..Face::default() },
         ];
         for f in &faces {
-            let all = items(f, &lock(&store));
+            let all = items(f, &lock(&store), true);
             let found = check(&all, &manifest);
             assert!(found.is_empty(), "{found:?}");
             assert_eq!(all.contains_key("recording"), f.going.is_some());
@@ -487,8 +504,11 @@ mod tests {
             let heard = f.going.as_ref().is_some_and(|g| g.silent.is_none());
             assert_eq!(line.matches(r#""glyph":"microphone""#).count(), if heard { 2 } else { 0 });
             assert!(line.contains(" PM") || line.contains(" AM"));
+            // On the card of what was just saved, and only with a phone.
+            assert_eq!(line.matches("Send to phone").count(), f.saved.iter().count());
+            assert!(!serde_json::to_string(&items(f, &lock(&store), false)).unwrap().contains("to_phone"));
         }
-        assert!(serde_json::to_string(&items(&faces[2], &lock(&store))).unwrap().contains("1:01:23"));
+        assert!(serde_json::to_string(&items(&faces[2], &lock(&store), false)).unwrap().contains("1:01:23"));
     }
     #[test]
     fn background_recording_can_always_be_seen() {
@@ -497,7 +517,7 @@ mod tests {
         let store = Store::open(&dir.0).unwrap();
         let on = Background { on: true, microphone: true, ..Background::default() };
         let line = |back: Back, kept| {
-            let all = items(&Face { background: on.clone(), back, kept, ..Face::default() }, &store);
+            let all = items(&Face { background: on.clone(), back, kept, ..Face::default() }, &store, false);
             let found = check(&all, &manifest);
             assert!(found.is_empty(), "{found:?}");
             // It goes on all day. An update must not wait for it, as it does for an activity that is not of low urgency.

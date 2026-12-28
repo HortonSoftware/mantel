@@ -19,6 +19,8 @@ pub enum Own {
     Personalise,
     /// With the module Send Files.
     Send,
+    /// With the module Phone.
+    ToPhone,
     CopyPath,
     Terminal,
     Hide(String),
@@ -443,6 +445,7 @@ pub(crate) mod tests {
     fn what_is_used_most_comes_first_and_nothing_is_lost() {
         let own = [
             OwnLine::new(Own::Send, "Send with Send Files", "send", Spot::Middle),
+            OwnLine::new(Own::ToPhone, "Send to phone", "phone", Spot::Middle),
             OwnLine::new(Own::CopyPath, "Copy path", "copy", Spot::Middle),
             OwnLine::new(Own::Terminal, "Open in terminal", "window", Spot::Middle),
         ];
@@ -454,6 +457,7 @@ pub(crate) mod tests {
                 "Open",
                 "Open with",
                 "-Send with Send Files",
+                "Send to phone",
                 "Open in terminal",
                 "Copy as path",
                 "Send to",
