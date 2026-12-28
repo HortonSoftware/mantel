@@ -90,6 +90,7 @@ struct Place {
     size: u32,
     hot: P,
     k: f32,
+    sharp: bool,
 }
 impl Place {
     fn at(&self, x: f32, y: f32) -> P {
@@ -98,7 +99,7 @@ impl Place {
     /// How much of the pixel is within `by` of the form.
     fn covered(&self, f: &Form, x: u32, y: u32, by: f32) -> f32 {
         let d = f.distance(self.at(x as f32 + 0.5, y as f32 + 0.5));
-        if (d - by).abs() > 0.75 / self.k {
+        if self.sharp || (d - by).abs() > 0.75 / self.k {
             return if d < by { 1.0 } else { 0.0 };
         }
         let sub = |i: i32| (i as f32 + 0.5) / FINE as f32;
@@ -168,7 +169,7 @@ pub fn draw(style: Style, shape: Shape, size: u32, c: Colours, still: bool) -> V
     let steps = if still { 1 } else { shape.steps(size) };
     let k = size as f32 / 32.0;
     let s = sketch(style, shape, k);
-    let g = Place { size, hot: [s.origin.0, s.origin.1], k };
+    let g = Place { size, hot: [s.origin.0, s.origin.1], k, sharp: s.sharp };
     let mut under = vec![[0.0; 4]; (size * size) as usize];
     shade(&mut under, g, s.line, &s.parts);
     s.parts.iter().for_each(|p| paint(&mut under, g, s.line, p, c));
@@ -201,8 +202,8 @@ mod tests {
         });
     }
 
-    /// Every size from the smallest pointer of Windows on a screen at 100 percent to the largest.
-    const SIZES: [u32; 9] = [32, 40, 48, 56, 64, 72, 96, 128, 256];
+    /// From the smallest pointer of Windows on a screen at 100 percent to a large one, with some that only a scaling of one's own gives.
+    const SIZES: [u32; 14] = [32, 34, 36, 38, 40, 48, 50, 51, 56, 64, 72, 96, 128, 256];
 
     /// The same on both sides of the pixel that points, but for its shadow.
     fn even(i: &Image, off: i32, what: &str) {
@@ -227,7 +228,11 @@ mod tests {
                 let off = (square + 1) % 2;
                 match shape {
                     // It points with the middle of its dot.
-                    Help | Starting | Person | Pin if style == Style::Dot => assert!(solid(x, y), "{what}: the dot is there"),
+                    Help | Starting | Person | Pin if style == Style::Dot => {
+                        assert_eq!(i.hot, draw(style, Arrow, size, Colours::WHITE, true)[0].hot, "{what}");
+                        let far = size as i32 / 10;
+                        assert!([(far, 0), (-far, 0), (0, far), (0, -far)].iter().all(|d| solid(x + d.0, y + d.1)), "{what}: the dot is around it");
+                    }
                     Arrow | Hand if style == Style::Dot => even(i, off, &what),
                     Arrow | Help | Starting | Person | Pin | Pen => {
                         assert!(solid(x, y), "{what}: the tip is seen, {}", i.alpha(x, y));

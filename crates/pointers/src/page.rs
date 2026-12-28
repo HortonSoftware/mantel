@@ -3,7 +3,7 @@ use crate::app::Face;
 use crate::draw::draw;
 use crate::plan::*;
 use crate::shapes::{Shape, ALL, STYLES};
-use mantel_kit::compose::Bitmap;
+use mantel_kit::compose::{Align, Bitmap, TextStyle};
 use mantel_kit::shapes::{rect, Rect};
 use mantel_kit::window::{App, Handle};
 use mantel_kit::{Act, Button, Corner, Fill, Height, Ink, Space, State as Ui_, Tone, Type, Ui, Value};
@@ -14,7 +14,7 @@ use windows::core::w;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-pub const SIZE: (f32, f32) = (420.0, 568.0);
+pub const SIZE: (f32, f32) = (420.0, 540.0);
 const ACROSS: usize = 6;
 /// The largest they are shown here, in units.
 const MOST: f32 = 64.0;
@@ -81,7 +81,9 @@ impl Page {
             // The arrows stand in the corner of their picture, so that is moved to where they look centred.
             let push = if *set == crate::shapes::Style::Dot { 0.0 } else { 6.0 };
             ui.paint(|p| p.image(b, rect(whole(c.cx() - px / k / 2.0 + push), whole(c.cy() - px / k / 2.0 + push / 2.0), px / k, px / k), 0.0, 1.0));
-            ui.text_as(word, name, Type::Caption, if on { Ink::OnRaised } else { Ink::Dim }, mantel_kit::compose::Align::Center);
+            // Only painted: a screen reader has the names from the choice.
+            let style = TextStyle { align: Align::Center, ..t.style(Type::Caption, if on { Ink::OnRaised } else { Ink::Dim }) };
+            ui.paint(|p| p.text(name, word, style));
         }
         let signs: Vec<_> = STYLES.iter().zip(&cells).map(|(s, c)| (*c, s.2.to_string(), s.0 == chosen)).collect();
         ui.signs("set-choice", area, "Set", &signs, Do::Set);

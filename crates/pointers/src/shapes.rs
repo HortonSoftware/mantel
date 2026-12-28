@@ -97,6 +97,8 @@ pub struct Sketch {
     pub parts: Vec<Part>,
     /// What moves on top of the parts, in the colour of the body, by how far it is, from 0 to 1.
     pub moving: Option<Box<dyn Fn(f32) -> Form>>,
+    /// Made of whole pixels only, so none is ever half covered.
+    pub sharp: bool,
 }
 
 /// Sizes that come out as whole pixels.
@@ -134,7 +136,7 @@ impl Stand {
         (1.6 * self.k).round() + self.e * self.k
     }
     pub fn of(self, hot: (u32, u32), origin: (f32, f32), parts: Vec<Part>) -> Sketch {
-        Sketch { hot, origin, line: self.e, parts, moving: None }
+        Sketch { hot, origin, line: self.e, parts, moving: None, sharp: false }
     }
     /// Around the middle of the pixel in the middle, which is the hot spot.
     pub fn centred(self, parts: Vec<Part>) -> Sketch {
@@ -144,9 +146,10 @@ impl Stand {
     /// For what points to the top left: the pixel furthest out that way of those that are more than half covered.
     pub fn tip(self, origin: f32, form: &Form) -> (u32, u32) {
         let v = |i: u32| (i as f32 + 0.5 - origin) / self.k;
-        let n = (5.0 * self.k) as u32;
+        // The roundest tip begins some five units in.
+        let n = (8.0 * self.k) as u32;
         let seen = (0..n * n).map(|i| (i % n, i / n)).filter(|p| form.distance([v(p.0), v(p.1)]) <= self.e - 0.15 / self.k);
-        seen.min_by_key(|p| (p.0 + p.1, p.0.abs_diff(p.1))).unwrap_or((0, 0))
+        seen.min_by_key(|p| (p.0 + p.1, p.0.abs_diff(p.1))).unwrap_or((origin as u32, origin as u32))
     }
     /// The first one points to the top left with its (0, 0), where its line stands at whole pixels.
     pub fn corner(self, parts: Vec<Part>) -> Sketch {

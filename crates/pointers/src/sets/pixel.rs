@@ -86,6 +86,7 @@ fn put(k: f32, all: Vec<Cell>, hot: Hot) -> Sketch {
     // It has its line already.
     let stand = Stand { k, g: Grid(k), e: 0.0 };
     let mut s = stand.of((hot.0 as u32, hot.1 as u32), (origin.0 as f32, origin.1 as f32), vec![part]);
+    s.sharp = true;
     let mut lit: Vec<(i32, i32)> = all.iter().filter(|a| a.2 == '+').map(|a| (a.0, a.1)).collect();
     if !lit.is_empty() {
         let n = lit.len();
