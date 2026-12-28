@@ -957,6 +957,7 @@ impl State {
     pub fn gather(&mut self) {
         let of = |n: &os::notify::Note| n.at.max(0) as u64 * 1000;
         let others: Vec<_> = self.notes.iter().map(|n| Other { id: n.id, app: &n.app, title: &n.title, body: &n.body, time: of(n) }).collect();
+        self.notices.saw(&others, crate::views::module::now());
         self.history = self.notices.list(&self.ext, &others);
         // A card goes with what it is about, and says what that says now.
         let mut cards = std::mem::take(&mut self.cards);

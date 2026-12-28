@@ -78,6 +78,16 @@ pub struct Notices {
     /// When the last cards of each module came out.
     out: HashMap<String, VecDeque<u64>>,
     pub told: Told,
+    /// What Windows told within the last minute, also if it is gone again: a program takes its own away when it has been read.
+    passed: Vec<Passed>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Passed {
+    app: String,
+    title: String,
+    body: String,
+    time: u64,
 }
 
 impl Notices {
@@ -110,6 +120,17 @@ impl Notices {
     /// The notice, unless it was dismissed.
     pub fn get<'a>(&self, ext: &'a Modules, at: &ItemRef) -> Option<&'a Notice> {
         ext.notice(at).filter(|n| self.gone.get(at).is_none_or(|g| g.time != n.time))
+    }
+
+    /// Remember what Windows tells, for what a module tells of the same a little later.
+    pub fn saw(&mut self, windows: &[Other], now: u64) {
+        self.passed.retain(|p| p.time + 2 * SAME > now);
+        for w in windows.iter().filter(|w| w.time + 2 * SAME > now) {
+            let p = Passed { app: w.app.into(), title: w.title.into(), body: w.body.into(), time: w.time };
+            if !self.passed.contains(&p) {
+                self.passed.push(p);
+            }
+        }
     }
 
     /// Everything there is, the newest first. What belongs together stands together, where the newest of it is.
@@ -149,6 +170,10 @@ impl Notices {
         let new = self.told.add(module, &keys);
         // Windows has told the same already, or was not allowed to.
         let known: HashSet<&ItemRef> = list.iter().filter_map(|e| if let Entry::Module { at, twin: Some(_) } = e { Some(at) } else { None }).collect();
+        let passed = |n: &Notice| {
+            let as_other = |p: &Passed| same(n, &Other { id: 0, app: &p.app, title: &p.title, body: &p.body, time: p.time });
+            self.passed.iter().any(as_other)
+        };
         let out = self.out.entry(module.into()).or_default();
         while out.front().is_some_and(|t| t + SPAN <= now) {
             out.pop_front();
@@ -156,7 +181,7 @@ impl Notices {
         let mut groups = HashSet::new();
         let mut show = vec![];
         for ((at, n), _) in cards.into_iter().zip(&keys).filter(|(_, k)| new.contains(k)) {
-            let fresh = n.time + FRESH > now && !self.gone.contains_key(&at) && !known.contains(&at);
+            let fresh = n.time + FRESH > now && !self.gone.contains_key(&at) && !known.contains(&at) && !passed(n);
             // Of one conversation the last word is enough.
             if fresh && n.group.as_ref().is_none_or(|g| groups.insert(g)) && out.len() < CARDS {
                 out.push_back(now);
@@ -168,26 +193,57 @@ impl Notices {
     }
 }
 
-/// Which notices are also there through Windows, by their place in `ours`. Only what has the same app, the same words and nearly the
-/// same time counts, and each one once: then nobody could tell the two apart. Anything less is a guess, and shows twice.
+/// Which notices are also there through Windows, by their place in `ours`. Each one counts once, and those that say it in exactly the
+/// same words come before those that only say the same.
 fn twins(ours: &[(ItemRef, &Notice)], windows: &[Other]) -> HashMap<usize, u32> {
-    fn words(s: &str) -> impl Iterator<Item = &str> {
-        s.split_whitespace()
-    }
-    let mut free: HashMap<String, Vec<&Other>> = HashMap::new();
-    for w in windows.iter().filter(|w| !w.app.trim().is_empty()) {
-        free.entry(w.app.trim().to_lowercase()).or_default().push(w);
-    }
+    let mut free: Vec<&Other> = windows.iter().collect();
     let mut out = HashMap::new();
-    for (i, (_, n)) in ours.iter().enumerate() {
-        let Some(all) = free.get_mut(&n.source.trim().to_lowercase()) else { continue };
-        let same = |w: &Other| w.time.abs_diff(n.time) <= SAME && words(w.title).eq(words(&n.title)) && words(w.body).eq(words(n.text.as_deref().unwrap_or("")));
-        let best = (0..all.len()).filter(|k| same(all[*k])).min_by_key(|k| all[*k].time.abs_diff(n.time));
-        if let Some(k) = best {
-            out.insert(i, all.swap_remove(k).id);
+    for fits in [exactly, same] {
+        for (i, (_, n)) in ours.iter().enumerate() {
+            if out.contains_key(&i) {
+                continue;
+            }
+            let best = (0..free.len()).filter(|k| fits(n, free[*k])).min_by_key(|k| free[*k].time.abs_diff(n.time));
+            if let Some(k) = best {
+                out.insert(i, free.swap_remove(k).id);
+            }
         }
     }
     out
+}
+fn near(n: &Notice, w: &Other) -> bool {
+    !w.app.trim().is_empty() && w.app.trim().to_lowercase() == n.source.trim().to_lowercase() && w.time.abs_diff(n.time) <= SAME
+}
+fn exactly(n: &Notice, w: &Other) -> bool {
+    let eq = |a: &str, b: &str| a.split_whitespace().eq(b.split_whitespace());
+    near(n, w) && eq(w.title, &n.title) && eq(w.body, n.text.as_deref().unwrap_or(""))
+}
+/// The same message of the same person, as a program on the computer and its app on the phone tell it: the phone often has the line
+/// before as well, and the name in front of each. The message itself has to be the same, and the name has to be there on both sides.
+fn same(n: &Notice, w: &Other) -> bool {
+    if !near(n, w) {
+        return false;
+    }
+    let text = n.text.as_deref().unwrap_or("").trim();
+    let last = text.lines().next_back().unwrap_or("");
+    [text, last].into_iter().any(|t| {
+        let named = t.split_once(": ").filter(|(who, _)| who.chars().count() <= 60 && !who.contains('\n'));
+        let who = |name: &str| inside(name, w.title) || inside(w.title, name);
+        says(t, w.body) && who(&n.title) || named.is_some_and(|(name, t)| says(t, w.body) && (inside(name, w.title) || who(&n.title)))
+    })
+}
+/// Whether two texts are the same, or one is the beginning of the other and says that it was cut off.
+fn says(a: &str, b: &str) -> bool {
+    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (a, b) = (plain(a), plain(b));
+    let cut = |short: &str, long: &str| short.strip_suffix('\u{2026}').or_else(|| short.strip_suffix("...")).is_some_and(|s| s.chars().count() >= 20 && long.starts_with(s.trim_end()));
+    !a.is_empty() && (a == b || cut(&a, &b) || cut(&b, &a))
+}
+/// Whether all the words of a name are in a title, one after the other.
+fn inside(name: &str, title: &str) -> bool {
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+    let (name, title) = (words(name), words(title));
+    !name.is_empty() && title.windows(name.len()).any(|w| w == name)
 }
 
 #[cfg(test)]
@@ -254,6 +310,43 @@ mod tests {
         for w in [window(1, "Harbour plans", NOW), window(1, "Harbour plan", NOW + SAME + 1), app, Other { app: "", ..app }, Other { body: "", ..window(1, "Harbour plan", NOW) }] {
             assert_eq!(n.list(&m, &[w]).len(), 3, "{w:?}");
         }
+    }
+
+    #[test]
+    fn a_message_on_the_phone_and_on_the_computer_is_one() {
+        let chat = |title: &str, text: &str, time: u64| json!({ "item": "notice", "source": "Discord", "title": title, "text": text, "time": time, "show": "card", "dismiss": { "command": "hide" } });
+        let pc = |id, title: &'static str, body: &'static str, time| Other { id, app: "Discord", title, body, time };
+        let long = "The tide is in at noon, so let us meet at the bridge";
+        // How both say it, and whether it is the same.
+        for (title, text, w, one) in [
+            ("Ola", "Are you there?", pc(1, "Ola", "Are you there?", NOW - 9000), true),
+            ("Ola", "Are you there?\nBring the blue folder", pc(1, "Ola", "Bring the blue folder", NOW - 9000), true),
+            ("#harbour (Boats)", "Per: Yes\nOla: Bring the blue folder", pc(1, "Ola (#harbour, Talk)", "Bring the blue folder", NOW + 9000), true),
+            ("Ola", long, pc(1, "Ola", "The tide is in at noon, so let\u{2026}", NOW), true),
+            ("Ola", "Note: at noon", pc(1, "Ola", "Note: at noon", NOW), true),
+            ("Ola", "Bring the blue folder", pc(1, "Ola", "Bring the red folder", NOW), false),
+            ("Ola", "Yes", pc(1, "Per", "Yes", NOW), false),
+            ("Ola", "Yes", pc(1, "Olaf", "Yes", NOW), false),
+            ("Ola", "Bring the blue folder\nYes", pc(1, "Ola", "Bring the blue folder", NOW), false),
+            ("Ola", "Yes", pc(1, "Ola", "Yes", NOW - SAME - 1), false),
+            ("Ola", "Yes", Other { app: "Messages", ..pc(1, "Ola", "Yes", NOW) }, false),
+        ] {
+            let mut m = on(&["phone"]);
+            set(&mut m, "phone", json!({ "n": chat(title, text, NOW) }));
+            let mut n = Notices::default();
+            let list = n.list(&m, &[w]);
+            assert_eq!(list.len(), if one { 1 } else { 2 }, "{title}: {text} / {w:?}");
+            assert_eq!(n.clone().cards(&m, "phone", &list, NOW).0.is_empty(), one, "{text}");
+            // Also when the program has taken its own away before the phone tells it.
+            n.saw(&[w], NOW);
+            let list = n.list(&m, &[]);
+            assert_eq!(n.cards(&m, "phone", &list, NOW).0.is_empty(), one, "gone already: {text}");
+        }
+        // Two messages are two, and each finds its own.
+        let mut m = on(&["phone"]);
+        set(&mut m, "phone", json!({ "a": chat("Ola", "Hello", NOW), "b": chat("Per", "Hello", NOW - 1) }));
+        let list = Notices::default().list(&m, &[pc(1, "Per (#harbour)", "Hello", NOW), pc(2, "Ola (#harbour)", "Hello", NOW), pc(3, "Ola", "Again", NOW - 5)]);
+        assert_eq!(names(&list), "a* b* w3");
     }
 
     #[test]

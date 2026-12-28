@@ -339,10 +339,11 @@ screen count for them too. `core/notices.rs` decides what is listed, what comes 
 - A dismissed one is out of sight at once, while its module is asked. If the module fails, or nobody knows, the bar subscribes to its items once more,
   and what is still in that snapshot is in the list again. Nothing is said about it and no card comes out. *Clear everything* does the same with each.
 - Which cards have come out is in `cards.json`, as numbers made from the ids: an id could say something about the person.
-- What reaches the PC twice, through Windows and through a module, is one line only if the app has the same name, the words are the same and the times
-  are less than a minute apart, one for one. The line of the module stays, because it has the buttons; dismissing it removes the other too. If the card
+- What reaches the PC twice, through Windows and through a module, is one line only if the app has the same name, it is the same message of the same person and the times
+  are less than a minute apart, one for one (`same` in `core/notices.rs`: the phone puts names in front and the line before above it). A module does not
+  bring out a card for what Windows told in the last minute, also if that is gone again. The line of the module stays, because it has the buttons; dismissing it removes the other too. If the card
   of Windows was out first, what is done with it is done with that line: a click asks the module, and the cross dismisses both. Windows
-  passes on nothing that would identify a message, so another name for the app, words cut off or translated on one side, or a phone that is more than
+  passes on nothing that would identify a message, so another name for the app, words translated on one side, or a phone that is more than
   a minute late are two lines. If the copy of Windows comes only after the notice was dismissed, it shows as well.
 - A button that asks for text opens a field below it in the list, also when it is pressed on a card, which never takes the keyboard. The text is a
   draft like that of other fields (`Field::Typed`), under a number made from the module, the notice and what the module says the field is for. It stays
