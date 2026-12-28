@@ -1,6 +1,6 @@
 {"about": "Replies and another button. A reply goes to the same conversation, also after a new message; the other button only presses what was seen."}
 {"on": "phone", "do": {"listening": [{"key": "0|example.chat|5|tea|10104", "pkg": "example.chat", "app": "Chat", "title": "Robin", "text": "Tea?", "posted": 1790000000000, "acts": [{"id": "to-robin", "label": "Reply", "text": true}, {"id": "read", "label": "Mark as read"}], "lines": ["Hello", "Tea?"]}]}}
-{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip"]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
 {"phone": {"kind": "all", "notices": [{"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Tea?", "time": 1790000000000, "stamp": 1790000000000, "dismissable": true, "acts": [{"id": "to-robin", "label": "Reply", "text": true}, {"id": "read", "label": "Mark as read"}], "lines": ["Hello", "Tea?"]}]}}

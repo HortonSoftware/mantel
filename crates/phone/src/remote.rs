@@ -57,6 +57,8 @@ struct Told {
 pub struct Remote {
     pub media: bool,
     pub pc: bool,
+    /// How often it has begun to look at the one and the other.
+    begun: (u64, u64),
     told: Option<Told>,
     volume: Option<(f64, bool)>,
     house: House,
@@ -75,7 +77,13 @@ impl Remote {
         if !pc {
             (self.house, self.said) = (House::default(), None);
         }
+        self.begun.0 += u64::from(media && !self.media);
+        self.begun.1 += u64::from(pc && !self.pc);
         (self.media, self.pc) = (media, pc);
+    }
+    /// What to listen to, each with a number that is another one after a pause: then all has to be heard from the beginning.
+    pub fn wanted(&self) -> (Option<u64>, Option<u64>) {
+        (self.media.then_some(self.begun.0), self.pc.then_some(self.begun.1))
     }
 
     pub fn hear(&mut self, what: Heard, run: u64) -> Option<Say> {

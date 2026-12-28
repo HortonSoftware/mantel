@@ -174,6 +174,8 @@ pub struct Desk {
     /// What the phone sees of the PC.
     pub remote: Remote,
     pub parcels: Parcels,
+    /// The phone wants small pictures.
+    pub browsing: bool,
     /// Counts the conversations, so that no answer goes to another one than the question came from.
     pub round: u64,
 }
@@ -304,7 +306,10 @@ impl Desk {
             Say::Do { n, what, id } => out.push(Out::Do { n, what, id }),
             Say::Remove { n, key } => out.push(Out::Remove { n, key }),
             Say::Shots { n, before, limit, files: None, .. } => out.push(Out::Shots { n, before, limit: limit.unwrap_or(60).clamp(1, PAGE) }),
-            Say::Browse { on } => out.push(Out::Browse(on)),
+            Say::Browse { on } => {
+                self.browsing = on;
+                out.push(Out::Browse(on));
+            }
             Say::Fetch { n, key } => out.push(Out::Fetch { n, key }),
             Say::Offer { id, name, mime, size } => out.extend(told(self.parcels.offer(Parcel { id, name, mime, size, ..Parcel::default() }, at))),
             Say::Withdraw { id } => out.extend(told(self.parcels.withdrawn(&id, at))),
@@ -465,7 +470,7 @@ impl Desk {
         let mut ours = std::mem::take(&mut self.ours);
         ours.retain(|_, h| !h.notice.lines.is_empty());
         // The lanes still have to say that they have ended.
-        *self = Self { ours, round: self.round, parcels: std::mem::take(&mut self.parcels), ..Self::new(self.seen) };
+        *self = Self { ours, round: self.round, parcels: std::mem::take(&mut self.parcels), remote: std::mem::take(&mut self.remote), ..Self::new(self.seen) };
     }
 
     /// Ring the phone, or stop it.
@@ -513,12 +518,16 @@ impl Desk {
             Err(why) => self.did(round, n, Err(why)),
         }
     }
-    fn here(&self, round: u64) -> bool {
+    pub fn here(&self, round: u64) -> bool {
         self.up && self.round == round
     }
     pub fn did(&self, round: u64, n: u64, how: Result<(), Why>) -> Vec<Out> {
         let say = Out::Say(Say::Did { n, ok: how.is_ok(), why: how.err() });
         self.here(round).then_some(say).into_iter().collect()
+    }
+    /// Of the app that is there.
+    pub fn life(&self) -> &str {
+        &self.life
     }
     pub fn shots(&self, round: u64, n: u64, files: Vec<Shot>, more: bool) -> Vec<Out> {
         let say = Out::Say(Say::Shots { n, before: None, limit: None, files: Some(files), more: Some(more) });
@@ -681,7 +690,9 @@ impl Desk {
             self.remote.watch(false, false);
             out.push(Out::Look);
         }
-        out.push(Out::Browse(false));
+        if std::mem::take(&mut self.browsing) {
+            out.push(Out::Browse(false));
+        }
         out.extend(told(self.parcels.down(at)));
         self.ringing = false;
         let waits = self.records.drain(..).chain(self.rings.drain(..)).map(|r| r.1).chain(self.clips.drain().map(|(_, c)| c.1));

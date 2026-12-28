@@ -40,7 +40,7 @@ pub const MAX_THUMB: usize = 200_000;
 pub const SMALL: u32 = 512;
 /// The bytes of one piece of a file, and of all of it if nobody has said how many.
 pub const PIECE: usize = 262_144;
-pub const MAX_FILE: u64 = 20 << 30;
+pub const MAX_FILE: u64 = 20_000_000_000;
 /// So many files wait at most, in each direction.
 pub const LINE_UP: usize = 200;
 

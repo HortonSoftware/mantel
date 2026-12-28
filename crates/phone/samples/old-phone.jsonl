@@ -1,5 +1,5 @@
 {"about": "The first version of the app, which only the PC plays. It is asked for nothing that it does not know."}
-{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip"]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417"], "access": true, "unrestricted": true}}
 {"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
 {"phone": {"kind": "all", "notices": [{"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Tea?", "time": 1790000000000, "stamp": 1790000000000, "dismissable": true}]}}

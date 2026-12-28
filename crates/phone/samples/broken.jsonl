@@ -1,6 +1,6 @@
 {"about": "The line breaks while replies are on their way. Each is done at most once, and the PC finds out which, or says that nobody knows."}
 {"on": "phone", "do": {"listening": [{"key": "0|example.chat|5|tea|10104", "pkg": "example.chat", "app": "Chat", "title": "Robin", "text": "Tea?", "posted": 1790000000000, "acts": [{"id": "to-robin", "label": "Reply", "text": true}, {"id": "read", "label": "Mark as read"}], "lines": ["Tea?"]}]}}
-{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip"]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 0, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 1, "at": 1790000000000, "what": "up", "state": "awake"}]}}
 {"phone": {"kind": "all", "notices": [{"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Tea?", "time": 1790000000000, "stamp": 1790000000000, "dismissable": true, "acts": [{"id": "to-robin", "label": "Reply", "text": true}, {"id": "read", "label": "Mark as read"}], "lines": ["Tea?"]}]}}
@@ -11,7 +11,7 @@
 {"on": "pc", "do": {"answer": {"id": "39018be53faa1ede1f39b67c", "act": "to-robin", "text": "Two", "once": "b2"}}}
 {"on": "pc", "do": {"fate": "not"}}
 {"on": "both", "do": {"wait": 2000}}
-{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 1, "can": ["answer", "ring", "clip"]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 1, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
 {"pc": {"kind": "asked", "n": 2, "once": "b1", "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 2, "at": 1790000000000, "what": "down", "state": "awake"}, {"n": 3, "at": 1790000002000, "what": "up", "state": "awake"}]}}
@@ -22,7 +22,7 @@
 {"on": "pc", "do": {"answer": {"id": "39018be53faa1ede1f39b67c", "act": "to-robin", "text": "Three", "once": "b3"}}}
 {"cut": "the reply itself"}
 {"on": "both", "do": {"wait": 2000}}
-{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 3, "can": ["answer", "ring", "clip"]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 3, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
 {"pc": {"kind": "asked", "n": 4, "once": "b3", "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 4, "at": 1790000002000, "what": "down", "state": "awake"}, {"n": 5, "at": 1790000004000, "what": "up", "state": "awake"}]}}
@@ -38,7 +38,7 @@
 {"on": "pc", "do": {"tick": true, "open": 1}}
 {"on": "both", "do": {"wait": 1000}}
 {"on": "pc", "do": {"tick": true, "fate": "unsure"}}
-{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 5, "can": ["answer", "ring", "clip"]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 5, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 6, "at": 1790000004000, "what": "down", "state": "awake"}, {"n": 7, "at": 1790000064000, "what": "up", "state": "awake"}]}}
 {"phone": {"kind": "all", "notices": [{"id": "39018be53faa1ede1f39b67c", "app": "Chat", "package": "example.chat", "title": "Robin", "text": "Tea?", "time": 1790000000000, "stamp": 1790000000000, "dismissable": true, "acts": [{"id": "to-robin", "label": "Reply", "text": true}, {"id": "read", "label": "Mark as read"}], "lines": ["Tea?"]}]}}
@@ -46,7 +46,7 @@
 {"pc": {"kind": "answer", "n": 6, "id": "39018be53faa1ede1f39b67c", "stamp": 1790000000000, "act": "to-robin", "text": "Five", "once": "b5"}}
 {"cut": "the word again"}
 {"on": "phone", "do": {"life": "two", "listening": []}}
-{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 7, "can": ["answer", "ring", "clip"]}}
+{"pc": {"kind": "hello", "version": 1, "name": "PC", "seen": 7, "can": ["answer", "ring", "clip", "media", "do", "shots", "files"]}}
 {"phone": {"kind": "hello", "version": 1, "name": "Made-up phone", "addresses": ["192.0.2.7:28417", "100.64.0.7:28417"], "access": true, "unrestricted": true, "can": ["answer", "ring", "clip"], "life": "two"}}
 {"pc": {"kind": "asked", "n": 7, "once": "b5", "life": "one"}}
 {"phone": {"kind": "record", "lines": [{"n": 8, "at": 1790000064000, "what": "down", "state": "awake"}, {"n": 9, "at": 1790000064000, "what": "up", "state": "awake"}]}}
