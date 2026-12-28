@@ -206,10 +206,42 @@ struct Media {
     tokens: Vec<i64>,
     session: Option<Watch>,
     app: String,
+    song: Song,
+    runs: Runs,
+}
+#[derive(Default)]
+struct Song {
     title: String,
     artist: String,
     /// The print of the picture as the app gave it, and ours of it.
     cover: Option<(String, Arc<Vec<u8>>)>,
+}
+/// How long the song has gone on since the app last said where it is. Many say nothing when it is paused or goes on.
+#[derive(Default)]
+struct Runs {
+    /// When the app said it, if it knows that, and what.
+    said: Option<(Option<u64>, u64)>,
+    /// Until the last pause.
+    before: u64,
+    /// Since when it has gone on, if it does.
+    from: Option<u64>,
+}
+impl Runs {
+    fn at(&mut self, stamp: Option<u64>, position: u64, playing: bool, now: u64) -> u64 {
+        if self.said == Some((stamp, position)) {
+            match self.from {
+                Some(f) if !playing => (self.before, self.from) = (self.before + now.saturating_sub(f), None),
+                None if playing => self.from = Some(now),
+                _ => {}
+            }
+        } else {
+            // Another place with an old stamp: it is from now.
+            let new = self.said.is_none_or(|s| s.0 != stamp);
+            let from = stamp.filter(|_| new).unwrap_or(now);
+            *self = Runs { said: Some((stamp, position)), before: 0, from: playing.then_some(from) };
+        }
+        position + (self.before + self.from.map_or(0, |f| now.saturating_sub(f))).min(6 * 3_600_000)
+    }
 }
 struct Watch {
     session: Session,
@@ -272,7 +304,7 @@ impl Media {
             }));
             tokens.extend(one.into_iter().chain(two));
         }
-        Some(Media { manager, tokens, session: None, app: String::new(), title: String::new(), artist: String::new(), cover: None })
+        Some(Media { manager, tokens, session: None, app: String::new(), song: Song::default(), runs: Runs::default() })
     }
     /// The one that Windows takes for the one that is meant, as for the keys of a keyboard.
     fn choose(&mut self, to: &Sender<Tap>) {
@@ -280,27 +312,29 @@ impl Media {
         if self.session.as_ref().map(|w| &w.session) != now.as_ref() {
             self.app = now.as_ref().and_then(|s| s.SourceAppUserModelId().ok()).map(|id| called(&id)).unwrap_or_default();
             self.session = now.and_then(|s| Watch::new(s, to).ok());
+            // What the one before played is not from this app.
+            (self.song, self.runs) = Default::default();
         }
     }
     fn song(&mut self) {
         let Some(w) = &self.session else { return };
         // An app that does not answer keeps what it has said last.
         let Ok(p) = w.session.TryGetMediaPropertiesAsync().and_then(|a| a.join()) else { return };
-        self.title = p.Title().map(|t| t.to_string()).unwrap_or_default();
-        self.artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
+        self.song.title = p.Title().map(|t| t.to_string()).unwrap_or_default();
+        self.song.artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
         let raw = p.Thumbnail().ok().and_then(|t| bytes(&t).ok()).filter(|b| !b.is_empty());
-        self.cover = raw.and_then(|raw| {
+        self.song.cover = raw.and_then(|raw| {
             let print = hex(digest(&SHA256, &raw).as_ref());
             // It is said several times over for each song.
-            match self.cover.take().filter(|c| c.0 == print) {
+            match self.song.cover.take().filter(|c| c.0 == print) {
                 Some(same) => Some(same),
                 None => Some((print, Arc::new(of_bytes(&raw, MAX_COVER)?))),
             }
         });
     }
-    fn read(&self) -> Option<Track> {
-        let s = &self.session.as_ref()?.session;
-        let read = || -> Result<Track> {
+    fn read(&mut self) -> Option<Track> {
+        let s = self.session.as_ref()?.session.clone();
+        let mut read = || -> Result<Track> {
             let info = s.GetPlaybackInfo()?;
             let can = info.Controls()?;
             let time = s.GetTimelineProperties()?;
@@ -308,20 +342,19 @@ impl Media {
             let start = time.StartTime()?.Duration;
             let length = ms(time.EndTime()?.Duration - start);
             // It is as old as its stamp says, which counts from 1601. Some have none.
-            let stamp = ms(time.LastUpdatedTime()?.UniversalTime);
-            let age = if playing && stamp > 11_644_473_600_000 { now().saturating_sub(stamp - 11_644_473_600_000).min(6 * 3_600_000) } else { 0 };
-            let position = ms(time.Position()?.Duration - start) + age;
+            let stamp = ms(time.LastUpdatedTime()?.UniversalTime).checked_sub(11_644_473_600_000).filter(|s| *s > 0);
+            let position = self.runs.at(stamp, ms(time.Position()?.Duration - start), playing, now());
             Ok(Track {
                 app: self.app.clone(),
-                title: self.title.clone(),
-                artist: self.artist.clone(),
+                title: self.song.title.clone(),
+                artist: self.song.artist.clone(),
                 playing,
                 position: if length > 0 { position.min(length) } else { position },
                 length,
                 next: can.IsNextEnabled()?,
                 prev: can.IsPreviousEnabled()?,
                 seek: can.IsPlaybackPositionEnabled()? && length > 0,
-                cover: self.cover.as_ref().map(|c| c.1.clone()),
+                cover: self.song.cover.as_ref().map(|c| c.1.clone()),
             })
         };
         read().ok()
@@ -410,6 +443,11 @@ impl IMMNotificationClient_Impl for Devices_Impl {
     }
 }
 
+/// Whoever turns it up wants to hear something, also if it was muted. The bar does the same.
+fn silent(level: f32) -> bool {
+    level <= 0.001
+}
+
 struct Sound {
     all: IMMDeviceEnumerator,
     devices: Option<IMMNotificationClient>,
@@ -440,7 +478,10 @@ impl Sound {
         unsafe {
             match p {
                 Press::Mute => v.SetMute(!v.GetMute()?.as_bool(), std::ptr::null()),
-                Press::Volume(l) => v.SetMasterVolumeLevelScalar(l, std::ptr::null()),
+                Press::Volume(l) => {
+                    v.SetMasterVolumeLevelScalar(l, std::ptr::null())?;
+                    v.SetMute(silent(l), std::ptr::null())
+                }
                 _ => Ok(()),
             }
         }
@@ -471,6 +512,28 @@ mod tests {
             t.add(Tap::Press(p));
         }
         assert_eq!(t.presses, [Press::Volume(0.2), Press::Next, Press::Next, Press::Seek(2), Press::Volume(0.3)]);
+    }
+
+    #[test]
+    fn turning_it_up_lifts_the_mute() {
+        assert_eq!((silent(0.0), silent(0.01), silent(1.0)), (true, false, false));
+    }
+
+    #[test]
+    fn a_pause_does_not_count_as_playing() {
+        let mut r = Runs::default();
+        // Said at 1000 that it is at 5000, and seen a second later.
+        assert_eq!(r.at(Some(1000), 5000, true, 2000), 6000);
+        // Paused, for an hour, and nothing new is said about where it is.
+        assert_eq!(r.at(Some(1000), 5000, false, 4000), 8000);
+        assert_eq!(r.at(Some(1000), 5000, false, 3_600_000), 8000);
+        assert_eq!(r.at(Some(1000), 5000, true, 3_604_000), 8000);
+        assert_eq!(r.at(Some(1000), 5000, true, 3_605_000), 9000);
+        // What the app says itself counts more.
+        assert_eq!(r.at(Some(3_606_000), 20_000, true, 3_606_500), 20_500);
+        // Another place without another stamp, and one without any.
+        assert_eq!(r.at(Some(3_606_000), 40_000, true, 3_700_000), 40_000);
+        assert_eq!((r.at(None, 1000, true, 3_800_000), r.at(None, 1000, true, 3_801_000)), (1000, 2000));
     }
 
     #[test]

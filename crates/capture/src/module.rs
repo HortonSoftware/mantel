@@ -5,7 +5,7 @@ use mantel_protocol::files::{self, ListInput};
 use mantel_protocol::item::*;
 use mantel_protocol::look::Look;
 use mantel_protocol::message::{code, ItemRef, Stop};
-use mantel_protocol::phone::ToPhone;
+use mantel_protocol::phone::{pressed, ToPhone};
 use mantel_protocol::pipe::{connect, PipeName};
 use mantel_protocol::*;
 use std::error::Error;
@@ -144,6 +144,7 @@ impl Handler for Side {
                 Some(p) => answer(reply)(show(&p).map_err(|e| e.to_string())),
                 None => gone(reply),
             },
+            "to_phone" if !pressed(&call) => reply.finish(Outcome::denied("Only the person can do that, in the bar.")),
             "to_phone" => match self.picture(&call) {
                 Some(p) => self.shown.phone.send(&[p], |o| reply.finish(o)),
                 None => gone(reply),

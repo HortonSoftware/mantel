@@ -232,12 +232,18 @@ Afterwards `adb shell dumpsys deviceidle unforce` and `adb shell dumpsys battery
 
 - **Only while the phone looks** does the module listen: to the players and the volume, and to the topics of the other modules. Without that there
   is no thread for it.
+- **Sleep**: while a file is on its way the PC does not fall asleep by itself. Its screen may, and *Sleep* still works.
+- **Is the phone still there?** That is asked when a lane breaks, too. If no answer comes within 8 seconds, the line is closed.
+- **Files that come within 5 seconds** of the last one belong to it: one pill, and one card, which comes out again when all are there.
 - **What can be pressed** is what the modules show in the bar at that time, see `src/pc.rs`. There is no way to run anything else.
 - **Pictures and recordings** come from `files.list` of the two modules, merged by time. Only what these list can be seen, fetched or
   deleted, and nothing by its path.
 - **Other modules** see in the topic `phone/ready` whether files can be sent, `{"files":true}`, and send them with `send_file` and
   `{"paths":["C:\\…"]}`. It answers when they stand in line. Allowed are the bar, Core, and the modules library, capture, recording, menu and
-  files. For them `crates/protocol/src/phone.rs` does both.
+  files. For them `crates/protocol/src/phone.rs` does both. Capture and recording send only when the person has pressed for it, not when a script
+  calls them.
+- `crates/phone/samples/shown.json` is what recording and workspaces show in the bar. Their tests and ours read the same file, so a change there
+  that would hide a button on the phone is noticed.
 - `src/play.rs` and `src/power.rs` are the only places that reach the players, the volume, the lock and the sleep of the PC. With `MANTEL_TEST`
   the program has made-up ones instead, and its own clipboard and Downloads folder.
 

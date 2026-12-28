@@ -25,6 +25,8 @@ fn the_checker_of_mantel_is_content() {
         ("footage.delete".into(), json!({})),
         // Nobody keeps settings here, and it has to say so.
         ("sound".into(), json!({ "value": false })),
+        // A tool may not send anything to the phone, and hears that before anybody looks for the file.
+        ("to_phone".into(), json!({ "id": 1 })),
     ];
     let r = check(&to, &Options { calls, ..Options::default() });
     for _ in 0..50 {

@@ -260,7 +260,10 @@ impl Engine {
                     let file = e.saved(&key).ok_or(Why::Gone).and_then(|f| parcel(Path::new(&f.path)));
                     e.act(|d, at| d.fetched(round, n, file, at));
                 }),
-                Out::Browse(false) => self.lanes.close(PICTURES),
+                Out::Browse(false) => {
+                    self.lanes.close(PICTURES);
+                    self.aside(|e| e.saved.rest());
+                }
                 Out::Browse(true) => {
                     let stop = self.lanes.enter(PICTURES);
                     self.aside(move |e| {
@@ -274,12 +277,15 @@ impl Engine {
                 Out::Begin(way, p) => {
                     let stop = self.lanes.enter(&p.id);
                     self.aside(move |e| {
+                        // Nobody touches the PC while a long file is on its way.
+                        e.tools.power.awake(true);
                         // It may have been stopped before anybody could close its lane.
                         let end = match way {
                             _ if !e.with(|s| s.desk.parcels.wanted(way, &p.id)) => not(Why::Stopped),
                             Way::In => lanes::take(e, &p, &stop, &e.unfinished),
                             Way::Out => lanes::give(e, &p, &stop),
                         };
+                        e.tools.power.awake(false);
                         if matches!(end, End::Not { why: Why::Failed, .. }) {
                             stop.listen();
                         }
@@ -610,6 +616,8 @@ impl Engine {
         }
         lock(&self.inner).wire.take_if(|w| Arc::ptr_eq(w, &wire));
         self.act(|d, at| d.down(at));
+        // Not here: a module may be slow to answer, and the phone may be back at once.
+        self.aside(|e| e.saved.clear());
         Ok(())
     }
 }

@@ -10,7 +10,7 @@ use mantel_protocol::files::{File, FileKind, Files};
 use mantel_protocol::item::*;
 use mantel_protocol::look::Look;
 use mantel_protocol::message::{code, ItemRef, Stop};
-use mantel_protocol::phone::ToPhone;
+use mantel_protocol::phone::{pressed, ToPhone};
 use mantel_protocol::pipe::{connect, PipeName};
 use mantel_protocol::*;
 use std::collections::{HashMap, HashSet};
@@ -386,6 +386,7 @@ impl Handler for Side {
                 Some(p) => self.door.ask(Window::Copy(p, answer(reply))),
                 None => gone(reply),
             },
+            "to_phone" if !pressed(&call) => reply.finish(Outcome::denied("Only the person can do that, in the bar.")),
             "to_phone" => match self.path(&call) {
                 Some(p) => self.shown.phone.send(&[p], |o| reply.finish(o)),
                 None => gone(reply),
@@ -509,6 +510,27 @@ mod tests {
             assert!(!serde_json::to_string(&items(f, &lock(&store), false)).unwrap().contains("to_phone"));
         }
         assert!(serde_json::to_string(&items(&faces[2], &lock(&store), false)).unwrap().contains("1:01:23"));
+    }
+    /// The phone finds its buttons in these. If this has to change, look at `crates/phone/src/pc.rs`, too.
+    #[test]
+    fn the_phone_knows_what_is_shown_here() {
+        let shown: Value = serde_json::from_str(include_str!("../../phone/samples/shown.json")).unwrap();
+        let dir = Folder::new("items-phone");
+        let store = Store::open(&dir.0).unwrap();
+        let hear = Hear { system: false, microphone: false };
+        let going = |paused| Some(Going { since: 1_790_000_000_000, paused, lost: false, hear, silent: None });
+        let faces = [
+            ("idle", Face::default()),
+            ("replay", Face { replay: true, ..Face::default() }),
+            ("runs", Face { going: going(None), ..Face::default() }),
+            ("paused", Face { going: going(Some(65_000)), replay: true, ..Face::default() }),
+        ];
+        let one = |(name, face): &(&str, Face)| {
+            let mut all = serde_json::to_value(items(face, &store, false)).unwrap();
+            all.as_object_mut().unwrap().remove("panel");
+            (name.to_string(), all)
+        };
+        assert_eq!(Value::Object(faces.iter().map(one).collect()), shown["recording"]);
     }
     #[test]
     fn background_recording_can_always_be_seen() {

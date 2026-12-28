@@ -179,6 +179,21 @@ fn a_file_from_the_phone_lands_beside_what_is_there() {
     assert_eq!(card.buttons.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Open", "Show in folder"]);
     // Whatever is left lying is on this list, and nothing is.
     assert!(!pc.folder.0.join("unfinished.txt").exists());
+    // For each of the three the PC stayed awake, and not longer.
+    assert_eq!(*pc.log.lock().unwrap(), ["awake true", "awake false"].repeat(3));
+}
+
+/// A lane that breaks may be the first sign that the phone has gone. The line itself would find out much later.
+#[test]
+fn after_a_broken_lane_the_phone_is_asked_whether_it_is_there() {
+    let mut pc = Pc::plain("doubt");
+    pc.offer(1, "long.mp4", None);
+    let (mut l, _) = pc.lane(For::Take);
+    piece(&mut l, b"abc");
+    l.0.get_ref().sock.shutdown(std::net::Shutdown::Both).unwrap();
+    assert!(matches!(pc.line.hear(), Some(Say::Ping { .. })));
+    // It is not, and the line ends without waiting for Windows.
+    until("the line has ended", || pc.engine.with(|s| !s.desk.up));
 }
 
 #[test]

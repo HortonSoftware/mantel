@@ -198,9 +198,11 @@ impl Wire {
             let _ = self.tcp.set_nonblocking(false);
             there
         };
-        // What comes may be a word of TLS itself.
+        // What comes may be a word of TLS itself. A line that has ended is always ready to be read, so that is the last look.
         while rest.bytes.is_empty() && rest.over.is_none() && waits() {
-            let _ = self.fill(&mut rest);
+            if self.fill(&mut rest).is_err() {
+                return true;
+            }
         }
         !rest.bytes.is_empty() || rest.over.is_some()
     }
@@ -214,6 +216,7 @@ impl Wire {
         // Without the lock, so that others can write meanwhile.
         let n = (&self.tcp).read(&mut raw).unwrap_or(0);
         if n == 0 {
+            rest.over = Some(Fail::Ended);
             return Err(self.end());
         }
         let mut tls = lock(&self.tls);

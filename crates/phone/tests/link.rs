@@ -210,6 +210,36 @@ fn what_was_not_sent_outlives_the_pairing() {
     assert_eq!(board.read().unwrap().text, long);
 }
 
+/// Whoever sends a file looks after every piece whether the phone has said something. A line that has ended says so once and for all.
+#[test]
+fn a_line_that_has_ended_is_not_asked_for_ever() {
+    let phone = Phone::new();
+    let us = tls::identity().unwrap();
+    for ours in [false, true] {
+        let (address, print) = (phone.address().parse().unwrap(), tls::print(&phone.us.certificate));
+        let wire = std::thread::scope(|s| {
+            let wire = s.spawn(|| tls::Wire::open(address, Duration::from_secs(5), &us, Some(&print)).unwrap());
+            let mut line = phone.answer();
+            line.say(&Say::Go);
+            let wire = wire.join().unwrap();
+            assert_eq!(wire.hear(), Ok(Say::Go));
+            assert!(!wire.said());
+            // Without a word of TLS, as when an app is ended.
+            line.0.get_ref().sock.shutdown(std::net::Shutdown::Both).unwrap();
+            wire
+        });
+        if ours {
+            wire.close();
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let first = (0..200).any(|_| wire.said() || std::thread::sleep(Duration::from_millis(5)) != ());
+            tell.send((first, wire.said(), wire.hear().is_err())).unwrap();
+        });
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok((true, true, true)), "closed by us: {ours}");
+    }
+}
+
 #[test]
 fn another_phone_at_the_address_is_told_nothing() {
     let folder = Folder::new("stranger");

@@ -63,9 +63,11 @@ pub struct Batch {
     begun: u64,
     /// It has taken long enough to be shown while it goes on.
     pub shown: bool,
-    /// When it was over the first time. A file that comes right after it changes nothing about that.
+    /// When it was over. A file that comes right after it opens it again: it can be seen and stopped like the first one.
     pub over: Option<u64>,
     last: u64,
+    /// Those that did not get there, by their ids. The phone may offer them again.
+    lost: Vec<String>,
     /// The name of the first, and how many there are.
     pub name: String,
     pub count: usize,
@@ -80,6 +82,12 @@ pub struct Batch {
     pub trouble: Option<Why>,
 }
 impl Batch {
+    /// This one does not get there, and is not to be waited for any more.
+    fn lose(&mut self, p: Parcel, why: Why) {
+        self.trouble = Some(why);
+        self.all = self.all.zip(p.size).map(|(a, s)| a.saturating_sub(s));
+        self.lost.push(p.id);
+    }
     pub fn share(&self) -> Option<f64> {
         self.all.filter(|a| *a > 0).map(|a| ((self.bytes + self.moved) as f64 / a as f64).clamp(0.0, 1.0))
     }
@@ -165,6 +173,7 @@ impl Parcels {
                 shown: false,
                 over: None,
                 last: at.clock,
+                lost: Vec::new(),
                 name: p.name.clone(),
                 count: 0,
                 done: 0,
@@ -174,7 +183,16 @@ impl Parcels {
                 path: None,
                 trouble: None,
             });
-            b.count += 1;
+            if b.over.take().is_some() {
+                (b.begun, b.shown) = (at.clock, false);
+            }
+            match b.lost.iter().position(|id| *id == p.id) {
+                Some(i) => {
+                    b.lost.remove(i);
+                    b.trouble.take_if(|_| b.lost.is_empty());
+                }
+                None => b.count += 1,
+            }
             b.all = b.all.zip(p.size).map(|(a, s)| a.saturating_add(s));
             old.into_iter().for_each(|b| self.put_away(b));
         }
@@ -227,9 +245,7 @@ impl Parcels {
                     b.path = Some(path);
                 }
                 End::Not { why, .. } => {
-                    b.trouble = Some(why);
-                    // It is not to be waited for any more.
-                    b.all = b.all.zip(p.size).map(|(a, s)| a.saturating_sub(s));
+                    b.lose(p, why);
                 }
             }
             b.moved = 0;
@@ -242,7 +258,7 @@ impl Parcels {
         let next = l.next().map(|p| Go::Begin(way, p));
         if !l.busy() {
             if let Some(b) = &mut l.batch {
-                b.over.get_or_insert(at.clock);
+                b.over = Some(at.clock);
                 b.last = at.clock;
             }
         }
@@ -258,10 +274,8 @@ impl Parcels {
                 return vec![Go::Close(id.into())];
             }
             if let Some(i) = l.wait.iter().position(|p| p.id == id) {
-                let p = l.wait.remove(i);
-                if let Some(b) = &mut l.batch {
-                    b.trouble = Some(Why::Stopped);
-                    b.all = b.all.zip(p.and_then(|p| p.size)).map(|(a, s)| a.saturating_sub(s));
+                if let (Some(p), Some(b)) = (l.wait.remove(i), &mut l.batch) {
+                    b.lose(p, Why::Stopped);
                 }
                 return self.settle(way, at).into_iter().collect();
             }
@@ -285,6 +299,9 @@ impl Parcels {
         if way == Way::In {
             out.extend(drop.iter().map(|p| gone(&p.id)));
         }
+        if let Some(b) = &mut l.batch {
+            drop.into_iter().for_each(|p| b.lose(p, Why::Stopped));
+        }
         if !self.of(way).busy() {
             self.settle(way, at);
         }
@@ -294,10 +311,10 @@ impl Parcels {
     pub fn down(&mut self, at: At) -> Vec<Go> {
         let mut out = Vec::new();
         for l in &mut self.lines {
-            let waited = l.wait.iter().any(|p| p.n.is_none());
-            l.wait.clear();
-            if let Some(b) = l.batch.as_mut().filter(|_| waited) {
-                b.trouble = Some(Why::Away);
+            for p in l.wait.drain(..).filter(|p| p.n.is_none()) {
+                if let Some(b) = &mut l.batch {
+                    b.lose(p, Why::Away);
+                }
             }
             if let Some(p) = &l.now {
                 l.stopped.get_or_insert(Why::Away);
@@ -375,12 +392,15 @@ mod tests {
         assert_eq!((busy, b.shown, b.count, b.share()), (true, true, 2, Some(0.125)));
         assert_eq!(begins(&p.ended(Way::In, &id(1), done("1.jpg"), at(700))), Some("2.jpg"));
         assert!(p.ended(Way::In, &id(2), done("2 (2).jpg"), at(800)).is_empty());
-        // One that comes right after belongs to them, and the card does not come out again.
+        // One that comes right after belongs to them. If it takes its time it is shown like the first one, and so is how it ended.
         assert_eq!(begins(&p.offer(parcel(3, None), at(900))), Some("3.jpg"));
+        assert_eq!((p.due(), p.batches().next().map(|(busy, b)| (busy, b.shown, b.over))), (Some(1500), Some((true, false, None))));
+        p.tick(at(1500));
+        assert!(p.batches().next().unwrap().1.shown);
         p.moved(Way::In, &id(3), 7);
-        p.ended(Way::In, &id(3), done("3.jpg"), at(1000));
+        p.ended(Way::In, &id(3), done("3.jpg"), at(2000));
         let first = p.batches().next().unwrap().1.clone();
-        assert_eq!((first.over, first.done, first.bytes, first.path), (Some(800), 3, 407, Some("C:\\d\\3.jpg".into())));
+        assert_eq!((first.over, first.done, first.bytes, first.path), (Some(2000), 3, 407, Some("C:\\d\\3.jpg".into())));
         // Much later it is another one.
         p.offer(parcel(4, None), at(60_000));
         assert_eq!(p.batches().count(), 2);
@@ -429,5 +449,10 @@ mod tests {
         assert!(p.ended(Way::In, &id(1), not(Why::Failed), at(6)).is_empty());
         let b = p.batches().next().unwrap();
         assert_eq!((b.0, b.1.trouble, b.1.over), (false, Some(Why::Away), Some(6)));
+        // The phone is back at once and offers both again.
+        (1..=2).for_each(|i| drop(p.offer(parcel(i, None), at(900))));
+        (1..=2).for_each(|i| drop(p.ended(Way::In, &id(i), done("x.jpg"), at(1000))));
+        let b = p.batches().next().unwrap().1;
+        assert_eq!((b.done, b.count, b.trouble), (2, 2, None));
     }
 }

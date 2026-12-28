@@ -3,7 +3,7 @@
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, LUID};
 use windows::Win32::Security::{AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY};
-use windows::Win32::System::Power::{GetPwrCapabilities, SetSuspendState, SYSTEM_POWER_CAPABILITIES};
+use windows::Win32::System::Power::{GetPwrCapabilities, SetSuspendState, SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SYSTEM_POWER_CAPABILITIES};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -13,6 +13,8 @@ pub trait Power: Send + Sync {
     fn lock(&self) -> bool;
     /// Returns when it is awake again.
     fn sleep(&self) -> bool;
+    /// While this thread wants it, the PC does not fall asleep by itself. Its screen may, and the person can still send it to sleep.
+    fn awake(&self, on: bool);
 }
 
 /// For tests, and wherever nothing is to happen.
@@ -27,6 +29,7 @@ impl Power for Nothing {
     fn sleep(&self) -> bool {
         false
     }
+    fn awake(&self, _: bool) {}
 }
 
 pub struct Windows;
@@ -45,6 +48,10 @@ impl Power for Windows {
         let _ = privilege();
         // SAFETY: plain values. Not hibernating, asking nobody, and what may wake it still may.
         unsafe { SetSuspendState(false, false, false) }
+    }
+    fn awake(&self, on: bool) {
+        // SAFETY: a plain value, for this thread only. With the thread it would end, too.
+        unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
     }
 }
 

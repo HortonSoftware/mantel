@@ -535,7 +535,12 @@ impl Desk {
     }
     /// How a lane went.
     pub fn ended(&mut self, way: Way, id: &str, end: End, at: At) -> Vec<Out> {
+        // Nobody has stopped it, and still it broke: that is a reason to ask whether the phone is there at all.
+        let broke = matches!(end, End::Not { why: Why::Away | Why::Failed, .. }) && self.parcels.wanted(way, id);
         let mut out: Vec<Out> = told(self.parcels.ended(way, id, end, at)).collect();
+        if broke {
+            out.extend(self.check(at));
+        }
         // With the line all this is known on the phone, and nobody would hear it.
         out.retain(|o| self.up || !matches!(o, Out::Say(_)));
         out

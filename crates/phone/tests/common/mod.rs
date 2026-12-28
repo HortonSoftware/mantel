@@ -155,6 +155,9 @@ impl Power for Bed {
         self.0.lock().unwrap().push("sleep".into());
         true
     }
+    fn awake(&self, on: bool) {
+        self.0.lock().unwrap().push(format!("awake {on}"));
+    }
 }
 pub type Answers = Box<dyn Fn(&Call) -> Outcome + Send + Sync>;
 pub struct Modules(pub Log, pub Answers);

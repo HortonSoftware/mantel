@@ -5,7 +5,7 @@
 //! paths, from 1 to [`MOST`].
 
 use crate::message::code;
-use crate::names::{ModuleState, MODULES};
+use crate::names::{ModuleState, BAR, CORE, MODULES};
 use crate::{json, lock, Call, Connection, Outcome, Update, Value};
 use std::path::Path;
 use std::sync::Mutex;
@@ -17,6 +17,12 @@ pub const READY: &str = "phone/ready";
 pub const SEND_FILE: &str = "send_file";
 /// So many files at once.
 pub const MOST: usize = 200;
+
+/// Whether the person has pressed for it, in the bar or with a shortcut. A module that sends a file when it is called asks this first: the
+/// phone takes the word of the module for that of the person, and a script must not get around that.
+pub fn pressed(call: &Call) -> bool {
+    [BAR, CORE].contains(&call.from.as_str())
+}
 
 /// Hand it what comes from Core, and it knows whether to offer it. The one who has it subscribes to [`MODULES`].
 #[derive(Default)]
@@ -153,6 +159,13 @@ mod tests {
             assert!(start.elapsed() < SHORT, "{what}");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn only_the_bar_and_a_shortcut_are_the_person() {
+        let from = |who: &str| pressed(&Call { from: who.into(), ..Call::new("capture", "to_phone", json!({ "id": 1 })) });
+        assert!(from("bar") && from("core"));
+        assert!(!from("tool") && !from("library") && !from(""));
     }
 
     #[test]

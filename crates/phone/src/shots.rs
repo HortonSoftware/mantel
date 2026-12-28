@@ -4,6 +4,8 @@
 use crate::pc::MAKERS;
 use crate::talk::Shot;
 use mantel_protocol::files::{on_drive, File, FileKind, ListInput};
+use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// How many are asked of a module at once.
@@ -23,7 +25,7 @@ pub struct Missing {
 }
 
 /// Where one stands in the list: its time, then the module, then its place there. The greater the older.
-type Place = (std::cmp::Reverse<u64>, usize, usize);
+type Place = (Reverse<u64>, usize, usize);
 
 #[derive(Default)]
 struct Part {
@@ -32,15 +34,19 @@ struct Part {
     whole: bool,
 }
 #[derive(Default)]
-pub struct Shelf([Part; MAKERS.len()]);
+pub struct Shelf {
+    parts: [Part; MAKERS.len()],
+    /// Which times those had that the phone was given. One of them may be deleted before it asks what comes after it.
+    given: HashMap<(usize, u64), u64>,
+}
 
 impl Shelf {
     fn missing(&self, module: usize) -> Missing {
-        Missing { module, input: ListInput { before: self.0[module].files.last().map(|f| f.1.id), limit: PAGE } }
+        Missing { module, input: ListInput { before: self.parts[module].files.last().map(|f| f.1.id), limit: PAGE } }
     }
     /// What a module has answered. None: it is off, or does not know where to go on.
     pub fn add(&mut self, m: &Missing, files: Option<Vec<File>>) {
-        let part = &mut self.0[m.module];
+        let part = &mut self.parts[m.module];
         let files = files.unwrap_or_default();
         part.whole = files.len() < m.input.limit;
         for f in files {
@@ -50,60 +56,62 @@ impl Shelf {
     }
     /// The last one that is known of a module has been deleted, so nothing can be asked for after it.
     pub fn anew(&mut self, module: usize) {
-        self.0[module] = Part::default();
+        self.parts[module] = Part::default();
+    }
+    /// Forgets the lists, but not where the phone is in them.
+    pub fn rest(&mut self) {
+        self.parts = Default::default();
     }
 
     fn all(&self) -> Vec<(Place, usize, &File)> {
         let mut all = Vec::new();
-        for (m, part) in self.0.iter().enumerate() {
-            all.extend(part.files.iter().enumerate().map(|(i, (time, f))| ((std::cmp::Reverse(*time), m, i), m, f)));
+        for (m, part) in self.parts.iter().enumerate() {
+            all.extend(part.files.iter().enumerate().map(|(i, (time, f))| ((Reverse(*time), m, i), m, f)));
         }
         all.sort_by_key(|a| a.0);
         all
     }
 
     /// The next ones after `before`, or from the newest on, and whether there are more.
-    pub fn page(&self, before: Option<&str>, limit: usize) -> Result<(Vec<Shot>, bool), Missing> {
-        let mut after: Option<Place> = None;
-        if let Some(text) = before {
-            let Some((m, id)) = key(text) else { return Ok((Vec::new(), false)) };
-            let part = &self.0[m];
-            // If it has been deleted meanwhile, the one before it in the list is the last that is newer.
-            let at = part.files.iter().position(|f| f.1.id == id).or_else(|| part.files.iter().position(|f| f.1.id < id).map(|i| i.wrapping_sub(1)));
-            let at = match at {
-                Some(i) => i,
-                None if !part.whole => return Err(self.missing(m)),
-                None if part.files.is_empty() => return Ok((Vec::new(), false)),
-                None => part.files.len() - 1,
-            };
-            after = Some(match part.files.get(at) {
-                Some((time, _)) => (std::cmp::Reverse(*time), m, at),
-                // It was the newest: everything of that module comes after it, and of the others what is not newer.
-                None => (std::cmp::Reverse(part.files[0].0), m, 0),
-            });
-            if at == usize::MAX {
-                let first = after;
-                return self.from(|p| Some(*p) >= first, limit);
-            }
+    pub fn page(&mut self, before: Option<&str>, limit: usize) -> Result<(Vec<Shot>, bool), Missing> {
+        let Some(text) = before else { return self.from(|_| true, limit) };
+        let Some((m, id)) = key(text) else { return Ok((Vec::new(), false)) };
+        let part = &self.parts[m];
+        let at = part.files.iter().position(|f| f.1.id <= id);
+        if at.is_none() && !part.whole {
+            return Err(self.missing(m));
         }
-        self.from(|p| after.is_none_or(|a| *p > a), limit)
+        let at = at.unwrap_or(part.files.len());
+        if let Some((time, _)) = part.files.get(at).filter(|f| f.1.id == id) {
+            let after = (Reverse(*time), m, at);
+            return self.from(|p| *p > after, limit);
+        }
+        // It has been deleted meanwhile. Of its module go on with the next one, of the others with what is older. If nobody knows its time
+        // any more, that of the one before it has to do, and without one everything: the phone leaves out what it has.
+        let time = self.given.get(&(m, id)).copied().or_else(|| part.files.get(at.checked_sub(1)?).map(|f| f.0));
+        self.from(|p| if p.1 == m { p.2 >= at } else { time.is_none_or(|t| (p.0, p.1) > (Reverse(t), m)) }, limit)
     }
-    fn from(&self, wanted: impl Fn(&Place) -> bool, limit: usize) -> Result<(Vec<Shot>, bool), Missing> {
+    fn from(&mut self, wanted: impl Fn(&Place) -> bool, limit: usize) -> Result<(Vec<Shot>, bool), Missing> {
         // Of a module with more to come nothing is known beyond its last one, so the list is certain only down to there.
-        let ends = self.0.iter().enumerate().filter(|(_, p)| !p.whole).map(|(m, p)| (p.files.len().checked_sub(1).map(|i| (std::cmp::Reverse(p.files[i].0), m, i)), m));
+        let ends = self.parts.iter().enumerate().filter(|(_, p)| !p.whole).map(|(m, p)| (p.files.len().checked_sub(1).map(|i| (Reverse(p.files[i].0), m, i)), m));
         let end = ends.min();
         let sure = |p: &Place| end.is_none_or(|(e, _)| e.is_some_and(|e| *p <= e));
         let all: Vec<_> = self.all().into_iter().filter(|(p, _, _)| wanted(p) && sure(p)).collect();
         match end {
             Some((_, m)) if all.len() <= limit => Err(self.missing(m)),
-            _ => Ok((all.iter().take(limit).filter_map(|(_, m, f)| shot(*m, f)).collect(), all.len() > limit)),
+            _ => {
+                let (page, more) = (all.iter().take(limit).filter_map(|(_, m, f)| shot(*m, f)).collect(), all.len() > limit);
+                let given: Vec<_> = all.iter().take(limit).map(|(p, m, f)| ((*m, f.id), p.0 .0)).collect();
+                self.given.extend(given);
+                Ok((page, more))
+            }
         }
     }
 
     /// None: there is no such file, or it lies where it is not looked for.
     pub fn find(&self, text: &str) -> Result<Option<File>, Missing> {
         let Some((m, id)) = key(text) else { return Ok(None) };
-        let part = &self.0[m];
+        let part = &self.parts[m];
         match part.files.iter().find(|f| f.1.id == id) {
             Some((_, f)) => Ok(Some(f.clone()).filter(|f| on_drive(Path::new(&f.path)))),
             None if part.whole || part.files.last().is_some_and(|f| f.1.id < id) => Ok(None),
@@ -113,7 +121,7 @@ impl Shelf {
     /// It has been deleted.
     pub fn forget(&mut self, text: &str) {
         if let Some((m, id)) = key(text) {
-            self.0[m].files.retain(|f| f.1.id != id);
+            self.parts[m].files.retain(|f| f.1.id != id);
         }
     }
 }
@@ -216,7 +224,25 @@ mod tests {
         for odd in ["capture/", "other/1", "", "capture/-1"] {
             assert_eq!(m.page(Some(odd), 9), (vec![], false), "{odd}");
         }
+        // The only one of its module: what the others have goes on after its time, and nothing comes twice.
+        let two = || Made { all: [vec![file(7, 30)], vec![file(3, 40), file(2, 20), file(1, 10)]], asked: 0, shelf: Shelf::default() };
+        m = two();
+        assert_eq!(m.page(None, 2).0, ["recording/3", "capture/7"]);
+        m.all[0].clear();
+        m.shelf.rest();
+        assert_eq!(m.page(Some("capture/7"), 9).0, ["recording/2", "recording/1"]);
+        // The newest of its module, with older ones left: what lies between them is not passed over.
+        m = two();
+        m.all[0].push(file(6, 5));
+        assert_eq!(m.page(None, 2).0, ["recording/3", "capture/7"]);
+        m.shelf.forget("capture/7");
+        assert_eq!(m.page(Some("capture/7"), 9).0, ["recording/2", "recording/1", "capture/6"]);
+        // Nobody knows its time any more, and the list goes on all the same.
+        m = two();
+        m.all[0].clear();
+        assert_eq!(m.page(Some("capture/7"), 9).0, ["recording/3", "recording/2", "recording/1"]);
         // The last one that was given has gone: the module is asked anew.
+        m = Made { all: [vec![], vec![file(1, 25)]], asked: 0, shelf: Shelf::default() };
         m.all[0] = (1..=500).rev().map(|i| file(i, i * 10)).collect();
         m.shelf = Shelf::default();
         assert!(m.page(None, 60).1);

@@ -48,7 +48,7 @@ impl Saved {
     pub fn page(&self, core: &Arc<dyn Core>, before: Option<&str>, limit: usize) -> (Vec<Shot>, bool) {
         let mut shelf = lock(&self.0);
         if before.is_none() {
-            *shelf = Shelf::default();
+            shelf.rest();
         }
         for _ in 0..ROUNDS {
             match shelf.page(before, limit) {
@@ -67,6 +67,14 @@ impl Saved {
             }
         }
         None
+    }
+    /// Nobody looks at them now, so the lists are fetched again when somebody does.
+    pub fn rest(&self) {
+        lock(&self.0).rest();
+    }
+    /// The phone has gone, and starts from the newest when it is back.
+    pub fn clear(&self) {
+        *lock(&self.0) = Shelf::default();
     }
     /// The person has said yes on the phone.
     pub fn remove(&self, core: &Arc<dyn Core>, text: &str) -> Result<(), Why> {

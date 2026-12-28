@@ -118,6 +118,9 @@ pub fn order(what: &str, id: Option<&str>) -> Result<Order, Why> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mantel_protocol::Manifest;
+
+    const T: u64 = 1_790_000_000_000;
 
     fn on(all: &[&str]) -> Value {
         all.iter().map(|m| (m.to_string(), json!({ "state": "on", "name": m, "version": "1" }))).collect::<serde_json::Map<_, _>>().into()
@@ -151,6 +154,43 @@ mod tests {
         h.hear(names::MODULES, &on(&["capture"]));
         let s = h.state(false).unwrap();
         assert_eq!((s.recording, s.workspaces.len(), can(&h).as_str()), (false, 0, "lock"));
+    }
+
+    /// What the modules really show. Their own tests see to it that the file is right.
+    #[test]
+    fn the_buttons_are_found_in_what_the_modules_show() {
+        let shown: Value = serde_json::from_str(include_str!("../samples/shown.json")).unwrap();
+        let mut h = House::default();
+        h.hear(names::MODULES, &on(&["recording", "workspaces"]));
+        let mut state = |name: &str| {
+            h.hear("recording/items", &shown["recording"][name]);
+            h.state(false).map(|s| (s.clip, s.recording, s.since)).unwrap()
+        };
+        assert_eq!(state("idle"), (false, false, 0));
+        assert_eq!(state("replay"), (true, false, 0));
+        assert_eq!(state("runs"), (false, true, T));
+        assert_eq!(state("paused"), (true, true, 0));
+        h.hear("workspaces/items", &shown["workspaces"]);
+        let all: Vec<_> = h.state(false).unwrap().workspaces.into_iter().map(|w| (w.id, w.name)).collect();
+        assert_eq!(all, [("1".to_string(), "Work".to_string()), ("2".into(), "Code".into())]);
+    }
+
+    /// The modules have these topics, and the commands take what a press sends.
+    #[test]
+    fn the_modules_know_what_is_asked_of_them() {
+        let read = |text: &str| Manifest::read(text).unwrap().0;
+        let all = [read(include_str!("../../capture/module.json")), read(include_str!("../../recording/module.json")), read(include_str!("../../workspaces/module.json"))];
+        let of = |m: &str| all.iter().find(|a| a.id == m).unwrap();
+        for (module, event) in TOPICS[1..].iter().map(|t| names::split_topic(t).unwrap()) {
+            assert!(of(module).events.iter().any(|e| e.name == event), "{module}/{event}");
+        }
+        for what in ["clip", "record", "stop_record", "workspace"] {
+            let Ok(Order::Call(module, command, input)) = order(what, Some("7")) else { panic!("{what}") };
+            assert_eq!(of(module).command(command).unwrap().check_input(&input), Ok(()), "{what}");
+        }
+        for (module, command, input) in MAKERS.iter().flat_map(|m| [(m, files::LIST, json!({ "limit": 60, "before": 7 })), (m, files::DELETE, json!({ "id": 7 }))]) {
+            assert_eq!(of(module).command(command).unwrap().check_input(&input), Ok(()), "{module} {command}");
+        }
     }
 
     #[test]
