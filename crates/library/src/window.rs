@@ -57,6 +57,9 @@ pub trait Hands: Send + Sync {
     /// By the module it belongs to, which knows best in which forms.
     fn copy(&self, e: &Entry);
     fn copy_all(&self, window: Handle, paths: Vec<PathBuf>);
+    /// Whether a phone is there that takes so many files.
+    fn phone_takes(&self, files: usize) -> bool;
+    fn to_phone(&self, paths: Vec<PathBuf>);
     /// The person has agreed.
     fn delete(&self, all: Vec<Arc<Entry>>);
     fn draw(&self, with: &str, e: &Entry);
@@ -70,6 +73,7 @@ pub enum Verb {
     Draw,
     Copy,
     Show,
+    Phone,
     Delete,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +218,9 @@ impl Page {
         if one.is_some_and(|e| self.can(e).show) {
             out.push((Verb::Show, "Show in folder"));
         }
+        if self.hands.phone_takes(of.len()) {
+            out.push((Verb::Phone, "Send to phone"));
+        }
         if !of.is_empty() && of.iter().all(|e| self.can(e).delete) {
             out.push((Verb::Delete, "Delete"));
         }
@@ -234,6 +241,7 @@ impl Page {
             Verb::Copy if of.len() == 1 && self.can(&of[0]).copy => self.hands.copy(&of[0]),
             Verb::Copy => self.hands.copy_all(window, paths(&of)),
             Verb::Show => self.hands.show(&of[0]),
+            Verb::Phone => self.hands.to_phone(paths(&of)),
             Verb::Delete => self.asked = Some(of),
         }
     }
@@ -492,6 +500,7 @@ fn glyph(v: Verb) -> &'static str {
         Verb::Draw => "pen",
         Verb::Copy => "copy",
         Verb::Show => "folder",
+        Verb::Phone => "phone",
         Verb::Delete => "trash",
     }
 }
@@ -759,10 +768,12 @@ mod tests {
     use super::*;
     use crate::model::tests::{file, Module};
     use mantel_protocol::files::{File, Files};
+    use mantel_protocol::phone::MOST;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
     /// Writes down what it was told to do.
     #[derive(Default)]
-    struct Told(Mutex<Vec<String>>);
+    struct Told(Mutex<Vec<String>>, AtomicBool);
     impl Told {
         fn say(&self, what: &str, ids: impl Iterator<Item = u64>) {
             lock(&self.0).push(format!("{what} {}", ids.map(|i| i.to_string()).collect::<Vec<_>>().join(" ")).trim().into());
@@ -777,6 +788,12 @@ mod tests {
         }
         fn copy_all(&self, _: Handle, p: Vec<PathBuf>) {
             self.say("copy all", numbers(&p).into_iter())
+        }
+        fn phone_takes(&self, files: usize) -> bool {
+            self.1.load(Relaxed) && files <= MOST
+        }
+        fn to_phone(&self, p: Vec<PathBuf>) {
+            self.say("to phone", numbers(&p).into_iter())
         }
         fn delete(&self, all: Vec<Arc<Entry>>) {
             self.say("delete", all.iter().map(|e| e.file.id))
@@ -986,6 +1003,39 @@ mod tests {
         d.model(|m| m.module("capture", Can::default()));
         d.pass();
         assert!(!d.has("Draw") && !d.has("Delete") && d.has("Copy"));
+    }
+    #[test]
+    fn one_or_several_are_sent_to_the_phone_while_it_is_there() {
+        let mut d = Desk::new(Module::new(201).topic());
+        d.click("File 201,", NONE);
+        assert!(d.has("Show in folder") && !d.has("Send to phone"), "nobody is there");
+        d.told.1.store(true, Relaxed);
+        d.pass();
+        d.click("Send to phone", NONE);
+        d.click("File 200,", CTRL);
+        d.click("Send to phone", NONE);
+        // Large, and in the menu.
+        d.press(Key::Escape, NONE);
+        d.page.enlarge(crate::model::key("capture", 199));
+        d.pass();
+        d.click("Send to phone", NONE);
+        d.press(Key::Escape, NONE);
+        let s = d.rec.spots.iter().find(|s| s.name.starts_with("File 198,")).unwrap();
+        let r = d.rec.place(s, &d.st);
+        let s = d.st.context(&d.rec, r.cx(), r.cy());
+        d.after(s);
+        let lines: Vec<_> = d.rec.spots.iter().filter(|s| s.role == Role::MenuLine).map(|s| s.name.as_str()).collect();
+        assert_eq!(lines, ["Open", "Draw", "Copy", "Show in folder", "Send to phone", "Delete"]);
+        d.click("Send to phone", NONE);
+        assert_eq!(d.told(), ["to phone 201", "to phone 201 200", "to phone 199", "to phone 198"]);
+        // More than it takes at once.
+        d.press(Key::Char('a'), CTRL);
+        assert!(d.has("200 chosen") && d.has("Send to phone"));
+        let ask = d.model(Model::asks).remove(0);
+        d.model(|m| m.page(&ask, Module::new(MOST as u64 + 1).page(&ask)));
+        d.pass();
+        d.press(Key::Char('a'), CTRL);
+        assert!(d.has("201 chosen") && !d.has("Send to phone"));
     }
     #[test]
     fn chosen_files_are_pulled_out_together() {

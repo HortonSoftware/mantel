@@ -33,6 +33,7 @@
       "input": { "type": "object", "required": ["limit"], "properties": { "before": { "type": "integer" }, "limit": { "type": "integer", "minimum": 1, "maximum": 500 } } }
     },
     { "name": "copy", "about": "Copies a recording as a file.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
+    { "name": "to_phone", "about": "Sends a recording to the phone.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
     { "name": "show", "about": "Shows a recording in its folder.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } } },
     { "name": "delete", "about": "Deletes a recording.", "input": { "type": "object", "required": ["id"], "properties": { "id": { "type": "integer" } } }, "destructive": true }
   ],

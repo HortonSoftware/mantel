@@ -136,11 +136,17 @@ impl Side {
 impl Handler for Side {
     fn started(&self, conn: &Connection) {
         conn.subscribe(names::LOOK);
+        // Only for the phone.
+        conn.subscribe(names::MODULES);
     }
-    fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+    fn changed(&self, conn: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
+        self.shared.phone.changed(conn, topic, data);
         if topic == names::LOOK {
             self.shared.look(Look::read(data));
         }
+    }
+    fn topic_closed(&self, _: &Connection, topic: &str, _: &str, _: &str) {
+        self.shared.phone.closed(topic);
     }
     fn call(&self, _: &Connection, call: Call, reply: Reply) {
         match call.command.as_str() {

@@ -3,6 +3,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::PathBuf;
 use windows::core::*;
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_STREAM};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 
@@ -155,6 +156,27 @@ impl What {
         let count = word(0)?;
         let list = |i: usize| Pidl::read(b.get(word(4 + 4 * i)?..)?);
         (count <= b.len() / 4).then(|| Some(What { folder: list(0)?, items: (1..=count).map(list).collect::<Option<_>>()? }))?
+    }
+    /// There are some, and all of them are files. The folder knows that by their lists, so no disk is asked.
+    pub fn only_files(&self) -> bool {
+        // A zip file is a folder, too, but no folder has a stream.
+        let wanted = (SFGAO_STREAM | SFGAO_FILESYSTEM).0;
+        // SAFETY: the lists live through the calls.
+        let folder: Result<IShellFolder> = unsafe {
+            if self.folder.is_desktop() {
+                SHGetDesktopFolder()
+            } else {
+                SHBindToObject(None, self.folder.ptr(), None)
+            }
+        };
+        let Ok(folder) = folder else { return false };
+        // One by one: of several at once Windows never says that they have streams.
+        let file = |i: &Pidl| {
+            let mut a = wanted;
+            // SAFETY: as above.
+            unsafe { folder.GetAttributesOf(&[i.ptr()], &mut a) }.is_ok_and(|_| a & wanted == wanted)
+        };
+        !self.items.is_empty() && self.items.iter().all(file)
     }
     pub fn paths(&self) -> Vec<PathBuf> {
         if self.items.is_empty() {
