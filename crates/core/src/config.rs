@@ -272,6 +272,8 @@ pub struct Alerts {
     /// Notifications come out as cards. They used to be in the pill.
     #[serde(alias = "in_pill")]
     pub cards: bool,
+    /// Then Windows shows no popups of its own for the same things.
+    pub only_ours: bool,
     pub codes: bool,
     pub seconds: u32,
     pub agents: Agents,
@@ -389,7 +391,7 @@ impl Default for SearchCfg {
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Self { do_not_disturb: false, cards: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
+        Self { do_not_disturb: false, cards: true, only_ours: true, codes: true, seconds: 6, agents: Agents::Off, shots: true, muted: vec![] }
     }
 }
 impl Default for Games {

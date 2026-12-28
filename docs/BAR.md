@@ -326,6 +326,9 @@ lie behind another, the way there, how long, swiping, opening the stack under th
 - `layout::cards` keeps them beside the bar and out of the way of what is open. A screen that is full stays free of them: they go to another one, or are out of sight while their time runs.
 - The stack is Mantel's own. While it is out, `wins::corner_guests` looks a few times a second for the banner of Windows and the cards of other programs with
   rust-toast in the same corner; the stack stands beside them, and stays there until its last card has gone.
+- Windows shows no popups of its own meanwhile (`platform/banners.rs`, *Hide the popups of Windows*). It has a switch for each app, `ShowBanner`; ours is put to 0 there once Windows
+  has let us read notifications, for those who send something later as well. How it was is in `banners.txt` first, and comes back like the taskbar: at the end, by the guard, with
+  `mantel --restore`, or when the cards are switched off. What Windows itself says and alarms keep their popup, as they may be answered only there.
 - A click does what the card said when it was drawn, even if its notice has changed since.
 - A small arrow says that a click opens something. Without one the click dismisses nothing: the list opens with all of the text.
 - The pill keeps what is not a notification: a code, a call, music, a timer, activities.
@@ -381,6 +384,7 @@ In `%LOCALAPPDATA%\Mantel` (or the folder in `MANTEL_HOME`):
 | `cards.json` | which cards of modules have come out |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
+| `banners.txt` | how the popups of Windows were, while they are hidden |
 | `claude.json` | the last plan limits Claude Code reported |
 | `update.json` | which versions ran, were told, or did not start |
 | `crash.txt` | the last panic, if there was one; it is not sent anywhere |

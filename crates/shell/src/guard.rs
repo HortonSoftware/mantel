@@ -1,6 +1,6 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar comes back.
-use smooth_platform::{taskbar, util};
+use smooth_platform::{banners, taskbar, util};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -30,6 +30,7 @@ pub fn detach(pid: u32) {
 /// Not while Smooth runs: then it is Smooth that keeps the taskbar hidden. Our next start gives it back.
 /// Everything that puts the taskbar back goes through here.
 pub fn restore() {
+    banners::restore();
     if !crate::win::smooth() {
         taskbar::restore();
     }
