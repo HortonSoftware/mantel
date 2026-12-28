@@ -81,6 +81,7 @@ fn row(store: &Store, e: &Entry) -> Part {
             button("Delete", "trash", ButtonRole::Danger, of("delete", e.id)),
         ],
         action: None,
+        ..Row::default()
     })
 }
 

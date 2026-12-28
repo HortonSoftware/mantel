@@ -63,7 +63,7 @@ pub fn items(e: &Engine, window: Option<&Shown>, floating: &[Shown]) -> Items {
         }
         end.push(Part::Switch { label: "Arrange windows".into(), on, action: Action::with("toggle", what) });
         let detail = (on && e.full(&s.key)).then(|| "Waits for the full screen program".to_string());
-        parts.push(Part::Row(Row { id: s.name.clone(), title: called[i].clone(), detail, icon: Some(Mark::Glyph("screen".into())), parts: end, action: None }));
+        parts.push(Part::Row(Row { id: s.name.clone(), title: called[i].clone(), detail, icon: Some(Mark::Glyph("screen".into())), parts: end, action: None, ..Row::default() }));
     }
     if let Some(w) = window {
         let now = match (w.floats, w.always) {
@@ -72,7 +72,7 @@ pub fn items(e: &Engine, window: Option<&Shown>, floating: &[Shown]) -> Items {
             (true, true) => "always",
         };
         let end = vec![choice("This window", vec![("no", "Arranged"), ("yes", "Floats"), ("always", "Always floats")], now, Action::with("float", json!({ "window": w.id })))];
-        parts.push(Part::Row(Row { id: "window".into(), title: w.program.clone(), detail: None, icon: Some(Mark::Glyph("window".into())), parts: end, action: None }));
+        parts.push(Part::Row(Row { id: "window".into(), title: w.program.clone(), detail: None, icon: Some(Mark::Glyph("window".into())), parts: end, action: None, ..Row::default() }));
     }
     if !floating.is_empty() {
         parts.push(Part::Text { text: "Floating".into(), role: TextRole::Heading });
@@ -87,6 +87,7 @@ pub fn items(e: &Engine, window: Option<&Shown>, floating: &[Shown]) -> Items {
             icon: Some(Mark::Glyph("window".into())),
             parts: vec![Part::Button { label: "Arrange".into(), icon: None, role: ButtonRole::Normal, press }],
             action: None,
+            ..Row::default()
         }));
     }
     let island =

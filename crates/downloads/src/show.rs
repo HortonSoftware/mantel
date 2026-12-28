@@ -75,7 +75,15 @@ fn row(l: &Load) -> Part {
         (_, State::Done) => Some(act("open", l.id)),
         _ => None,
     };
-    Part::Row(Row { id: l.id.to_string(), title: n.name.clone(), detail: Some(detail(l)), icon: glyph(if matches!(n.source, Source::Steam(_)) { "download" } else { "file" }), parts, action })
+    Part::Row(Row {
+        id: l.id.to_string(),
+        title: n.name.clone(),
+        detail: Some(detail(l)),
+        icon: glyph(if matches!(n.source, Source::Steam(_)) { "download" } else { "file" }),
+        parts,
+        action,
+        ..Row::default()
+    })
 }
 fn notice(l: &Load, time: u64) -> Notice {
     let n = &l.news;

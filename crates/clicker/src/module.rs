@@ -38,7 +38,7 @@ fn choice(label: &str, command: &str, options: &[(&str, &str)], chosen: usize) -
 }
 fn row(p: &Preset, current: Option<u64>) -> Part {
     let icon = if current == Some(p.id) { glyph("check") } else { glyph("mouse") };
-    Part::Row(Row { id: p.id.to_string(), title: p.name.clone(), detail: Some(p.plan.words()), icon, parts: vec![], action: Some(Action::with("preset.use", json!({ "id": p.id }))) })
+    Part::Row(Row { id: p.id.to_string(), title: p.name.clone(), detail: Some(p.plan.words()), icon, parts: vec![], action: Some(Action::with("preset.use", json!({ "id": p.id }))), ..Row::default() })
 }
 
 /// What the bar gets to see. While it counts down or clicks there always is a pill with Stop.
@@ -75,7 +75,7 @@ pub fn items(face: &Face, key: &str, plan: &Plan, presets: &[&Preset], current: 
         parts.push(choice("Button", "button", &BUTTONS.map(|b| (b.1, b.2)), plan.button as usize));
         parts.push(choice("How", "kind", &KINDS.map(|k| (k.1, k.2)), plan.kind as usize));
         let place = if plan.at == At::Places { crate::plan::places(plan.places.len()) } else { "At the pointer".into() };
-        parts.push(Part::Row(Row { id: "more".into(), title: plan.speed(), detail: Some(place), icon: glyph("settings"), parts: vec![], action: Some(Action::new("open")) }));
+        parts.push(Part::Row(Row { id: "more".into(), title: plan.speed(), detail: Some(place), icon: glyph("settings"), parts: vec![], action: Some(Action::new("open")), ..Row::default() }));
         parts.extend(presets.iter().take(FIRST).map(|p| row(p, current)));
     }
     out.insert("island".into(), Item::Island(Island { label: "Auto clicker".into(), parts: island, open: Some("panel".into()), action: None }));

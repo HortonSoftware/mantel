@@ -43,6 +43,7 @@ pub fn items(store: &Store, trouble: Option<&str>) -> Items {
                     button("Delete", "trash", ButtonRole::Danger, "delete"),
                 ],
                 action: Some(Action::with("copy", id.clone())),
+                ..Row::default()
             }));
         }
         None => parts.push(Part::Text { text: "No pictures yet".into(), role: TextRole::Caption }),

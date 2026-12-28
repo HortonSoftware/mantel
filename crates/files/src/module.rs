@@ -45,7 +45,7 @@ fn row(title: String, icon: &str, to: &Path) -> Option<Row> {
     // One that is no text cannot be said in a message.
     let action = Action::with("open", json!({ "folder": to.to_str()? }));
     let id = format!("at-{:x}", steady(to.as_os_str()));
-    Some(Row { id, title, detail: Some(plain(to.as_os_str())), icon: Some(Mark::Glyph(icon.into())), parts: vec![], action: Some(action) })
+    Some(Row { id, title, detail: Some(plain(to.as_os_str())), icon: Some(Mark::Glyph(icon.into())), parts: vec![], action: Some(action), ..Row::default() })
 }
 /// Folders and drives by the beginning of a word in their name, or the path that somebody types.
 pub fn find(query: &str, known: &[Shortcut], var: &dyn Fn(&str) -> Option<OsString>, there: &dyn Fn(&Path) -> Option<bool>) -> Results {

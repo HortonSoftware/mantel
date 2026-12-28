@@ -91,12 +91,13 @@ pub fn items(s: &Shown) -> Items {
             icon: picture(icon),
             parts: vec![button("Change", "edit", ButtonRole::Normal, by_id("edit", set.id)), button("Delete", "trash", ButtonRole::Danger, by_id("delete", set.id))],
             action: Some(by_id("open", set.id)),
+            ..Row::default()
         }));
     }
     if let Some((time, set, icon)) = &s.before {
         let (day, time) = said(*time, s.now);
         let detail = Some(format!("{} \u{b7} {time}", set.words()));
-        parts.push(Part::Row(Row { id: "before".into(), title: day.into(), detail, icon: picture(icon), parts: vec![], action: Some(Action::new("before.open")) }));
+        parts.push(Part::Row(Row { id: "before".into(), title: day.into(), detail, icon: picture(icon), parts: vec![], action: Some(Action::new("before.open")), ..Row::default() }));
         if let Some(offered) = s.offered {
             let when = if day == "Last time" { "last time".to_string() } else { day.to_lowercase() };
             let notice = Notice {
@@ -136,6 +137,7 @@ pub fn find(sets: &[Set], keys: &[Option<String>], query: &str) -> Results {
         icon: glyph("screen"),
         parts: vec![],
         action: Some(by_id("open", s.id)),
+        ..Row::default()
     };
     Results { results: found.iter().map(row).collect() }
 }
