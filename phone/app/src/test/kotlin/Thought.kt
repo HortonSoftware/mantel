@@ -1,0 +1,211 @@
+package app.mantel.phone
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import app.mantel.phone.link.DO
+import app.mantel.phone.link.Pc
+import app.mantel.phone.link.Playing
+import app.mantel.phone.link.Shot
+import app.mantel.phone.link.Transfer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import java.time.ZoneOffset
+
+/** Everything that can be known without a screen. */
+@RunWith(RobolectricTestRunner::class)
+class Thought {
+    private fun song(playing: Boolean, id: String = "a") = Playing(id, "Harbour", "The Gulls", "Player", playing, 61_000, 183_000, 1000, true, true, true, false)
+    private fun shot(n: Int) = Shot("capture/$n", false, "shot", n * 1000L, 10, 10, 10, null)
+
+    @Test fun times_are_twelve_hour_and_days_have_names() {
+        val now = 1_790_000_000_000 // Monday, September 21, 2026, 2:13 PM
+        assertEquals("2:13 PM", clock(now, ZoneOffset.UTC))
+        assertEquals("Today", day(now - 14 * 3_600_000L, now, ZoneOffset.UTC))
+        assertEquals("Yesterday", day(now - 15 * 3_600_000L, now, ZoneOffset.UTC))
+        assertEquals("Friday, September 18", day(now - 3 * 86_400_000L, now, ZoneOffset.UTC))
+        assertEquals("September 21, 2025", day(now - 365 * 86_400_000L, now, ZoneOffset.UTC))
+        assertEquals("1:01", span(61_000))
+        assertEquals("1:00:05", span(3_605_000))
+        assertEquals("1 minute 1 second", spoken(61_000))
+    }
+    @Test fun a_song_goes_on_by_itself_and_never_beyond_its_end() {
+        assertEquals(66_000, song(true).now(6000))
+        assertEquals(61_000, song(false).now(6000))
+        assertEquals(183_000, song(true).now(9_000_000))
+    }
+    @Test fun new_pictures_come_in_front_and_deleted_ones_go() {
+        val old = (10 downTo 1).map(::shot)
+        val (all, end) = merge(old, listOf(11, 10, 8).map(::shot), true)
+        assertEquals(listOf(11, 10, 8, 7, 6, 5, 4, 3, 2, 1), all.map { it.time.toInt() / 1000 })
+        assertNull("how much there is behind them is as before", end)
+        assertEquals(listOf(30, 29) to true, merge(old, listOf(30, 29).map(::shot), true).let { (a, e) -> a.map { it.time.toInt() / 1000 } to e })
+        assertEquals(1 to false, merge(old, listOf(shot(10)), false).let { (a, e) -> a.size to e })
+    }
+    @Test fun what_plays_is_shown_until_ten_minutes_after_the_pause() {
+        val s = Shown()
+        assertFalse("nobody has heard it play", s.see(song(false), 0))
+        assertTrue(s.see(song(true), 1000))
+        assertTrue(s.see(song(false), 2000))
+        assertEquals(Shown.PAUSE - 1000, s.due(3000))
+        assertTrue(s.see(song(false), 2000 + Shown.PAUSE - 1))
+        assertFalse(s.see(song(false), 2000 + Shown.PAUSE))
+        assertFalse(s.see(null, 0))
+    }
+    @Test fun swiped_away_it_stays_away_until_there_is_something_new() {
+        val s = Shown()
+        s.see(song(true), 0)
+        s.swipe()
+        assertFalse(s.see(song(true), 1))
+        assertFalse(s.see(song(false), 2))
+        assertTrue(s.see(song(true), 3))
+        s.swipe()
+        assertTrue(s.see(song(true, "b"), 4))
+    }
+    @Test fun a_button_says_why_it_cannot() {
+        val pc = Pc(true, false, 0, emptyList(), setOf("clip", "lock"))
+        assertEquals("PC is away", cannot("clip", false, setOf(DO), pc))
+        assertEquals("Update the PC", cannot("clip", true, emptySet(), null))
+        assertEquals("Nothing to save", cannot("clip", true, setOf(DO), pc.copy(clip = false)))
+        assertEquals("Switched off", cannot("sleep", true, setOf(DO), pc))
+        assertNull(cannot("lock", true, setOf(DO), pc))
+        assertNull("not known yet, so it may be tried", cannot("lock", true, setOf(DO), null))
+    }
+    @Test fun files_that_go_together_are_one_notice() {
+        fun t(id: String, state: Transfer.State, done: Long = 0, why: String? = null, toPc: Boolean = true) = Transfer(id, "$id.jpg", toPc, 100, done, state, why)
+        val b = Batch(true)
+        assertNull(b.see(emptyList()))
+        assertNull(b.see(listOf(t("x", Transfer.State.Going, toPc = false))))
+        // The newest is the first of the list.
+        val s = b.see(listOf(t("b", Transfer.State.Waiting), t("a", Transfer.State.Going, 50)))!!
+        assertEquals("Sending 1 of 2" to "a.jpg", words(s))
+        assertEquals(.25f, s.part!!, .001f)
+        assertEquals("Sending 2 of 2" to "b.jpg", words(b.see(listOf(t("b", Transfer.State.Going), t("a", Transfer.State.Done, 100)))!!))
+        val end = listOf(t("b", Transfer.State.Done, 100), t("a", Transfer.State.Done, 100))
+        assertEquals("2 files sent" to null, words(b.see(end)!!))
+        assertNull("said once", b.see(end))
+        assertEquals("Not sent" to "There is no room left", words(b.see(listOf(t("c", Transfer.State.Failed, why = "full")) + end)!!))
+        val stopped = Batch(true).see(listOf(t("d", Transfer.State.Failed, why = "stopped")))!!
+        assertTrue(stopped.over && stopped.failed.isEmpty() && stopped.done.isEmpty())
+    }
+    @Test fun an_enlarged_picture_never_leaves_its_edge_inside() {
+        val box = Size(400f, 800f)
+        val fits = Zoom.fits(box, 1600, 800)
+        assertEquals(Size(400f, 200f), fits)
+        val z = Zoom()
+        z.change(2f, Offset.Zero, Offset(5000f, 5000f), box, fits)
+        // Twice as wide as the screen, and still not as high.
+        assertEquals(Offset(200f, 0f), z.at)
+        z.change(100f, Offset.Zero, Offset.Zero, box, fits)
+        assertEquals(Zoom.MOST, z.scale, 0f)
+        z.change(.001f, Offset(9f, 9f), Offset.Zero, box, fits)
+        assertEquals(1f to Offset.Zero, z.scale to z.at)
+    }
+    @Test fun only_files_of_other_apps_are_taken_from_the_share_menu() {
+        fun give(vararg u: String) = Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(u.map(Uri::parse)))
+        val got = Give.streams(give("content://pictures/1", "file:///data/data/app.mantel.phone/shared_prefs/pairing.xml", "content://app.mantel.phone.looks/looks/a", "content://0@app.mantel.phone.looks/looks/a", "content://pictures/1"), "app.mantel.phone")
+        assertEquals(listOf("content://pictures/1"), got.map { it.toString() })
+        assertEquals(1, Give.streams(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, Uri.parse("content://pictures/1")), "app.mantel.phone").size)
+        assertTrue(Give.streams(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "a text"), "app.mantel.phone").isEmpty())
+    }
+    @Test fun a_shared_file_is_opened_while_we_may() {
+        val from = RuntimeEnvironment.getApplication().contentResolver
+        val uri = Uri.parse("content://pictures/harbour.jpg")
+        shadowOf(from).registerInputStream(uri, "abc".byteInputStream())
+        val g = Give.gift(from, uri, "image/jpeg")
+        assertNotNull(g)
+        assertEquals("harbour.jpg image/jpeg abc", "${g!!.name} ${g.type} ${g.open().readBytes().decodeToString()}")
+    }
+    @Test fun the_wanted_file_is_told_from_one_that_comes_by_itself() {
+        val k = Keep(RuntimeEnvironment.getApplication())
+        val mine = Shot("capture/1", false, "shot", 0, 1, 1, 3, null)
+        val want = k.want(mine, true)
+        val slot = k.slot("a/b.png", "image/png", 3)
+        slot.write("abc".toByteArray(), 0, 3)
+        val where = slot.finish()
+        assertTrue(local(where) && where.endsWith("a_b.png") && k.wasAsked(where))
+        assertEquals("abc", java.io.File(Uri.parse(where).path!!).readText())
+        // Whoever asked got another one, so this one was somebody else's.
+        assertEquals(listOf(where), k.met(want, "content://media/7"))
+        assertFalse(k.wasAsked(where))
+        assertTrue(k.wasAsked("content://media/7"))
+    }
+    @Test fun what_is_given_up_leaves_nothing() {
+        val k = Keep(RuntimeEnvironment.getApplication())
+        k.want(Shot("capture/1", false, "shot", 0, 1, 1, 3, null), true)
+        val slot = k.slot("a.png", "image/png", 3)
+        slot.write("ab".toByteArray(), 0, 2)
+        slot.drop()
+        assertEquals(0, java.io.File(RuntimeEnvironment.getApplication().cacheDir, Keep.LOOKS).walk().count { it.isFile })
+    }
+    @Test fun the_notice_only_offers_what_the_pc_can() {
+        val p = Playback.state(song(true).copy(next = false, seek = false))
+        assertEquals(0, p.actions and (android.media.session.PlaybackState.ACTION_SKIP_TO_NEXT or android.media.session.PlaybackState.ACTION_SEEK_TO))
+        assertTrue(p.actions and android.media.session.PlaybackState.ACTION_SKIP_TO_PREVIOUS != 0L)
+        assertEquals(61_000, p.position)
+    }
+
+    // The model, with a PC that is made up.
+
+    private fun model(pc: MadeUpPc.() -> Unit = {}) = MadeUpHost(MadeUpPc().apply(pc)).let { it to Model(it) }
+
+    @Test fun saving_brings_each_file_once_and_says_how_it_went() {
+        val (h, m) = model()
+        m.save(m.gallery.files.take(2))
+        assertEquals(2, h.heard.count { it == "look false" })
+        assertEquals("2 saved", m.words?.second)
+        // One that was looked at is here already.
+        m.bring(m.gallery.files[3])
+        val before = h.heard.count { it.startsWith("fetch") }
+        m.save(listOf(m.gallery.files[3]))
+        assertEquals(before, h.heard.count { it.startsWith("fetch") })
+        assertTrue("keep file:/capture/97" in h.heard)
+        h.remote.no = "full"
+        m.save(listOf(m.gallery.files[0]))
+        assertEquals("There is no room left", m.words?.second)
+    }
+    @Test fun sharing_waits_for_all_and_shares_what_came() {
+        val (h, m) = model()
+        m.share(m.gallery.files.take(2))
+        assertTrue("share file:/capture/100, file:/capture/99" in h.heard)
+        h.remote.no = "gone"
+        m.share(listOf(m.gallery.files[4]))
+        assertEquals(1, h.heard.count { it.startsWith("share") })
+        assertEquals("It is not there any more", m.words?.second)
+    }
+    @Test fun a_deleted_picture_goes_and_one_that_stays_is_said() {
+        val (h, m) = model()
+        m.gallery.choose("capture/100")
+        m.remove(m.gallery.picked)
+        assertEquals("capture/99", m.gallery.files.first().key)
+        assertTrue(m.gallery.chosen.isEmpty())
+        h.remote.no = "busy"
+        m.remove(m.gallery.files.take(1))
+        assertEquals("capture/99", m.gallery.files.first().key)
+        assertEquals("The PC is busy, try again", m.words?.second)
+    }
+    @Test fun the_volume_keys_only_turn_a_pc_that_is_there() {
+        val (h, m) = model()
+        assertTrue(m.key(true))
+        assertEquals(.66f, m.volume!!.level, .001f)
+        h.link = h.link.copy(keys = false)
+        m.refresh()
+        assertFalse(m.key(true))
+        h.link = h.link.copy(keys = true, pc = null)
+        m.refresh()
+        assertFalse(m.key(true))
+        assertTrue("what was loaded stays to be looked at", m.gallery.files.isNotEmpty())
+        h.link = Link()
+        m.refresh()
+        assertTrue("but not after the pairing has ended", m.gallery.files.isEmpty())
+    }
+}

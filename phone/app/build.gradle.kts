@@ -40,12 +40,13 @@ kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17; allWarningsAsErrors = t
 
 dependencies {
     implementation(project(":link"))
-    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    // Later ones want platform 37.1.
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.13.1")
 
     // The screens are drawn and looked at on this computer, without a phone. None of it is in the app.
-    testImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    testImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("org.robolectric:robolectric:4.18.1")

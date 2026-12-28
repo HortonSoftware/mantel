@@ -145,10 +145,12 @@ fun Pictures(m: Model, back: Boolean, below: Dp) {
 
 /** What has come from the PC and is on this phone. */
 @Composable
-fun Here(m: Model, below: Dp, back: Boolean) = Column(Modifier.fillMaxSize()) {
-    Top("On this phone", if (back) "Back" else null, onBack = { m.page = Page.Home })
-    if (m.saved.isEmpty()) return Empty(Icons.Phone, "Nothing yet", "Files that come from the PC are here.", Modifier.weight(1f))
-    LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp).glass(colours), contentPadding = PaddingValues(top = 6.dp, bottom = below + 6.dp)) {
-        items(m.saved, { it.uri.toString() }) { SavedLine(m, it) }
+fun Here(m: Model, below: Dp, back: Boolean) {
+    Column(Modifier.fillMaxSize()) {
+        Top("On this phone", if (back) "Back" else null, onBack = { m.page = Page.Home })
+        if (m.saved.isEmpty()) return Empty(Icons.Phone, "Nothing yet", "Files that come from the PC are here.", Modifier.weight(1f))
+        LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp).glass(colours), contentPadding = PaddingValues(top = 6.dp, bottom = below + 6.dp)) {
+            items(m.saved, { it.uri.toString() }) { SavedLine(m, it) }
+        }
     }
 }

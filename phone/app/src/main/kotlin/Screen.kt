@@ -38,14 +38,14 @@ class Screen : ComponentActivity(), Host {
     private var asked = 0L
     private val reading = Executors.newFixedThreadPool(3)
 
-    override fun onCreate(state: Bundle?) {
-        super.onCreate(state)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         model = Model(this)
-        if (state == null) go(intent)
+        if (savedInstanceState == null) go(intent)
         setContent { Theme { App(model) } }
     }
-    override fun onNewIntent(i: Intent) { super.onNewIntent(i); go(i) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); go(intent) }
     private fun go(i: Intent) { if (i.action == HERE) { model.open = null; model.page = Page.Here } }
     override fun onResume() {
         super.onResume()
@@ -72,13 +72,13 @@ class Screen : ComponentActivity(), Host {
 
     /** The volume keys turn the PC, unless the phone has something to turn itself. */
     @SuppressLint("RestrictedApi")
-    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-        val up = e.keyCode == KeyEvent.KEYCODE_VOLUME_UP
-        if ((up || e.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && !getSystemService(AudioManager::class.java).isMusicActive) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val up = event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        if ((up || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) && !getSystemService(AudioManager::class.java).isMusicActive) {
             // The end of a press belongs to its beginning, or Android would beep.
-            if (e.action == KeyEvent.ACTION_DOWN) { ours = model.key(up); if (ours) return true } else if (ours) return true
+            if (event.action == KeyEvent.ACTION_DOWN) { ours = model.key(up); if (ours) return true } else if (ours) return true
         }
-        return super.dispatchKeyEvent(e)
+        return super.dispatchKeyEvent(event)
     }
     private var ours = false
 
@@ -126,13 +126,13 @@ class Screen : ComponentActivity(), Host {
         requestPermissions(arrayOf(permission), 1)
     }
     @Deprecated("The way with a contract needs a place for each permission")
-    override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         @Suppress("DEPRECATION")
-        super.onRequestPermissionsResult(code, permissions, results)
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         when {
-            results.firstOrNull() == PackageManager.PERMISSION_GRANTED -> if (permissions[0] == Manifest.permission.ACCESS_LOCAL_NETWORK) mantel.again()
+            grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED -> if (permissions[0] == Manifest.permission.ACCESS_LOCAL_NETWORK) mantel.again()
             // Android did not even ask, because the person said no before. Then only its settings help.
-            results.isNotEmpty() && SystemClock.elapsedRealtime() - asked < 400 ->
+            grantResults.isNotEmpty() && SystemClock.elapsedRealtime() - asked < 400 ->
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         }
         show()
