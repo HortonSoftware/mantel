@@ -6,7 +6,7 @@ use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
-use smooth_core::ext::item::{Action, Item, Items, Notice, NoticeButton, NoticeField, Part, Urgency};
+use smooth_core::ext::item::{Action, Item, Items, Notice, NoticeButton, NoticeField, Part, Row, Urgency};
 use smooth_core::ext::{flat, Ask, Modules};
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::i18n::tr;
@@ -833,6 +833,21 @@ impl State {
     /// Whether the title of a row is open: somebody writes there, or it could not be saved.
     pub fn writing(&self, f: Field) -> bool {
         self.field == Some(f) || self.sent.get(&f).is_some_and(|s| s.why.is_some())
+    }
+    fn opened(&self, at: &ItemRef, r: &Row) -> bool {
+        r.edit.as_ref().is_some_and(|e| self.field == Some(part_field(at, true, &e.id)))
+    }
+    /// Whether this ticks the row whose title is open. A row that is done has no title to write, so what was typed has to go first.
+    pub fn ticks_open(&self, a: &Ask) -> bool {
+        let ticks = |at: &ItemRef, r: &Row| r.check.as_ref().is_some_and(|k| Ask::with(&at.module, &r.title, &k.action, (!k.on).into()) == *a);
+        self.ext.pages().any(|(at, parts)| flat(parts).into_iter().any(|p| matches!(p, Part::Row(r) if self.opened(&at, r) && ticks(&at, r))))
+    }
+    /// How many titles of its list stand before the one that is open.
+    pub fn open_place(&self) -> Option<usize> {
+        self.ext.pages().find_map(|(at, parts)| {
+            let mut lists = std::iter::once(parts).chain(parts.iter().filter_map(|p| if let Part::Section(s) = p { Some(&s.parts[..]) } else { None }));
+            lists.find_map(|l| l.iter().filter_map(|p| if let Part::Row(r) = p { r.edit.as_ref().map(|_| r) } else { None }).position(|r| self.opened(&at, r)))
+        })
     }
     /// Opens the title of a row, with what was begun there or else as it is, to be replaced at once.
     pub fn write(&mut self, f: Field) {
@@ -1728,6 +1743,34 @@ mod tests {
         st.ext.hear(News::Items("demo".into(), read(&json!({ "p": { "item": "panel", "title": "Day", "parts": [] } }))));
         st.forget_parts();
         assert!(st.picking.is_none() && st.field.is_none() && st.way_back(&What::Module(p)).is_none());
+    }
+    #[test]
+    fn a_tick_and_a_new_place_are_noticed_for_the_title_that_is_open() {
+        use mantel_protocol::json;
+        use smooth_core::ext::{at, read, News};
+        let mut st = State::new(Default::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let task = |id: &str| {
+            json!({ "part": "row", "id": id, "title": "Call Per", "check": { "on": false, "action": { "command": "tick", "input": { "id": id } } },
+                "edit": { "id": id, "label": "Title", "text": "Call Per", "action": { "command": "rename", "input": { "id": id } } } })
+        };
+        let mail = |id: &str| json!({ "part": "row", "id": id, "title": "Ola", "action": { "command": "read" } });
+        let show = |st: &mut State, mails: &[&str], tasks: &[&str]| {
+            let section = |id: &str, parts: Vec<_>| json!({ "part": "section", "id": id, "title": id, "parts": parts });
+            let parts = [section("inbox", mails.iter().map(|i| mail(i)).collect()), section("tasks", tasks.iter().map(|i| task(i)).collect())];
+            st.ext.hear(News::Items("demo".into(), read(&json!({ "p": { "item": "panel", "title": "Day", "parts": parts } }))));
+        };
+        st.ext.hear(News::On([("demo".to_string(), "Demo".to_string())].into()));
+        show(&mut st, &["m1"], &["a", "b", "c"]);
+        let tick = |id: &str, on: bool| Ask::with("demo", "Call Per", &Action::with("tick", json!({ "id": id })), on.into());
+        assert!(!st.ticks_open(&tick("c", true)) && st.open_place().is_none(), "nothing is open");
+        st.field = Some(part_field(&at("demo", "p"), true, "c"));
+        assert!(st.ticks_open(&tick("c", true)) && !st.ticks_open(&tick("a", true)));
+        assert!(!st.ticks_open(&Ask::with("demo", "Title", &Action::with("rename", json!({ "id": "c" })), "x".into())));
+        assert_eq!(st.open_place(), Some(2));
+        show(&mut st, &["m0", "m1"], &["a", "b", "c"]);
+        assert_eq!(st.open_place(), Some(2), "a new mail moves no task");
+        show(&mut st, &["m1"], &["c", "a", "b"]);
+        assert_eq!(st.open_place(), Some(0));
     }
     #[test]
     fn a_notice_stays_while_somebody_types_there() {

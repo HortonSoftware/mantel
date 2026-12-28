@@ -3,6 +3,7 @@
 use crate::cards::Cards;
 use crate::companion::Companion;
 use crate::ext::{self, Told};
+use crate::footing::{Footing, Way};
 use crate::guard;
 use crate::icons::FACE;
 use crate::jobs::{self, Link, Loader, Msg, StatsAsk};
@@ -181,6 +182,8 @@ pub enum Again {
     /// The button of this day.
     Day(u64),
     Named(String),
+    /// The box of this row.
+    Box(u64),
 }
 
 pub struct App {
@@ -222,6 +225,8 @@ pub struct App {
     pub pointer: Option<(isize, f32, f32)>,
     /// Where the last event had it, on the desktop.
     pub last: (i32, i32),
+    /// It is a finger, which cannot point at anything without pressing it.
+    pub finger: bool,
     /// Cursor position when the switcher opened; hover selection waits until it moves.
     pub switch_cursor: Option<(i32, i32)>,
     /// Parts of a wheel step not used yet.
@@ -233,6 +238,10 @@ pub struct App {
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
     pub focus_name: String,
+    /// The same place, for when its number has changed.
+    pub footing: Option<Footing>,
+    /// And for when what it was in is on show again.
+    pub way: Way,
     /// Where the keyboard goes on after the next repaint.
     pub again: Option<Again>,
     /// The title that is open was opened by the keyboard.
@@ -402,6 +411,9 @@ impl App {
             focus_tray: false,
             focus: None,
             focus_name: String::new(),
+            footing: None,
+            way: Way::default(),
+            finger: false,
             again: None,
             by_keys: false,
             soft: false,
@@ -548,7 +560,11 @@ impl App {
 
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
-        if self.dirty != 0 {
+        // Something else may be under the pointer after that, and a row looks different there. Nobody would wake us up for it.
+        for _ in 0..2 {
+            if self.dirty == 0 {
+                break;
+            }
             self.aside();
             let dirty = std::mem::take(&mut self.dirty);
             self.refresh(dirty);
@@ -1303,6 +1319,7 @@ impl App {
                 use smooth_core::ext::News as Modules;
                 let days = matches!(n, Modules::Days(..) | Modules::Commands(..));
                 let listed = matches!(n, Modules::On(_) | Modules::Installed(_) | Modules::Listed(..));
+                let open = st.open_place();
                 let changed = st.ext.hear(n);
                 if listed && st.join_modules() {
                     self.windows();
@@ -1319,6 +1336,8 @@ impl App {
                 }
                 self.dirty |= bits(changed);
                 st.forget_parts();
+                // A task stands by its day. Only when it moves, or whoever has scrolled away would be taken back all the time.
+                self.reveal |= open.is_some() && st.open_place().is_some_and(|p| Some(p) != open);
                 let used = st.ext.pictures();
                 let found: Vec<_> = st.results.iter().map(|h| &h.icon).collect();
                 let keep = |k: &str, p: &str| used.contains(p) || found.iter().any(|i| matches!(i, IconRef::App(a) if a == k));
@@ -2076,6 +2095,7 @@ impl App {
         self.st.monitor = monitor;
         self.focus = None;
         self.st.over[1] = 0;
+        self.way = Way::default();
         self.st.picking = None;
         self.set_field(None);
         if matches!(what, What::Settings(_)) {
@@ -2210,6 +2230,7 @@ impl App {
         self.st.picking = None;
         self.st.over = [0; 2];
         self.again = None;
+        self.way = Way::default();
         if matches!(p.what, What::Welcome(_)) && !self.st.cfg.general.welcomed {
             self.set(|c| c.general.welcomed = true);
             // However long that took, the bar comes first.

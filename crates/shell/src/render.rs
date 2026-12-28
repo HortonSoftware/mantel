@@ -259,6 +259,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             let panel = mail(st, name == "module-mail");
             // The first row is as it is under the pointer.
             st.over[0] = row_key(&panel, "inbox", "m2");
+            // And the first task as it is with the keyboard on it.
+            st.over[1] = row_key(&panel, "day", "t1");
             if name == "module-edit" {
                 let f = part_field(&panel, true, "t2");
                 st.write(f);
@@ -711,7 +713,10 @@ fn mail(st: &mut State, open: bool) -> mantel_protocol::message::ItemRef {
         link("water.example/rules", "https://water.example/rules"),
     ];
     let one = json!({ "part": "section", "id": "mail:m1", "title": "Harbour plan", "main": true, "back": { "command": "inbox" }, "parts": [
-        { "part": "row", "id": "from", "title": "Ola", "detail": "ola@harbour.example", "aside": "4:12 PM", "parts": [] },
+        { "part": "row", "id": "c1", "title": "Per", "detail": "per@harbour.example", "text": "The old drawings are in the boat house.", "aside": "Mon, 9:30 AM", "action": act("unfold", "c1") },
+        { "part": "row", "id": "c2", "title": "Per", "detail": "per@harbour.example", "aside": "Tue, 8:05 AM", "action": act("unfold", "c2") },
+        { "part": "prose", "text": "Does anybody know who has the new plan?\n\nPer" },
+        { "part": "row", "id": "c3", "title": "Ola", "detail": "ola@harbour.example", "aside": "4:12 PM", "action": act("unfold", "c3") },
         { "part": "prose", "text": text, "links": links },
         { "part": "field", "id": "reply:m1", "label": "Reply to Ola", "action": act("reply", "m1") },
         button("Archive", "archive", "archive", "m1"), button("Delete", "trash", "delete", "m1")

@@ -1,10 +1,11 @@
 //! The mouse and the keyboard.
 use crate::acts::At;
 use crate::app::{Again, App, Tick};
+use crate::footing::{Footing, Stop};
 use crate::overlay::{Cargo, Panel, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke};
-use crate::ui::Role;
+use crate::ui::{Role, Spot};
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
@@ -61,7 +62,13 @@ impl App {
 
     pub fn input(&mut self, e: Ev) {
         match e {
-            Ev::Move(h, x, y) => self.moved(h, x, y),
+            Ev::Move(h, x, y, finger) => {
+                // Windows also tells of the pointer when only what is under it has changed. It is still where the finger left it.
+                if finger || (x, y) != self.last {
+                    self.finger = finger;
+                }
+                self.moved(h, x, y)
+            }
             Ev::Leave(h) => {
                 // Automatic checks only pretend to have a pointer, so Windows says it is not here.
                 if matches!(self.grab, Grab::None) && !self.run.hands_off {
@@ -70,7 +77,10 @@ impl App {
                     }
                 }
             }
-            Ev::Press(h, b, x, y) => self.press(h, b, x, y),
+            Ev::Press(h, b, x, y, finger) => {
+                self.finger = finger;
+                self.press(h, b, x, y)
+            }
             Ev::Release(h, b, x, y) => self.release(h, b, x, y),
             // Letting go ourselves also reports this, perhaps after the next press.
             Ev::Lost if !win::captured() => self.let_go(),
@@ -259,7 +269,7 @@ impl App {
             }
         }
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
-        self.over_row(0, spot.as_ref().map_or(0, |s| s.row));
+        self.pointed(spot.as_ref().map_or(0, |s| s.row));
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
         if let (Some(What::Switcher), Some(Act::Window(w))) = (self.panel(), spot.as_ref().map(|s| &s.act)) {
@@ -273,6 +283,12 @@ impl App {
         self.previews(hit, spot.map(|s| (s.act, s.tip)));
     }
 
+    /// The pointer is on this row now. A finger shows no buttons: they would come up under it and take the tap that was for the row.
+    fn pointed(&mut self, row: u64) {
+        if !self.finger || row == 0 {
+            self.over_row(0, row);
+        }
+    }
     /// The pointer or the keyboard is on this row of a module now, which shows its buttons then.
     fn over_row(&mut self, by: usize, row: u64) {
         if self.st.over[by] != row {
@@ -366,6 +382,7 @@ impl App {
         self.point(n, Some((x, y)));
         self.hide_tip();
         self.show_focus(None);
+        self.way.forget();
         let hit = self.screens[n].hit(&self.st, x, y);
         if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
             self.close_menu();
@@ -453,19 +470,21 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, button: b, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, button: b, x: px, y: py, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
-                if hit != Some((slot, Some(place))) || spot.label != label {
+                let row = |p: Option<Place>| p.and_then(|p| self.screens[n].spot(slot, p)).map_or(0, |s| s.0.row);
+                let below = hit.is_some_and(|(s, p)| s == slot && came_up(spot.row, row(p), from.contains(x, y), (x - px).hypot(y - py)));
+                if (hit != Some((slot, Some(place))) && !below) || spot.label != label {
                     return;
                 }
                 let at = At { monitor, slot, from, x, y };
                 // A click elsewhere saves the title that is open. Not before now, or the places would have moved under the pointer.
                 let beside = self.screens[n].surface(slot).is_some_and(|s| s.page.beside(place));
-                if matches!(self.st.field, Some(Field::Part(_))) && !beside {
+                if matches!(self.st.field, Some(Field::Part(_))) && leaves(slot, beside) {
                     self.set_field(None);
                 }
                 match button {
@@ -926,7 +945,7 @@ impl App {
                         let admin = h.more.iter().find(|m| ctrl && matches!(m.2, Act::Admin(_))).map(|m| m.2.clone());
                         self.act(admin.unwrap_or(h.act), self.keyboard());
                     }
-                } else if let Some(f) = self.st.field {
+                } else if let Some(f) = self.st.field.filter(|_| !menu) {
                     self.submit(f);
                 } else if let Some(What::Welcome(n)) = self.panel() {
                     let next = if *n < 2 { Act::Open(What::Welcome(n + 1)) } else { Act::Close };
@@ -945,7 +964,8 @@ impl App {
             VK_APPS | VK_F10 if (k == VK_APPS || shift) && !menu => return self.press_focus(true),
             _ => {}
         }
-        if let (Some(f), None) = (self.st.field, self.focus) {
+        // While a question is open, the text below it waits.
+        if let (Some(f), None, false) = (self.st.field, self.focus, menu) {
             if self.edit_key(f, k, ctrl, shift) {
                 self.edited(f);
             }
@@ -1056,10 +1076,10 @@ impl App {
             return;
         }
         let beside = self.screens[n].surface(slot).is_some_and(|s| s.page.beside(p));
-        if self.st.field.is_some() && self.st.field != self.home_field() && !beside {
+        if self.st.field.is_some() && self.st.field != self.home_field() && leaves(slot, beside) {
             if matches!(self.st.field, Some(Field::Part(_))) {
-                // The title closes, and what is below it moves up.
-                self.again = self.screens[n].spot(slot, p).map(|s| Again::Named(s.0.label.clone()));
+                // The title closes, and what is below it moves up. A row is found by itself.
+                self.again = self.screens[n].spot(slot, p).filter(|s| s.0.row == 0).map(|s| Again::Named(s.0.label.clone()));
             }
             self.set_field(None);
         }
@@ -1080,6 +1100,7 @@ impl App {
             if let Some(n) = self.index(w) {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.focus(cx, &s.what.clone(), Some(p)));
                 (self.focus_name, row) = self.screens[n].spot(slot, p).map(|s| (s.0.label.clone(), s.0.row)).unwrap_or_default();
+                self.footing = self.screens[n].surface(slot).map(|s| Footing::of(p, &s.page.standing()));
             }
         }
         self.over_row(1, row);
@@ -1103,15 +1124,30 @@ impl App {
         self.slide_end(&s);
         true
     }
+    fn standing(&self, w: isize, slot: Slot) -> Vec<Stop> {
+        self.index(w).and_then(|n| self.screens[n].surface(slot)).map(|s| s.page.standing()).unwrap_or_default()
+    }
     /// After repainting: places have new numbers or are gone, and pages may be new.
     pub fn check_focus(&mut self) {
         // A list changed under its chrome: a place kept by number would be another control.
         let swapped: Vec<(isize, Slot)> = self.screens.iter_mut().flat_map(|s| s.swapped().into_iter().map(move |slot| (s.input, slot))).collect();
-        if let Some((w, slot, p)) = self.focus.filter(|f| swapped.contains(&(f.0, f.1))) {
-            // The tab that was pressed is still there, and the keyboard goes on from it.
+        let mut lost = None;
+        if let (Some((w, slot, p)), Some(footing)) = (self.focus, self.footing) {
+            // The tab that was pressed is still there, and the keyboard goes on from it. A row may have moved.
             let name = self.index(w).and_then(|n| self.screens[n].spot(slot, p)).map(|s| s.0.label.as_str());
-            if name != Some(self.focus_name.as_str()) {
-                self.show_focus(None);
+            let same = name == Some(self.focus_name.as_str());
+            let to = footing.after(&self.standing(w, slot), swapped.contains(&(w, slot)), same);
+            if to != Some(p) {
+                lost = to.is_none().then_some(footing);
+                self.show_focus(to.map(|p| (w, slot, p)));
+            }
+        }
+        let away = self.panel().is_some_and(|w| self.st.way_back(w).is_some());
+        if let Some(footing) = self.way.after(lost, away).filter(|_| self.focus.is_none() && self.st.field.is_none() && self.shown.menu.is_none()) {
+            if let Some((n, slot)) = self.front() {
+                let w = self.screens[n].input;
+                let to = footing.back(&self.standing(w, slot));
+                self.show_focus(to.map(|p| (w, slot, p)));
             }
         }
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
@@ -1120,13 +1156,14 @@ impl App {
         if let Some(a) = self.again.take() {
             if let Some((n, slot)) = self.front() {
                 let found = self.screens[n].surface(slot).and_then(|s| {
-                    let is = |act: &Act, label: &str| match (&a, act) {
+                    let is = |s: &Spot| match (&a, &s.act) {
                         (Again::Title(f), Act::Write(g)) => f == g,
                         (Again::Day(d), Act::Pick(Some(p))) => p.day == *d,
-                        (Again::Named(name), _) => name == label,
+                        (Again::Named(name), _) => *name == s.label,
+                        (Again::Box(row), _) => *row == s.row && matches!(s.role, Role::Toggle(_)),
                         _ => false,
                     };
-                    s.page.stops().into_iter().find(|p| s.page.spot(*p).is_some_and(|s| is(&s.act, &s.label)))
+                    s.page.stops().into_iter().find(|p| s.page.spot(*p).is_some_and(is))
                 });
                 let to = found.map(|p| (self.screens[n].input, slot, p));
                 self.show_focus(to);
@@ -1150,6 +1187,8 @@ impl App {
                 if hit == over {
                     if let Some((_, slot, place)) = over {
                         let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
+                        // Another row may have come under the pointer, with the same number.
+                        self.pointed(place.and_then(|p| self.screens[n].spot(slot, p)).map_or(0, |s| s.0.row));
                     }
                 } else {
                     self.point(n, Some((x, y)));
@@ -1452,6 +1491,16 @@ fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<P
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
 
+/// Whether going to a place leaves the title that is open. A question about it, or any other menu, does not: it may be answered with no.
+fn leaves(slot: Slot, beside: bool) -> bool {
+    slot != Slot::Menu && !beside
+}
+/// Whether what is under the pointer now came up while the button was down: a button of the row that was pressed, which only shows
+/// under the pointer. The click is still for the row then. `within`: it is still on what was pressed.
+fn came_up(pressed: u64, now: u64, within: bool, far: f32) -> bool {
+    pressed != 0 && pressed == now && within && far < APP_DRAG
+}
+
 /// What a key for a panel does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
@@ -1554,6 +1603,17 @@ mod tests {
         for k in [VK_SPACE, VK_RETURN, VK_BACK, VK_INSERT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT] {
             assert!(matches!(heard(k, [true, false, true], false), Heard::Keys(_)), "{k:?}");
         }
+    }
+    #[test]
+    fn a_question_does_not_leave_the_title_it_is_about() {
+        assert!(leaves(Slot::Pop, false) && !leaves(Slot::Pop, true));
+        assert!(!leaves(Slot::Menu, false));
+    }
+    #[test]
+    fn a_click_is_for_the_row_when_its_buttons_come_up_under_it() {
+        assert!(came_up(7, 7, true, 0.0));
+        assert!(!came_up(7, 8, true, 0.0) && !came_up(0, 0, true, 0.0), "another row, or none");
+        assert!(!came_up(7, 7, false, 1.0) && !came_up(7, 7, true, 40.0), "the pointer went away from it");
     }
     #[test]
     fn win_b_skips_controls_and_hidden_icons() {

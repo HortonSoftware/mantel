@@ -132,6 +132,8 @@ pub struct Spot {
     pub row: u64,
     /// The rest of the place before it, such as the second line of a link. The keyboard passes over it.
     pub rest: bool,
+    /// Not drawn at the moment. The pointer goes through it; the keyboard and screen readers find it.
+    pub unseen: bool,
 }
 
 /// A picture that keeps its identity between redraws, so it can glide to its new place.
@@ -281,6 +283,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             pic: None,
             row: 0,
             rest: false,
+            unseen: false,
         });
         self.out.spots.last_mut().unwrap()
     }

@@ -31,12 +31,13 @@ pub enum Ime {
     End,
 }
 
-/// What happened, in the order it happened. The first number is the window, points are desktop pixels.
+/// What happened, in the order it happened. The first number is the window, points are desktop pixels. The last word of a move and a
+/// press: whether a finger did it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ev {
-    Move(isize, i32, i32),
+    Move(isize, i32, i32, bool),
     Leave(isize),
-    Press(isize, Button, i32, i32),
+    Press(isize, Button, i32, i32, bool),
     Release(isize, Button, i32, i32),
     /// The mouse was taken away in the middle of a drag.
     Lost,
@@ -123,6 +124,16 @@ pub fn text_cursor(on: bool) {
     }
 }
 
+/// Windows makes mouse messages from a tap, and marks them. A pen has the same mark without the last bit; it can point at
+/// something without touching it, as a mouse does.
+fn by_touch(extra: isize) -> bool {
+    extra as u32 & 0xFFFF_FF80 == 0xFF51_5780
+}
+/// Whether the message being handled comes from a finger.
+fn finger() -> bool {
+    by_touch(unsafe { GetMessageExtraInfo() }.0)
+}
+
 fn call_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("MantelShellCall")) }
 }
@@ -144,7 +155,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let _ = TrackMouseEvent(&mut t);
                 }
                 let (sx, sy) = screen(x, y);
-                push(Ev::Move(me, sx, sy));
+                push(Ev::Move(me, sx, sy, finger()));
             }
             // WM_MOUSELEAVE
             0x02A3 => {
@@ -153,15 +164,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let (sx, sy) = screen(x, y);
-                push(Ev::Press(me, Button::Left, sx, sy));
+                push(Ev::Press(me, Button::Left, sx, sy, finger()));
             }
             WM_RBUTTONDOWN => {
                 let (sx, sy) = screen(x, y);
-                push(Ev::Press(me, Button::Right, sx, sy));
+                push(Ev::Press(me, Button::Right, sx, sy, finger()));
             }
             WM_MBUTTONDOWN => {
                 let (sx, sy) = screen(x, y);
-                push(Ev::Press(me, Button::Middle, sx, sy));
+                push(Ev::Press(me, Button::Middle, sx, sy, finger()));
             }
             WM_LBUTTONUP => {
                 let (sx, sy) = screen(x, y);
@@ -506,6 +517,12 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finger_is_not_a_mouse() {
+        assert!(by_touch(0xFF51_5780) && by_touch(0xFF51_57C3u32 as i32 as isize), "the last bits count the fingers");
+        assert!(!by_touch(0) && !by_touch(0xFF51_5703), "a mouse and a pen");
+    }
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

@@ -1,5 +1,6 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
+use crate::footing::Stop;
 use crate::state::{Field, State, What};
 use crate::ui::Role;
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Pane, Spot, Sprite, Ui};
@@ -61,7 +62,7 @@ impl Place {
         Place::Body(pane << 16 | i)
     }
     /// The scrolled part it is in, and its number there.
-    fn within(self) -> Option<(usize, usize)> {
+    pub fn within(self) -> Option<(usize, usize)> {
         match self {
             Place::Chrome(_) => None,
             Place::Body(n) => Some((n >> 16, n & 0xffff)),
@@ -676,9 +677,9 @@ impl Page {
     pub fn hit(&self, x: f32, y: f32) -> Option<Place> {
         if let Some(b) = self.bodies.iter().find(|b| b.area.contains(x, y)) {
             let (bx, by) = (x - b.area.x, y - b.area.y + b.scroll);
-            return b.out.spots.iter().rposition(|s| s.role != Role::Text && s.r.contains(bx, by)).map(|i| Place::body(b.no, i));
+            return on(&b.out.spots, bx, by).map(|i| Place::body(b.no, i));
         }
-        self.out.spots.iter().rposition(|s| s.role != Role::Text && s.r.contains(x, y)).map(Place::Chrome)
+        on(&self.out.spots, x, y).map(Place::Chrome)
     }
     /// The scrolled part with this place.
     fn body(&self, p: Place) -> Option<&Body> {
@@ -727,6 +728,11 @@ impl Page {
     /// Those of them that do something.
     pub fn stops(&self) -> Vec<Place> {
         self.order().into_iter().filter(|p| self.spot(*p).is_some_and(|s| s.role != Role::Text && !s.rest)).collect()
+    }
+    /// All places in reading order, for whoever wants to find one of them again.
+    pub fn standing(&self) -> Vec<Stop> {
+        let of = |p: Place| self.spot(p).map(|s| Stop { place: p, row: s.row, stops: s.role != Role::Text && !s.rest });
+        self.order().into_iter().filter_map(of).collect()
     }
     /// The place of a field's text on the page and the size of its letters.
     pub fn edit(&self, f: Field) -> Option<(Rect, f32)> {
@@ -854,6 +860,10 @@ impl Page {
     }
 }
 
+/// Which of these is at a point. Nobody means what they cannot see.
+pub fn on(spots: &[Spot], x: f32, y: f32) -> Option<usize> {
+    spots.iter().rposition(|s| s.role != Role::Text && !s.unseen && s.r.contains(x, y))
+}
 /// Which of these parts a wheel at `at` turns.
 fn turned(areas: &[Rect], at: Option<(f32, f32)>) -> Option<usize> {
     let most = || (0..areas.len()).max_by(|a, b| areas[*a].w.total_cmp(&areas[*b].w).then(b.cmp(a)));

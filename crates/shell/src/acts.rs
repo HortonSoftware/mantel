@@ -205,6 +205,7 @@ impl App {
                 if self.st.ext.destroys(&a) {
                     self.open_menu(What::Menu(Menu::Sure(a)), at.monitor, at.x, at.y);
                 } else {
+                    self.save_before(&a);
                     self.modules.ask(a, false);
                 }
             }
@@ -237,6 +238,7 @@ impl App {
             }
             Act::Sure(a) => {
                 wins::let_forward();
+                self.save_before(&a);
                 self.modules.ask(a, true);
             }
             Act::Tab(t) => {
@@ -842,6 +844,15 @@ impl App {
             self.modules.ask(a, false);
         }
         self.dirty |= topic::EDIT;
+    }
+    /// The box of a row stands beside its open title. That is saved before the row is done and has nothing to write in any more.
+    fn save_before(&mut self, a: &Ask) {
+        if self.st.ticks_open(a) {
+            if let Some(s) = self.footing {
+                self.keep_place(Again::Box(s.row()));
+            }
+            self.set_field(None);
+        }
     }
     /// The title of a row is a title again. Whoever came by the keyboard goes on from there.
     pub fn leave_title(&mut self, f: Field) {

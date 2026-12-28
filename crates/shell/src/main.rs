@@ -6,6 +6,7 @@ mod clips;
 mod companion;
 mod drop;
 mod ext;
+mod footing;
 mod guard;
 mod icons;
 mod input;

@@ -460,6 +460,8 @@ struct Tall<'u, 'a, 'p> {
     list: &'u str,
     /// The space beside everything but rows, which have their own.
     pad: f32,
+    /// It is something that was opened, such as a conversation, and not a list to choose from.
+    reading: bool,
     /// How rows look here, because of what the others in the list have.
     rows: Rows,
     now: u64,
@@ -474,6 +476,8 @@ struct Rows {
     mail: bool,
     /// Some stand out, or it looks like a list where they may at any time: there is room for the dot, and the others step back.
     dots: bool,
+    /// Each is the head of what follows.
+    heads: bool,
 }
 impl<'a, 'p> Tall<'_, 'a, 'p> {
     fn take(&mut self, h: f32) -> Rect {
@@ -500,12 +504,17 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
     fn all(&mut self, parts: &[Part]) -> f32 {
         let from = self.y;
         let of = |f: fn(&Row) -> bool| parts.iter().any(|p| matches!(p, Part::Row(r) if f(r)));
-        self.rows = Rows { mail: of(|r| r.aside.is_some() || r.text.is_some()), dots: of(|r| r.strong || r.text.is_some()) };
+        let reading = self.reading;
+        self.rows = Rows { mail: of(|r| r.aside.is_some() || r.text.is_some()), dots: of(|r| r.strong) || !reading && of(|r| r.text.is_some()), heads: reading };
         let mut i = 0;
         while i < parts.len() {
             if i > 0 {
                 let rows = matches!((&parts[i - 1], &parts[i]), (Part::Row(_), Part::Row(_)));
                 self.y += if rows { 0.0 } else { GAP + 3.0 };
+                // What was said ends here, and somebody else begins.
+                if reading && matches!(parts[i], Part::Row(_)) && !matches!(parts[i - 1], Part::Row(_) | Part::Button { .. }) {
+                    self.y += 14.0;
+                }
             }
             let pad = if matches!(parts[i], Part::Row(_)) { 0.0 } else { self.pad };
             (self.x, self.w) = (self.x + pad, self.w - pad * 2.0);
@@ -526,7 +535,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
     /// Lays out something within this, in a place of its own.
     fn inner<R>(&mut self, x: f32, y: f32, w: f32, draw: bool, f: impl FnOnce(&mut Tall<'_, 'a, 'p>) -> R) -> R {
         let ui = self.ui.as_deref_mut().filter(|_| draw);
-        f(&mut Tall { ui, st: self.st, sh: self.sh, at: self.at, module: self.module, list: self.list, pad: 0.0, rows: Rows::default(), now: self.now, x, y, w })
+        f(&mut Tall { ui, st: self.st, sh: self.sh, at: self.at, module: self.module, list: self.list, pad: 0.0, reading: false, rows: Rows::default(), now: self.now, x, y, w })
     }
 
     /// Lays out what comes first, and says how many parts that were.
@@ -575,7 +584,22 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
             Part::Section(s) => {
                 let (x, y, w) = (self.x + EDGE, self.y + NAMED, self.w - EDGE * 2.0);
                 let all = |t: &mut Tall<'_, 'a, 'p>| {
-                    Tall { ui: t.ui.as_deref_mut(), list: &s.id, pad: EDGE, st: t.st, sh: t.sh, at: t.at, module: t.module, rows: t.rows, now: t.now, x: t.x, y: t.y, w: t.w }.all(&s.parts)
+                    Tall {
+                        ui: t.ui.as_deref_mut(),
+                        list: &s.id,
+                        pad: EDGE,
+                        reading: s.back.is_some(),
+                        st: t.st,
+                        sh: t.sh,
+                        at: t.at,
+                        module: t.module,
+                        rows: t.rows,
+                        now: t.now,
+                        x: t.x,
+                        y: t.y,
+                        w: t.w,
+                    }
+                    .all(&s.parts)
                 };
                 let h = self.inner(x, y, w, false, all).max(24.0);
                 let (r, at) = (self.take(NAMED + h + EDGE), self.at);
@@ -826,7 +850,8 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
             return self.anew(row, e, f);
         }
         let (st, sh, c, now, rows) = (self.st, self.sh, self.st.pal, self.now, self.rows);
-        let pencil = title.filter(|_| row.action.is_some());
+        // A click on the row does the same, unless it leads somewhere; then this is a button of its own.
+        let pencil = title.map(|(_, f)| (f, row.action.is_some()));
         let l = Line { module: self.module, of: &row.title, room: IN_ROW, most: f32::INFINITY, now, big: false };
         let mut end = width(sh, st, &row.parts, &l) + if pencil.is_some() { 30.0 + if row.parts.is_empty() { 0.0 } else { GAP } } else { 0.0 };
         let dot = if rows.dots { 14.0 } else { 0.0 };
@@ -851,13 +876,13 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
         let r = self.take(high + lines.len() as f32 * LINE);
         let middle = if more > 0.0 { r.y + 18.0 } else { r.y + high / 2.0 };
         // Until the module says so itself, a title on its way is the new one.
-        let on_its_way = title.map(|t| st.draft(t.1).trim()).filter(|t| !t.is_empty());
+        let on_its_way = title.filter(|t| st.sent.get(&t.1).is_some_and(|s| s.ask.is_some())).map(|t| st.draft(t.1).trim()).filter(|t| !t.is_empty());
         let name = on_its_way.unwrap_or(&row.title);
         let mut a = rect(r.x + left, r.y, r.w - left - EDGE, high);
         let aside = row.aside.as_ref().filter(|_| !quiet || !shown).map(|t| (t, sh.measure(t, 11.5, 400, None).0.ceil() + 2.0));
         let room = if shown && end > 0.0 { end + 10.0 } else { 0.0 };
         let first = a.w - room - aside.map_or(0.0, |t| t.1 + 10.0);
-        let weight = if row.strong { 600 } else { 400 };
+        let weight = if row.strong || rows.heads { 600 } else { 400 };
         let wide = sh.measure(name, 13.0, weight, None).0;
         let from = self.ui.as_ref().map_or(0, |ui| ui.out.spots.len());
         let act = match (&row.action, title) {
@@ -893,17 +918,24 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
                 if !shown {
                     ui.p.clip(rect(r.x, r.y, 0.0, 0.0));
                 }
-                if let Some((_, f)) = pencil {
-                    ui.icon_button(e.cut_right(30.0), g::EDIT, &format!("{}: {}", tr("Edit"), row.title), Act::Write(f)).tip = Some(tr("Edit").into());
+                let first = ui.out.spots.len();
+                if let Some((f, button)) = pencil {
+                    let r = e.cut_right(30.0);
+                    if button {
+                        ui.icon_button(r, g::EDIT, &format!("{}: {}", tr("Edit"), row.title), Act::Write(f)).tip = Some(tr("Edit").into());
+                    } else {
+                        ui.p.icon(g::EDIT, r, 15.0, c.dim);
+                    }
                 }
                 inline(&mut Flow { ui: Some(ui), sh, c, x: e.x, y: e.y, h: e.h }, st, &row.parts, &l);
                 if !shown {
                     ui.p.unclip();
+                    ui.out.spots[first..].iter_mut().for_each(|s| s.unseen = true);
                 }
             }
             ui.out.spots[from..].iter_mut().for_each(|s| s.row = key);
             let done = row.check.as_ref().is_some_and(|k| k.on);
-            let back = rows.mail && rows.dots && !row.strong;
+            let back = rows.mail && rows.dots && !rows.heads && !row.strong;
             let col = if done {
                 c.faint
             } else if back || on_its_way.is_some() {
@@ -931,6 +963,8 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
     /// The same row while its title is written anew.
     fn anew(&mut self, row: &Row, e: &Edit, f: Field) {
         let (st, c) = (self.st, self.st.pal);
+        let key = row_key(self.at, self.list, &row.id);
+        let from = self.ui.as_ref().map_or(0, |ui| ui.out.spots.len());
         let dot = if self.rows.dots { 14.0 } else { 0.0 };
         let left = EDGE + dot + if row.check.is_some() { 28.0 } else { 0.0 };
         let (x, y, w) = (self.x + left, self.y, self.w - left - EDGE);
@@ -955,6 +989,8 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
         }
         self.draw(|ui| ui.field(rect(x, y + 6.0, w, 34.0), f, &e.label, None, 13.0));
         self.inner(x, y + 40.0, w, true, rest);
+        // The keyboard stays on it when the row gets another place.
+        self.draw(|ui| ui.out.spots[from..].iter_mut().for_each(|s| s.row = key));
     }
 
     fn row(&mut self, row: &Row) {
@@ -1041,7 +1077,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
 }
 
 fn height(st: &State, sh: &Shared, at: &ItemRef, parts: &[Part], w: f32) -> f32 {
-    let mut t = Tall { ui: None, st, sh, at, module: &at.module, list: "", pad: 0.0, rows: Rows::default(), now: now(), x: 0.0, y: 0.0, w };
+    let mut t = Tall { ui: None, st, sh, at, module: &at.module, list: "", pad: 0.0, reading: false, rows: Rows::default(), now: now(), x: 0.0, y: 0.0, w };
     if sections(parts).is_empty() {
         t.all(parts)
     } else {
@@ -1050,7 +1086,7 @@ fn height(st: &State, sh: &Shared, at: &ItemRef, parts: &[Part], w: f32) -> f32 
 }
 fn draw_all(ui: &mut Ui, at: &ItemRef, parts: &[Part], r: Rect) {
     let (st, sh) = (ui.st, ui.p.shared());
-    let mut t = Tall { ui: Some(ui), st, sh, at, module: &at.module, list: "", pad: 0.0, rows: Rows::default(), now: now(), x: r.x, y: r.y, w: r.w };
+    let mut t = Tall { ui: Some(ui), st, sh, at, module: &at.module, list: "", pad: 0.0, reading: false, rows: Rows::default(), now: now(), x: r.x, y: r.y, w: r.w };
     if sections(parts).is_empty() {
         t.all(parts);
     } else {
@@ -1147,7 +1183,7 @@ fn spread(ui: &mut Ui, at: &ItemRef, parts: &[Part], mut a: Rect, plan: Plan) {
         a.cut_left(BESIDE);
         named(ui, at, s, r);
         let area = rect(r.x + EDGE, r.y + NAMED, r.w - EDGE * 2.0, r.h - NAMED - EDGE);
-        let h = Tall { ui: None, st, sh, at, module: &at.module, list: &s.id, pad: EDGE, rows: Rows::default(), now: now(), x: 0.0, y: 0.0, w: area.w }.all(&s.parts);
+        let h = Tall { ui: None, st, sh, at, module: &at.module, list: &s.id, pad: EDGE, reading: s.back.is_some(), rows: Rows::default(), now: now(), x: 0.0, y: 0.0, w: area.w }.all(&s.parts);
         ui.out.panes.push(Pane { id: s.id.clone(), area, total: h.max(1.0) });
     }
 }
@@ -1168,7 +1204,7 @@ fn spread_body(ui: &mut Ui, at: &ItemRef, parts: &[Part], r: Rect) {
         });
     } else if let Some(s) = sections(parts).get(ui.pane - has) {
         let (st, sh) = (ui.st, ui.p.shared());
-        Tall { ui: Some(ui), st, sh, at, module: &at.module, list: &s.id, pad: EDGE, rows: Rows::default(), now: now(), x: r.x, y: r.y, w: r.w }.all(&s.parts);
+        Tall { ui: Some(ui), st, sh, at, module: &at.module, list: &s.id, pad: EDGE, reading: s.back.is_some(), rows: Rows::default(), now: now(), x: r.x, y: r.y, w: r.w }.all(&s.parts);
     }
 }
 
@@ -1523,8 +1559,12 @@ mod tests {
         assert!(still.iter().all(|s| s.row != 0 && !matches!(s.act, Act::None)) && still[0].row == still[2].row && still[0].row != still[3].row);
         assert!(still[0].detail.starts_with("4:00 PM, Harbour plan"));
         assert!(still[1].label.starts_with("Archive: Ola") && still[1].tip.as_deref() == Some("Archive"));
+        // Until they show, what is there is the row: a finger touches what it sees.
+        let on = |s: &[Spot], i: usize| crate::surface::on(s, s[i].r.cx(), s[i].r.cy());
+        assert!(still.iter().enumerate().all(|(i, s)| s.unseen == (i % 3 != 0)) && on(&still, 2) == Some(0) && on(&still, 4) == Some(3));
         st.over[0] = still[3].row;
         let over = look(&st);
+        assert!(on(&over, 4) == Some(4) && on(&over, 5) == Some(5) && on(&over, 2) == Some(0));
         assert!(over.iter().zip(&still).all(|(a, b)| (a.r, &a.label) == (b.r, &b.label)), "nothing moves under the pointer");
         assert!(st.over[0] == row_key(&at("demo", "p"), "inbox", "1"));
         // Nobody could find buttons that wait for the pointer on a row that is only to be read.
@@ -1562,6 +1602,17 @@ mod tests {
         assert!(matches!(shut.spots[0].act, Act::Write(g) if g == f) && matches!(&shut.spots[2].act, Act::Ask(a) if a.command == "open"));
         // One that leads somewhere has a pencil for it.
         assert!(shut.spots.iter().any(|s| s.label == "Edit: Call Per" && matches!(s.act, Act::Write(_))) && shut.around.is_none());
+        // On the others it is only a sign: the row does the same, and the keyboard would stop twice.
+        let key = row_key(&at("demo", "p"), "tasks", "a");
+        st.over[0] = key;
+        let over = look(&st).0;
+        assert!(over.spots.len() == shut.spots.len() && over.spots.iter().filter(|s| s.row == key).count() == 2);
+        assert_eq!(over.spots.iter().filter(|s| s.label.starts_with("Edit")).count(), 1);
+        st.over[0] = 0;
+        // What was typed is only shown while it is on its way, not when nobody has sent it.
+        st.drafts.insert(f, smooth_core::edit::TextBox::new("Call Ola"));
+        assert_eq!(look(&st).0.spots[0].label, "Call Per");
+        st.drafts.clear();
         st.write(f);
         st.field = Some(f);
         let (o, open) = look(&st);
@@ -1572,6 +1623,7 @@ mod tests {
         assert_eq!(day.detail, "Tomorrow");
         assert!(around.contains(day.r.cx(), day.r.cy()) && around.contains(field.r.cx(), field.r.cy()));
         assert!(o.spots.iter().any(|s| s.label == "Starred" && around.contains(s.r.cx(), s.r.cy())));
+        assert!(o.spots.iter().all(|s| (s.row == key) == around.contains(s.r.cx(), s.r.cy())), "all of it is the row");
 
         // The month, with the chosen day in it and a way to take it away.
         let Act::Pick(p) = day.act.clone() else { panic!() };
@@ -1603,6 +1655,31 @@ mod tests {
         st.drafts.insert(f, smooth_core::edit::TextBox::new("Call Ola"));
         let (o, high) = look(&st);
         assert!(high == low && o.spots[0].label == "Call Ola");
+    }
+
+    #[test]
+    fn in_a_conversation_each_mail_has_a_head_of_its_own() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        // The box stands where the title begins, so it says whether there is room for a dot.
+        let row = |id: &str, text: Option<&str>, strong: bool| json!({ "part": "row", "id": id, "title": id, "aside": "4:00 PM", "text": text, "strong": strong, "check": { "on": false, "action": { "command": "x" } } });
+        let look = |back: bool, strong: bool| {
+            let (button, end) = (json!({ "part": "button", "label": "Archive", "action": { "command": "x" } }), json!({ "part": "text", "text": "No text" }));
+            let mut one = section("mail:1", true, json!([button, row("a", None, strong), end, row("b", Some("Folded"), false), row("c", Some("Folded"), false)]));
+            if back {
+                one["back"] = json!({ "command": "inbox" });
+            }
+            let (st, w) = panel(json!([one]));
+            let spots = whole(&gfx, &st, &w, (1920.0, 1080.0)).2.remove(0).1.spots;
+            ["a", "b", "c"].map(|id| spots.iter().find(|s| s.label == id && matches!(s.role, Role::Toggle(_))).unwrap().r)
+        };
+        let (list, read) = (look(false, false), look(true, false));
+        assert!(read.iter().zip(&list).all(|(a, b)| a.x == b.x - 14.0), "no room for dots that never come");
+        assert_eq!([0, 1, 2].map(|i| read[i].y - list[i].y), [0.0, 14.0, 14.0], "only where something was said before");
+        assert_eq!(look(true, true)[0].x, list[0].x, "a dot has its room");
     }
 
     #[test]
