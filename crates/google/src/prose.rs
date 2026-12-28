@@ -845,10 +845,12 @@ impl Flow {
             _ => {}
         }
         let cited = kind == Kind::Quote && a.kind.is_some_and(|k| k.trim().eq_ignore_ascii_case("cite"));
-        if a.id.is_some_and(|i| i.ends_with("divRplyFwdMsg")) {
+        // In a quote it is from a mail before that one, and answers may still follow.
+        if state.within == 0 && a.id.is_some_and(|i| i.ends_with("divRplyFwdMsg")) {
             self.earlier(e.from, true);
         } else if a.has_class(|c| matches!(c, "gmail_quote" | "yahoo_quoted" | "protonmail_quote")) {
-            e.earlier = Earlier::Class;
+            // Gmail's button for a quote gives the same class to one that somebody makes by hand.
+            e.earlier = if kind == Kind::Quote { Earlier::Cite } else { Earlier::Class };
         } else if cited {
             e.earlier = Earlier::Cite;
         } else if kind == Kind::Block && css.line {
@@ -857,7 +859,7 @@ impl Flow {
         if matches!(e.earlier, Earlier::Class | Earlier::Cite) {
             if state.within == 0 {
                 // Yahoo has the earlier mail itself in there, and nobody can say whose words those are.
-                let around = e.earlier == Earlier::Class && kind != Kind::Quote && !a.has_class(|c| c == "yahoo_quoted");
+                let around = e.earlier == Earlier::Class && !a.has_class(|c| c == "yahoo_quoted");
                 self.between = if around { Between::Begun } else { Between::No };
             }
             state.within = state.within.saturating_add(1);
@@ -1798,6 +1800,32 @@ mod tests {
         }
         let yahoo = "Yes.<div class=yahoo_quoted><div>On 21.12.2026 16:00, Per wrote:</div><blockquote type=cite>When?</blockquote>At noon, says Per</div>";
         assert_eq!((html(yahoo).as_str(), from_html(yahoo).left_out), ("Yes.", true));
+    }
+
+    #[test]
+    fn a_header_of_outlook_in_a_quote_takes_no_answers_away() {
+        let old = "When?<div id=\"m_1divRplyFwdMsg\"><b>From:</b> Ola<br><b>Subject:</b> Gate</div><div>Hello</div>";
+        let gmail = format!(
+            "See below.<div class=\"gmail_quote\"><div class=\"gmail_attr\">On 21.12.2026 16:00, Per wrote:</div><blockquote class=\"gmail_quote\">{old}</blockquote><div>At nine.</div></div>"
+        );
+        let apple = format!("See below.<div>On 21.12.2026 16:00, Per wrote:</div><blockquote type=cite>{old}</blockquote><div>At nine.</div>");
+        let on = format!("FYI<div class=\"gmail_quote\"><div class=\"gmail_attr\">---------- Forwarded message ---------<br>From: Per</div>{old}<div>At nine.</div></div>");
+        for mail in [&gmail, &apple, &on] {
+            let t = whole(mail);
+            assert!(t.contains("Hello") && t.ends_with("At nine."), "{t:?}");
+        }
+        // Without an answer all of the quote goes, as ever.
+        let t = from_html(&gmail.replace("<div>At nine.</div>", ""));
+        assert_eq!((t.text.as_str(), t.left_out), ("See below.", true));
+    }
+
+    #[test]
+    fn a_quote_made_by_hand_in_gmail_stays() {
+        let quote = "<blockquote class=\"gmail_quote\">Closed on Monday</blockquote>";
+        assert_eq!(whole(&format!("<div>The sign says:</div>{quote}")), "The sign says:\n\n> Closed on Monday");
+        // Older mails of Gmail have no wrapper around it.
+        let t = from_html(&format!("Yes.<br><span class=\"gmail_quote\">On 21.12.2026 16:00, Per wrote:</span>{quote}"));
+        assert_eq!((t.text.as_str(), t.left_out), ("Yes.", true));
     }
 
     #[test]
