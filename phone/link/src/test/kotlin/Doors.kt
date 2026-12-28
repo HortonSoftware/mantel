@@ -7,13 +7,9 @@ import java.net.InetAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.Provider
-import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.concurrent.CountDownLatch
-import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.X509TrustManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -23,25 +19,6 @@ import kotlin.test.assertTrue
 
 /** The real line on 127.0.0.1, once with the TLS of Java and once with Conscrypt, which Android has. */
 class Doors {
-    private class Pc(port: Int, val made: Made, protocol: String = "TLSv1.3") {
-        lateinit var theirs: X509Certificate
-        val socket: SSLSocket
-        init {
-            val all = object : X509TrustManager {
-                override fun checkClientTrusted(c: Array<X509Certificate>, t: String) = Unit
-                override fun checkServerTrusted(c: Array<X509Certificate>, t: String) { theirs = c[0] }
-                override fun getAcceptedIssuers() = emptyArray<X509Certificate>()
-            }
-            val c = SSLContext.getInstance("TLS").apply { init(made.keys, arrayOf(all), SecureRandom()) }
-            socket = c.socketFactory.createSocket(InetAddress.getByName("127.0.0.1"), port) as SSLSocket
-            socket.enabledProtocols = arrayOf(protocol)
-            socket.soTimeout = 10_000
-        }
-        private val from by lazy { socket.inputStream.bufferedReader() }
-        fun say(s: String) = socket.outputStream.run { write((s + "\n").toByteArray()); flush() }
-        fun hear(): JSONObject? = from.readLine()?.let(::JSONObject)
-        fun hear(kind: String): JSONObject = generateSequence { hear() }.first { it.getString("kind") == kind }
-    }
     private val pc = Made()
 
     private fun until(what: () -> Boolean) {
@@ -55,9 +32,9 @@ class Doors {
     private fun print(c: X509Certificate) = sha256(c.encoded).hex()
     private val hello = """{"kind":"hello","version":1,"name":"PC","seen":0}"""
 
-    private fun MadeUpPhone.pairing(port: Int): Pair<Pc, String> {
+    private fun MadeUpPhone.pairing(port: Int): Pair<MadeUpPc, String> {
         door.pair()
-        val p = Pc(port, pc)
+        val p = MadeUpPc(port, pc)
         p.say("""{"kind":"pair","version":1,"name":"PC"}""")
         val commit = p.hear()!!.getString("hash")
         val mine = ByteArray(32) { 9 }
@@ -82,7 +59,7 @@ class Doors {
         p.socket.close()
         until { phone.door.pairing == Pairing.Off }
 
-        val again = Pc(port, pc)
+        val again = MadeUpPc(port, pc)
         again.say(hello)
         assertEquals("hello", again.hear()!!.getString("kind"))
         assertEquals("deep_idle", again.hear("record").getJSONArray("lines").getJSONObject(0).getString("state"))
@@ -91,7 +68,7 @@ class Doors {
         again.say("""{"kind":"dismiss","n":1,"id":"${short("k")}","stamp":3}""")
         assertEquals("done", again.hear("dismissed").getString("how"))
         // The same PC calls again: the old line is dead.
-        val third = Pc(port, pc)
+        val third = MadeUpPc(port, pc)
         third.say(hello)
         third.hear("all")
         assertNull(generateSequence { runCatching { again.hear() }.getOrNull() }.lastOrNull()?.takeIf { it.getString("kind") == "posted" })
@@ -111,7 +88,7 @@ class Doors {
         until { phone.door.pairing == Pairing.Failed }
         assertNull(phone.pin)
         // And only one try each time that the person asks for it.
-        assertFalse(runCatching { val r = Pc(port, pc); r.say("""{"kind":"pair","version":1,"name":"PC"}"""); r.hear()!!.getString("kind") }.getOrNull() == "commit")
+        assertFalse(runCatching { val r = MadeUpPc(port, pc); r.say("""{"kind":"pair","version":1,"name":"PC"}"""); r.hear()!!.getString("kind") }.getOrNull() == "commit")
     }
 
     @Test fun cancelledAfterSameIsNotPaired() = each { phone, port ->
@@ -137,7 +114,7 @@ class Doors {
         // Each begins a TLS record and then says one byte now and then.
         val strangers = List(12) { Socket(InetAddress.getByName("127.0.0.1"), port).apply { soTimeout = 1; getOutputStream().write(byteArrayOf(22, 3, 1, 2, 0, 1)) } }
         Thread.sleep(200)
-        val p = Pc(port, pc)
+        val p = MadeUpPc(port, pc)
         p.say(hello)
         assertEquals("hello", p.hear()!!.getString("kind"))
         // Slow ones are not waited for, however often they say something.
@@ -160,7 +137,7 @@ class Doors {
         post("a", "Boat", false)
         assertEquals(0, settled(), "nobody is there")
         phone.pin = Pin(print(pc.certificate), "PC")
-        val p = Pc(port, pc)
+        val p = MadeUpPc(port, pc)
         p.say(hello)
         p.hear("all")
         val before = settled()
@@ -177,7 +154,7 @@ class Doors {
 
     @Test fun forgottenHereIsSaidThere() = each { phone, port ->
         phone.pin = Pin(print(pc.certificate), "PC")
-        val p = Pc(port, pc)
+        val p = MadeUpPc(port, pc)
         p.say(hello)
         p.hear("all")
         phone.door.forget()
@@ -193,16 +170,16 @@ class Doors {
     @Test fun nobodyElseGetsIn() = each { phone, port ->
         phone.pin = Pin("00".repeat(32), "Other PC")
         for (first in listOf(hello, """{"kind":"pair","version":1,"name":"PC"}""")) {
-            val heard = runCatching { val p = Pc(port, pc); p.say(first); p.hear() }
+            val heard = runCatching { val p = MadeUpPc(port, pc); p.say(first); p.hear() }
             assertTrue(heard.isFailure || heard.getOrNull() == null, "$heard")
         }
         // While somebody pairs a stranger comes as far as TLS, and no further.
         phone.door.pair()
-        val p = Pc(port, pc)
+        val p = MadeUpPc(port, pc)
         p.say(hello)
         assertEquals("unknown", p.hear()!!.getString("why"))
         phone.pin = Pin(print(pc.certificate), "PC")
-        assertFailsWithTls { val old = Pc(port, pc, "TLSv1.2"); old.say(hello); old.hear() }
+        assertFailsWithTls { val old = MadeUpPc(port, pc, "TLSv1.2"); old.say(hello); old.hear() }
         assertFalse("up" in phone.lines)
     }
     private fun assertFailsWithTls(f: () -> Unit) = assertTrue(runCatching(f).exceptionOrNull() is SSLException)
