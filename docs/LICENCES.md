@@ -6,6 +6,7 @@
 | `crates/motion`, `crates/shapes`, `crates/compose` | MIT or Apache-2.0 | From Smooth. Any part may use them |
 | `rust-toast`, a dependency of the bar | MIT | The stack of notification cards. Not copied, and not from Smooth |
 | `webview2-com`, a dependency of the bar | MIT | Shows pages of HTML with the browser of Windows. It brings a small library of Microsoft that is linked in, under a BSD licence of its own |
+| `crates/tiling/apps.txt`, in part | MIT | Which windows are better not arranged by themselves, from the list that the users of komorebi keep. Only the list, no code |
 | Jetpack Compose, the other parts of AndroidX and the Kotlin libraries, in the phone app | Apache-2.0 | The screens of the app. What only its tests use (Robolectric, Roborazzi, JUnit) is not in it |
 | Everything else: Core, the modules, `mantel-setup`, the phone app, scripts and docs | GPL-3.0-only | One licence for all of Mantel. The text is in [LICENSE](../LICENSE) |
 

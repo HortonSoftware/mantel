@@ -1,0 +1,143 @@
+# Windows that open floating although nobody has said so: they are small, short-lived, or bad at any size but their own. The person may
+# arrange them all the same, and then Mantel remembers that. One window for each line; what is said about it is separated by tabs, and all of
+# it has to be so. exe: the program without its ending, in small letters. class: = the same, ^ begins with it, * has it in it.
+#
+# Ours:
+exe=explorer	class=CabinetWClass
+exe=calculatorapp
+exe=mspaint
+exe=taskmgr
+exe=systemsettings
+exe=steam
+exe=epicgameslauncher
+exe=riotclientservices
+exe=riotclientux
+exe=leagueclientux
+exe=battle.net
+
+# Made from the ignore and floating rules of applications.json, without those that ask for titles, which we do not read:
+# https://github.com/LGUG2Z/komorebi-application-specific-configuration at eeade178136050c3c7b5447e3644995e00446867
+# Copyright (c) 2024 Jade Iqbal, MIT. The licence is in scripts/licences/komorebi-application-specific-configuration.txt
+class=ChatContactMenu
+class=ChatWnd
+class=CWebviewControlHostWnd
+class=DroverLord - Window Class
+class=EmotionTipWnd
+class=FileListMgrWnd
+class=IHWindowClass
+class=MozillaDialogClass
+class=MsiDialogCloseClass
+class=MsoSplash
+class=NativeHWNDHost
+class=OPContainerClass
+class=PSDialogBox
+class=SunAwtDialog
+class=TCHANGETREEDLG
+class=TCONNECT
+class=TDLG2FILEACTIONMIN
+class=TFindFile
+class=TLister
+class=TSEARCHTEXT
+class=UnityWndClass
+class=UnrealWindow
+class=VISIOQ
+class=VISIOS
+class=WeChatLoginWndForPC
+class^#32770
+class^_WwB
+class^AbletonVstPlugClass
+class^android(splash)
+class^Chrome_RenderWidgetHostHWND
+class^MozillaTaskbarPreviewClass
+class^obj_App
+class^obj_Form
+class^OneDriveReactNativeWin32WindowClass
+class^OperationStatusWindow
+class^Shell_Dialog
+class^TApplication
+class^TaskManagerWindow
+class^TWizardForm
+class^Vst3PlugWindow
+exe=1password
+exe=acad	class*Afx:
+exe=acad	class^HwndWrapper[DefaultDomain
+exe=acad	class^WindowsForms10.Window
+exe=autohotkeyux
+exe=barrier
+exe=bloxstrap
+exe=bsglauncher
+exe=bt
+exe=camera hub
+exe=clumsy
+exe=controlcenter
+exe=copyq
+exe=core temp
+exe=credentialuibroker
+exe=ddm
+exe=designer
+exe=desktopmate
+exe=devhub	class=ThreadedWaitDialog
+exe=dropbox
+exe=elephicon
+exe=flux
+exe=freecad	class=Qt51515QWindowIcon
+exe=git-credential-manager
+exe=googledrivefs
+exe=googleearth	class=Qt5QWindowToolSaveBits
+exe=guitar rig 7
+exe=hammer	class^Afx:
+exe=hxd	class=TFormHexView
+exe=iisexpresstray	class^WindowsForms10.Window
+exe=imepadsv
+exe=keyviz
+exe=komorebi-bar
+exe=komorebi-gui
+exe=linemediaplayer
+exe=logibolt
+exe=logioptionsui
+exe=logitune
+exe=micmute
+exe=microsoft.cmdpal.ui
+exe=motumseries
+exe=msedge	class=Chrome_WidgetWin_2
+exe=msiexec
+exe=mspcmanager
+exe=nohboard
+exe=paintdotnet
+exe=paradox launcher
+exe=payday2_win32_release
+exe=photo
+exe=pinentry
+exe=playnite.fullscreenapp
+exe=powertoys.advancedpaste
+exe=powertoys.colorpickerui
+exe=powertoys.cropandlock
+exe=powertoys.filelocksmithui
+exe=powertoys.imageresizer
+exe=powertoys.peek.ui
+exe=powertoys.poweraccent
+exe=powertoys.powerlauncher
+exe=powertoys.quickaccess
+exe=prime95
+exe=processhacker
+exe=publisher
+exe=quicklook
+exe=repoz
+exe=selfservice
+exe=servicehub.threadedwaitdialog
+exe=sideloadly
+exe=snippingtool
+exe=ssms	class^WindowsForms10.Window.8.app
+exe=steam	class=BootstrapUpdateUIClass
+exe=systeminformer
+exe=tcconfig
+exe=teracopy
+exe=ueli
+exe=vsdebugconsole
+exe=wavelink
+exe=wechatappex
+exe=winzip32
+exe=winzip64
+exe=wusa
+exe=zebar
+exe=zoom

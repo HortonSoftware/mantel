@@ -9,6 +9,7 @@ pub mod keys;
 pub mod kind;
 pub mod layout;
 pub mod module;
+pub mod scene;
 pub mod store;
 pub mod tree;
 pub mod world;

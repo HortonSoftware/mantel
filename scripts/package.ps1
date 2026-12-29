@@ -47,6 +47,11 @@ function Get-Licences {
             $texts[$t] += "$name $v ($licence)"
         }
     }
+    # Not a crate: the list of windows in crates\tiling\apps.txt.
+    $list = 'komorebi-application-specific-configuration'
+    $t = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "licences\$list.txt")).Replace("`r`n", "`n").Trim()
+    if (-not $texts.Contains($t)) { $texts[$t] = @() }
+    $texts[$t] += "$list (MIT)"
     $bar = '=' * 78
     "What others have made and is in the programs of Mantel, with its licences.`n`n" + (@($texts.Keys | ForEach-Object { "$bar`n$(@($texts[$_] | Select-Object -Unique) -join "`n")`n$bar`n`n$_`n" }) -join "`n")
 }
