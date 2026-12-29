@@ -1281,11 +1281,15 @@ impl App {
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
+                // The hook has forgotten this one already. If it knows of one again, that is the next, which comes right after.
+                let next = keys::SWITCHING.load(Relaxed);
                 let to = self.st.switch.get(self.st.selected).copied();
-                self.end_switch(to.is_none());
+                // Before our own window goes: while that is in front, the choice is ours, and otherwise Windows makes one of its own.
                 if let Some(h) = to {
                     wins::activate(h);
                 }
+                self.end_switch(to.is_none());
+                keys::SWITCHING.store(next, Relaxed);
             }
         }
     }
@@ -1344,6 +1348,11 @@ impl App {
         self.st.switch.clear();
         self.switch_all.clear();
     }
+    /// Before Alt is let go, so the hook still thinks that it goes on.
+    fn chosen(&mut self) {
+        keys::SWITCHING.store(false, Relaxed);
+        self.key(keys::Key::SwitchDone);
+    }
     fn switch_key(&mut self, k: VIRTUAL_KEY) {
         let filter = !self.st.draft(Field::Filter).is_empty();
         match k {
@@ -1357,12 +1366,12 @@ impl App {
                 }
                 return;
             }
-            VK_RETURN => return self.key(keys::Key::SwitchDone),
+            VK_RETURN => return self.chosen(),
             VIRTUAL_KEY(0x31..=0x39) if !filter => {
                 let i = (k.0 - VK_1.0) as usize;
                 if i < self.st.switch.len() {
                     self.st.selected = i;
-                    self.key(keys::Key::SwitchDone);
+                    self.chosen();
                 }
                 return;
             }

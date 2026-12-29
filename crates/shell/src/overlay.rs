@@ -1035,6 +1035,15 @@ impl Overlay {
     pub fn vanish(&self, gone: bool) {
         win::visible(self.input, !gone);
     }
+    /// The screen is somewhere else on the desktop now, because the one beside it has changed. Nothing happens if it has changed itself.
+    pub fn follow(&mut self, m: &Monitor) {
+        if (m.x, m.y) != (self.m.x, self.m.y) && (m.w, m.h, m.scale) == (self.m.w, self.m.h, self.m.scale) {
+            self.m = m.clone();
+            win::place(self.show, m.x, m.y, m.w, m.h);
+            let b = self.input_bounds;
+            win::place(self.input, m.x + b.0, m.y + b.1, b.2, b.3);
+        }
+    }
 
     /// Finish what was scheduled. Returns when to look again.
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
