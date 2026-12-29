@@ -133,12 +133,19 @@ goes where its press went: if Windows saw Ctrl go down and not come up, it would
 
 Windows opens its own Start when Win is released and no other key came in between, so a key without a meaning is slipped in. While some games
 run, even minimised, Windows takes no keys from other programs. That is tried out at every press of Win. If it fails, Windows never hears
-that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`), except Win+Shift+S if a module of ours has it: then Core hears of it. In a game only Win on its own and Alt+Tab
-are taken, everything else stays with Windows.
+that Win is down, and what it would have done with Win+E and the like is done by the shell (`Key::Native`), except Win+Shift+S if a module of ours has it: then Core hears of it. In a game only Win on its own
+is taken, everything else stays with Windows.
 
 Not everything that changes the volume is a key. A gesture on the touchpad goes straight to Explorer, which shows its bubble. When that window
 appears and the volume changes at the same moment, the window is hidden and the pill speaks instead (`core/bubble.rs`). One without the other is
 somebody else's business: a program that sets the volume by itself, or the brightness, which has the same window.
+
+Alt+Tab is that of Windows while a full-screen game is in front or minimised, and for as long as one is open that has had a screen to itself
+(`game_has_alt_tab` in `wins.rs`): ours would lay a window over it. Whose it is is decided at the first Tab and holds until Alt is let go.
+
+A game with a resolution of its own changes the screen. New windows of ours on top would throw it out of full screen at once, so nothing is built
+anew until it is gone (`App::rebuild`). To try it, on a PC that nobody is using, because it takes the screen and presses keys:
+`cargo run --release -p smooth-platform --example fullgame -- try result.txt`.
 
 Alt+Tab lists the windows by when they were last in front (`App::recent`, `tasks::to_switch`), not by how they lie on each other: a game that is always on
 top stays the first there even while it is minimised, and Alt+Tab would choose the window one is in. A window that does not come at once is called again

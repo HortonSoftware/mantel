@@ -202,6 +202,11 @@ pub fn exists(h: isize) -> bool {
     unsafe { IsWindow(Some(hwnd(h))).as_bool() }
 }
 pub fn activate(h: isize) {
+    call(h);
+    insist(h);
+}
+/// The first try of `activate`. Whoever has something to put away in between looks again with `insist` afterwards.
+pub fn call(h: isize) {
     unsafe {
         let w = hwnd(h);
         // Windows refuses this for programs that run as administrator, but lets us switch to them,
@@ -212,11 +217,10 @@ pub fn activate(h: isize) {
         }
     }
     front(h);
-    insist(h);
 }
 /// Windows does not say whether a window really comes, and a game that fills the screen often takes no notice of the first try. So look
 /// again, and then go the way of its own Alt+Tab. Not if the person has gone elsewhere meanwhile.
-fn insist(h: isize) {
+pub fn insist(h: isize) {
     static TURN: AtomicUsize = AtomicUsize::new(0);
     let turn = TURN.fetch_add(1, Relaxed) + 1;
     let at = foreground();
@@ -542,7 +546,7 @@ pub fn shell_overlay(h: isize) -> bool {
 }
 
 /// The game that was last seen filling a screen, and whether it had that screen to itself, not only a window as large. Kept until its window
-/// is gone, also while it is minimised.
+/// is gone or it stays smaller, also while it is minimised.
 static GAME: AtomicIsize = AtomicIsize::new(0);
 static ALONE: AtomicBool = AtomicBool::new(false);
 /// A game fills a screen right now.
@@ -551,6 +555,11 @@ pub fn saw_game(h: isize, alone: bool) {
         let same = GAME.swap(h, Relaxed) == h;
         ALONE.store(alone || same && ALONE.load(Relaxed), Relaxed);
     }
+}
+/// It goes on in an ordinary window, or it was none: a browser after a video.
+pub fn forget_game() {
+    GAME.store(0, Relaxed);
+    ALONE.store(false, Relaxed);
 }
 pub fn is_game(h: isize) -> bool {
     h != 0 && GAME.load(Relaxed) == h
