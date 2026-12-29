@@ -59,8 +59,8 @@
   ],
   "settings": [
     { "key": "gap", "title": "Gap between windows", "value": { "enum": ["0", "4", "8", "12", "16", "24"] }, "default": "8" },
-    { "key": "layout", "title": "First layout of a screen", "value": { "enum": ["columns", "main", "middle", "grid", "spiral"] }, "default": "columns" },
-    { "key": "new", "title": "New windows", "value": { "enum": ["Float", "Join at once"] }, "default": "Float" },
+    { "key": "layout", "title": "First layout of a screen", "value": { "enum": ["columns", "main", "middle", "grid", "spiral"] }, "default": "main" },
+    { "key": "new", "title": "New windows", "value": { "enum": ["Float", "Join at once"] }, "default": "Join at once" },
     { "key": "float", "title": "Programs that always float", "about": "Names with commas, such as calc, paint.", "value": { "type": "string", "maxLength": 2000 }, "default": "" }
   ],
   "shortcuts": [

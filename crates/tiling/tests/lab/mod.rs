@@ -1,8 +1,9 @@
 //! A desktop that nobody sees, and on it windows of another program of ours. Nothing in here reaches the desktop of the person: windows of
 //! one desktop can neither be seen nor listed from another.
 use mantel_tiling::desk::{Desk, Door};
-use mantel_tiling::engine::{Hand, Id, Screen, Step, View};
+use mantel_tiling::engine::{Hand, Id, Screen, Step, View, Wants};
 use mantel_tiling::geom::{rect, Rect};
+use mantel_tiling::layout::Layout;
 use mantel_tiling::store::Store;
 use mantel_tiling::world::{Real, World};
 use std::collections::HashSet;
@@ -370,7 +371,15 @@ pub struct Lab {
     pub screen: Screen,
 }
 impl Lab {
+    /// In columns, new windows float, and nobody asks whether it is comfortable.
     pub fn new(name: &str) -> Lab {
+        Lab::with(name, Wants { layout: Layout::Columns, join: false, comfort: (0, 0), ..Wants::default() })
+    }
+    /// As it is if the person has changed no setting.
+    pub fn today(name: &str) -> Lab {
+        Lab::with(name, Wants::default())
+    }
+    fn with(name: &str, wants: Wants) -> Lab {
         let folder = folder(name);
         let (to, from) = channel();
         let (pointer, f) = (Pointer::default(), folder.clone());
@@ -378,6 +387,7 @@ impl Lab {
         let thread = std::thread::spawn(move || {
             let (store, saved) = Store::open(&f).unwrap();
             let (mut d, door) = Desk::new(Box::new(Made(Real::default(), p)), store, saved).unwrap();
+            d.engine.wants = wants;
             d.settle();
             to.send(door).unwrap();
             d.run();

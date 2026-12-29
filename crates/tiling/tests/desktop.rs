@@ -5,6 +5,7 @@ use mantel_protocol::message::ItemRef;
 use mantel_protocol::pipe::{Listener, PipeName};
 use mantel_protocol::*;
 use mantel_tiling::geom::{rect, Rect, Way};
+use mantel_tiling::layout::Layout;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -116,22 +117,55 @@ fn hidden_windows_come_and_go() {
 }
 
 #[test]
-fn hidden_new_windows_float_until_they_are_dropped() {
-    if !hidden("hidden_new_windows_float_until_they_are_dropped") {
+fn hidden_new_windows_join_and_float_once_they_are_let_go_of_for_that() {
+    if !hidden("hidden_new_windows_join_and_float_once_they_are_let_go_of_for_that") {
         return;
     }
     let mut p = Program::start();
-    let l = Lab::new("float");
-    let (a, b) = (p.window("plain", 100, 100, 700, 500), p.window("plain", 900, 100, 700, 500));
+    let l = Lab::today("join");
+    let (work, gap) = (l.screen.work, (8.0 * l.screen.scale).round() as i32);
+    // Large enough on every screen not to be one of the small ones, which float.
+    let mut open = |x: i32| p.window("plain", x, 100, 1000, 760);
+    let a = open(100);
     l.on(true);
-    l.columns("two", &[a, b]);
-    let was = [a, b].map(Win::outer);
-    let c = p.window("plain", 600, 300, 800, 600);
-    let own = c.outer();
-    wait("it is known", || l.floating() == [c]);
-    std::thread::sleep(Duration::from_millis(600));
-    assert_eq!((c.outer(), [a, b].map(Win::outer)), (own, was), "nothing has moved");
+    l.columns("the first one has the screen", &[a]);
+    assert!(l.ask(|d| d.arrived.clone()).is_empty(), "it was there already");
+    let b = open(300);
+    wait("beside it", || a.seen().right() + gap == b.seen().x && b.seen().right() == work.right() - gap);
+    let main = a.seen();
+    assert!(main.w > b.seen().w);
+    let new = l.ask(|d| d.arrived.clone());
+    assert_eq!(new.iter().map(|n| (Win(n.id), n.to, n.work)).collect::<Vec<_>>(), [(b, b.seen(), work)]);
+    let c = open(500);
+    wait("under the second one", || c.seen().y == b.seen().bottom() + gap && c.seen().bottom() == work.bottom() - gap);
+    assert_eq!((l.order(), a.seen(), l.floating()), (vec![a, b, c], main, vec![]));
+    let key = l.screen.key.clone();
+    l.ask(move |d| d.change(|e| e.set_layout(&key, Layout::Columns)));
+    l.columns("three", &[a, b, c]);
     assert_eq!(bubble(), None);
+
+    // Let go of at the bottom of the screen it floats, as large as it was opened.
+    let own = rect(500, 100, 1000, 760);
+    let out = (work.x + work.w / 2, work.bottom() - (48.0 * l.screen.scale) as i32);
+    c.hold();
+    l.pointer.go(out);
+    c.put(Rect { x: out.0 - 200, y: out.1 - 10, ..c.outer() });
+    wait("where it will float", || l.ask(|d| d.scene.as_ref().and_then(|s| s.on[0].out)).is_some_and(|o| o.hot));
+    let said = l.shown();
+    c.drop();
+    l.columns("the other two", &[a, b]);
+    wait("in the middle", || c.outer() == own.centred(&work));
+    assert_eq!((Some(c.seen()), l.floating()), (said, vec![c]));
+    // And so does the next one of its program, where it was opened.
+    let d = open(700);
+    let there = d.outer();
+    wait("it floats too", || l.floating().contains(&d));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!((d.outer(), l.order()), (there, vec![a, b]));
+    d.close();
+    wait("it is closed", || l.floating() == [c]);
+    wait("nothing is shown any more", || bubble().is_none());
+    let was = [a, b].map(Win::outer);
 
     // Held over the left part of the second one, and over its middle.
     let at = |x: f32| (b.seen().x + (b.seen().w as f32 * x) as i32, b.seen().centre().1);
@@ -157,6 +191,11 @@ fn hidden_new_windows_float_until_they_are_dropped() {
     l.columns("between them", &[a, c, b]);
     assert_eq!((c.seen(), l.shown()), (said, None), "where the preview was");
     wait("it is gone", || bubble().is_none());
+    // The person has arranged it, so the next one joins again.
+    let d = open(700);
+    l.columns("the next one", &[a, c, b, d]);
+    d.close();
+    l.columns("without it", &[a, c, b]);
 
     // With Shift it floats where it is dropped, as large as it is there.
     l.pointer.shift(true);
@@ -222,7 +261,7 @@ fn hidden_windows_are_stacked_where_they_are_dropped() {
     assert_eq!((above.x, above.y, above.w), (two.x, two.y, two.w));
     wait("the other one below it", || b.seen().y == above.bottom() + gap && b.seen().bottom() == two.bottom());
     assert_eq!(l.order(), [a, c, b]);
-    let below = drop_at(c, &|r| (r.centre().0, r.bottom() - r.h / 4));
+    let below = drop_at(c, &|r| (r.centre().0, r.bottom() - r.h / 8));
     assert_eq!((below.x, below.bottom()), (two.x, two.bottom()));
     wait("and above it", || b.seen().y == two.y && b.seen().bottom() == below.y - gap);
     // The edge between them, and the keys.

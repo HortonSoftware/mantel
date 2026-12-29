@@ -1,5 +1,5 @@
-//! What is kept in the folder of the module: which screens are arranged and how, and where the windows were before. No titles and no names
-//! of programs.
+//! What is kept in the folder of the module: which screens are arranged and how, where the windows were before, and which programs the
+//! person has made float or arranged. No titles.
 use crate::engine::Saved;
 use std::path::{Path, PathBuf};
 

@@ -4,6 +4,7 @@ use crate::bubble::{Bubble, Shown};
 use crate::engine::{Engine, Id, Saved, View};
 use crate::geom::{Rect, Way};
 use crate::keys::{self, Keys};
+use crate::scene::{Arrival, Role, Scene};
 use crate::store::Store;
 use crate::world::World;
 use mantel_protocol::look::Look;
@@ -121,6 +122,10 @@ pub struct Desk {
     pub shown: Option<Rect>,
     /// The one on another screen for the window that it changes places with.
     pub other: Option<Rect>,
+    /// All that is to be seen of it.
+    pub scene: Option<Scene>,
+    /// The new windows that got a place last.
+    pub arrived: Vec<Arrival>,
     /// The window in hand is followed.
     follows: bool,
     /// It was taken with the mouse. Once the button is up, Shift does not matter any more.
@@ -168,6 +173,8 @@ impl Desk {
                 ready: false,
                 shown: None,
                 other: None,
+                scene: None,
+                arrived: vec![],
                 follows: false,
                 by_mouse: false,
                 bubble: None,
@@ -282,13 +289,17 @@ impl Desk {
         let Some(id) = self.engine.grabbed() else { return };
         let shift = shift.or(self.engine.shifted().filter(|_| self.by_mouse && !self.world.pressed()));
         let hand = self.world.hand(id).map(|h| crate::engine::Hand { shift: shift.unwrap_or(h.shift), ..h });
-        let place = hand.and_then(|h| self.engine.preview(&h));
-        self.show(id, place, place.and(self.engine.preview_other()));
-        if self.shown.is_some() {
+        let scene = hand.and_then(|h| self.engine.scene(&h));
+        self.show(id, scene);
+        if self.scene.is_some() {
             self.timer(HAND, 1_000);
         }
     }
-    fn show(&mut self, id: Id, place: Option<Rect>, other: Option<Rect>) {
+    fn show(&mut self, id: Id, scene: Option<Scene>) {
+        // The bubble draws the place of the one in hand, and of the one that it changes places with on another screen.
+        let place = scene.as_ref().and_then(|s| s.on.first()?.spots.iter().find(|s| s.role == Role::Hand)).map(|s| s.place);
+        let other = place.and(self.engine.preview_other());
+        self.scene = scene;
         if (place, other) == (self.shown, self.other) {
             return;
         }
@@ -304,7 +315,7 @@ impl Desk {
     fn still_in_hand(&mut self) {
         let Some(id) = self.engine.grabbed() else { return };
         if self.world.hangs(id) {
-            self.show(id, None, None);
+            self.show(id, None);
         } else if !self.world.in_hand(id) {
             return self.dropped();
         }
@@ -333,7 +344,7 @@ impl Desk {
         // Before the look, which takes a while.
         let hand = self.engine.grabbed().and_then(|id| self.world.hand(id));
         keys::drag(false);
-        self.show(0, None, None);
+        self.show(0, None);
         let mut v = self.view();
         if let Some(h) = hand {
             (v.pointer, v.shift) = (h.pointer, h.shift);
@@ -383,6 +394,10 @@ impl Desk {
         let steps = self.engine.steps();
         if !steps.is_empty() {
             self.world.run(&steps);
+        }
+        let new = self.engine.arrivals();
+        if !new.is_empty() {
+            self.arrived = new;
         }
         self.listen();
         if let Some(t) = self.engine.again() {

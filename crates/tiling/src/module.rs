@@ -133,13 +133,13 @@ fn show(hub: &Hub, d: &mut Desk) {
     let _ = hub.set(STATE, state(&d.engine, false));
 }
 
-/// What new windows do if they do not float.
-const JOIN: &str = "Join at once";
+/// What new windows do if they do not join.
+const FLOAT: &str = "Float";
 /// What the settings say. What cannot be read is as if it were not set.
 pub fn settings(v: &Value) -> (Wants, Vec<String>) {
     let (d, text) = (Wants::default(), |k: &str| v[k].as_str().unwrap_or_default());
     let gap = text("gap").parse().ok().filter(|g| (0..=64).contains(g)).unwrap_or(d.gap);
-    (Wants { gap, layout: Layout::read(text("layout")).filter(|l| *l != Layout::Hand).unwrap_or(d.layout), join: text("new") == JOIN }, programs(text("float")))
+    (Wants { gap, layout: Layout::read(text("layout")).filter(|l| *l != Layout::Hand).unwrap_or(d.layout), join: text("new") != FLOAT, ..d }, programs(text("float")))
 }
 
 fn failed(why: &str) -> Outcome {
@@ -263,6 +263,13 @@ pub fn command(d: &mut Desk, name: &str, input: &Value) -> Option<Outcome> {
     })
 }
 
+/// Always is for the list, and nothing else has to know it.
+fn said(e: &mut Engine, id: Id, to: &str) {
+    match to {
+        "always" => e.set_float(id, true),
+        to => e.wish(id, to != "no"),
+    }
+}
 /// The list as it should be, if it has to be another one.
 fn float(d: &mut Desk, input: &Value) -> Result<Option<String>, Outcome> {
     let floats = d.floats.clone();
@@ -277,7 +284,7 @@ fn float(d: &mut Desk, input: &Value) -> Result<Option<String>, Outcome> {
     }
     let Some(to) = to else {
         // The key is about this window only, and leaves the list alone.
-        d.change(|e| e.set_float(id, !now));
+        d.change(|e| e.wish(id, !now));
         return Ok(None);
     };
     let name = d.world.stem(id);
@@ -286,12 +293,12 @@ fn float(d: &mut Desk, input: &Value) -> Result<Option<String>, Outcome> {
         list.push(name);
     }
     if listed == (to == "always") {
-        d.change(|e| e.set_float(id, to != "no"));
+        d.change(|e| said(e, id, to));
         return Ok(None);
     }
     // Counts from here on, before the setting has made its way through Core.
     d.floats = list.clone();
-    d.change(|e| e.set_float(id, to != "no"));
+    d.change(|e| said(e, id, to));
     Ok(Some(list.join(", ")))
 }
 
@@ -439,9 +446,9 @@ mod tests {
         let (m, _) = Manifest::read(MANIFEST).unwrap();
         let all: Map<String, Value> = m.settings.iter().map(|s| (s.key.clone(), s.default.clone())).collect();
         assert_eq!((all.len(), settings(&Value::Object(all))), (4, (Wants::default(), vec![])));
-        assert_eq!(settings(&json!({ "gap": "16", "layout": "grid", "float": "Calc" })), (Wants { gap: 16, layout: Layout::Grid, join: false }, vec!["calc".into()]));
+        assert_eq!(settings(&json!({ "gap": "16", "layout": "grid", "float": "Calc" })), (Wants { gap: 16, layout: Layout::Grid, ..Wants::default() }, vec!["calc".into()]));
         let join = m.settings.iter().find(|s| s.key == "new").unwrap().value.options.clone().unwrap()[1].clone();
-        assert!(settings(&json!({ "new": join })).0.join);
+        assert!(settings(&json!({ "new": join })).0.join && !settings(&json!({ "new": "Float" })).0.join);
         assert_eq!(settings(&json!({ "gap": "-4", "layout": "" })).0, Wants::default());
     }
     /// Four windows with room for no more, and one that floats.
@@ -453,7 +460,8 @@ mod tests {
                 let kind = if id == 5 && !floats.is_empty() { Kind::Listed } else { Kind::Tile };
                 Seen { id, pid: 7, kind, shape: Shape::Normal, here: true, screen: 0, place, snapped: false, least: (800, 200), busy: false, before: Before { outer: place, large: false } }
             };
-            View { screens: self.screens(), seen: (1..=5).map(one).collect(), active: Some(5), ..View::default() }
+            let programs = (1..=5).map(|id| (id, crate::engine::Program { name: "notes".into(), shy: false })).collect();
+            View { screens: self.screens(), seen: (1..=5).map(one).collect(), programs, active: Some(5), ..View::default() }
         }
         fn screens(&self) -> Vec<Screen> {
             Dry.screens()
@@ -492,6 +500,7 @@ mod tests {
         for listed in [false, true] {
             let mut d = desk();
             (d.world, d.floats) = (Box::new(Crowd), if listed { vec!["notes".into()] } else { vec![] });
+            d.engine.wants.layout = Layout::Columns;
             d.settle();
             d.change(|e| e.set_on("made-up-1", true));
             d.change(|e| e.set_float(5, true));
@@ -501,6 +510,25 @@ mod tests {
             }
             assert_eq!(d.engine.windows("made-up-1"), [1, 2, 3, 4]);
         }
+    }
+    #[test]
+    fn the_key_and_the_panel_teach_and_another_module_does_not() {
+        let mut d = desk();
+        d.world = Box::new(Crowd);
+        d.settle();
+        d.change(|e| e.set_on("made-up-1", true));
+        let habits = |d: &Desk| serde_json::to_value(d.engine.saved()).unwrap()["habits"].clone();
+        assert_eq!(answer(command(&mut d, "set", &json!({ "screen": "DISPLAY1", "floats": [5] })))["status"], "ok");
+        assert_eq!(float(&mut d, &json!({ "window": 5, "value": "yes" })).ok(), Some(None));
+        assert_eq!(habits(&d), Value::Null, "it floated already");
+        float(&mut d, &json!({ "window": 5 })).ok().unwrap();
+        assert_eq!(habits(&d), json!([{ "program": "notes", "floats": false }]));
+        float(&mut d, &json!({ "window": 5, "value": "yes" })).ok().unwrap();
+        assert_eq!(habits(&d), json!([{ "program": "notes", "floats": true }]));
+        // Always is for the list.
+        float(&mut d, &json!({ "window": 5, "value": "no" })).ok().unwrap();
+        assert_eq!(float(&mut d, &json!({ "window": 5, "value": "always" })).ok(), Some(Some("notes".into())));
+        assert_eq!((habits(&d), d.engine.floating()), (json!([{ "program": "notes", "floats": false }]), vec![5]));
     }
     #[test]
     fn another_module_can_hold_ask_and_set() {
@@ -518,7 +546,7 @@ mod tests {
         // Without a screen it is the one with the pointer, and that is at 0, 0 here.
         assert_eq!(answer(command(&mut d, "layout", &Value::Null))["status"], "failed", "off");
         assert_eq!(answer(command(&mut d, "toggle", &Value::Null))["value"]["on"], true);
-        assert_eq!(answer(command(&mut d, "layout", &Value::Null))["value"]["layout"], "main");
+        assert_eq!(answer(command(&mut d, "layout", &Value::Null))["value"]["layout"], "middle", "after main and stack");
         assert_eq!(answer(command(&mut d, "toggle", &json!({ "screen": "DISPLAY9" })))["status"], "failed");
         assert_eq!(answer(command(&mut d, "set", &json!({ "screen": "DISPLAY1", "sizes": { "grid/2": "x" } })))["code"], "bad_input");
         assert_eq!(answer(command(&mut d, "set", &json!({ "screen": "DISPLAY1", "tree": { "across": 1 } })))["code"], "bad_input");

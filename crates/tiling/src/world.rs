@@ -1,8 +1,8 @@
 //! All that asks Windows something or tells it something. Nothing is decided here. With `MANTEL_TEST` there is a made-up desktop without
 //! windows instead.
-use crate::engine::{Before, Hand, Id, Screen, Seen, Shape, Step, View};
+use crate::engine::{Before, Hand, Id, Program, Screen, Seen, Shape, Step, View};
 use crate::geom::{rect, Rect};
-use crate::kind::{program, Facts, Kind};
+use crate::kind::{program, shy, Facts, Kind};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use windows::core::*;
@@ -96,6 +96,8 @@ impl World for Dry {
 struct Known {
     pid: u32,
     program: String,
+    /// Such a window is better not arranged by itself.
+    shy: bool,
     path: String,
     above_us: bool,
     /// False for a window of the Store whose app is not in it yet.
@@ -287,7 +289,8 @@ impl Real {
             if old.is_none() || app.is_some() {
                 let (least, sent, empty) = old.map_or((None, None, None), |k| (k.least, k.sent, k.empty));
                 let (path, above_us) = about(app.unwrap_or(pid), self.level);
-                self.known.insert(id, Known { pid, program: program(&path), path, above_us, sure: app.is_some(), called: None, least, sent, empty });
+                let program = program(&path);
+                self.known.insert(id, Known { pid, shy: shy(&program, class), program, path, above_us, sure: app.is_some(), called: None, least, sent, empty });
             }
         }
         self.known.get_mut(&id).expect("it was just put there")
@@ -461,9 +464,19 @@ impl World for Real {
             GetForegroundWindow()
         };
         let seen: Vec<Seen> = all.into_iter().filter_map(|h| self.seen(h, &screens, floats, known.contains(&(h.0 as Id)), h == front)).collect();
+        // Until its app is in it, a frame of the Store has only the name of the frame, and that says nothing.
+        let name = |k: &Known| if k.sure { k.program.clone() } else { String::new() };
+        let programs = seen.iter().filter_map(|s| self.known.get(&s.id).map(|k| (s.id, Program { name: name(k), shy: k.sure && k.shy }))).collect();
         // SAFETY: no pointers.
         self.known.retain(|id, _| unsafe { IsWindow(Some(hwnd(*id))) }.as_bool());
-        View { screens: screens.into_iter().map(|s| s.1).collect(), seen, active: (!front.is_invalid()).then_some(front.0 as Id), pointer: (pointer.x, pointer.y), shift: crate::keys::shift() }
+        View {
+            screens: screens.into_iter().map(|s| s.1).collect(),
+            seen,
+            programs,
+            active: (!front.is_invalid()).then_some(front.0 as Id),
+            pointer: (pointer.x, pointer.y),
+            shift: crate::keys::shift(),
+        }
     }
     fn screens(&self) -> Vec<Screen> {
         screens().into_iter().map(|s| s.1).collect()
