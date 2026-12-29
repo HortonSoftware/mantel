@@ -1,8 +1,8 @@
 # Window arranging
 
-A module, `tiling`, that lets the open windows of a screen share it, with a small gap and round corners. It is switched on and off for each screen, with Ctrl+Alt+G or in the bar. Off, the windows go back to where they were. The windows that are there when it is switched on are arranged; those that open later float, at the place and size that their program gives them, until the person arranges them. The setting "New windows" can be "Join at once" instead.
+A module, `tiling`, that lets the open windows of a screen share it, with a small gap and round corners. It is switched on and off for each screen, with Ctrl+Alt+G or in the bar. Off, the windows go back to where they were. The windows that are there when it is switched on are arranged, and so are those that open later, as far as they are [ones that join](#which-windows). The setting "New windows" can be "Float" instead.
 
-Layouts: columns, main and stack, main in the middle, grid, spiral. On a screen that is higher than wide, rows and columns change places.
+Layouts: main and stack, columns, main in the middle, grid, spiral. A screen that never had one begins with main and stack: the first window has the screen, the second one stands beside it, and all others go under that. A new one goes to the end, so the large one never loses its place. On a screen that is higher than wide, rows and columns change places.
 
 ## By hand
 
@@ -10,7 +10,7 @@ Windows can be put above and below each other, more than two, and beside and sta
 
 - Every window keeps its place in it while it is minimised, floats, or is on another virtual desktop, and the others have its room meanwhile. Each virtual desktop has its own windows in it, and a stack made on one leaves the others as they were. If its screen goes, all of it is there again when the screen is back.
 - A window that closes leaves its room to its neighbours in the stack. The last one left in a stack has all of it.
-- A window that is arranged without being dropped somewhere stands behind the others, as a column of its own.
+- A window that is arranged without being dropped somewhere goes under the last window of the last part, on a high screen beside it. If that gets too low, it stands behind the others, as a column of its own.
 - Another layout can be chosen, and By hand again: it is as it was, also with the windows that came and went. A new one made by hand takes the place of the old one. Once fewer than two of its windows are left, the screen has the layout from before.
 - A dragged edge changes the shares of the split it belongs to, in a stack as anywhere. One more window gets as much as the others in its split have on average. Made even again, all shares are the same and the stacks stay.
 - If a screen is turned, rows and columns change places here as well.
@@ -38,7 +38,8 @@ Win and the arrows are as always for a window that floats.
 
 While a window is dragged by its title, a tinted shape shows the place it will get. No shape: it stays where it is dropped, and floats.
 
-- Near an edge of a window it goes to that side of it: beside it, above it or below it. The nearest edge counts. Near is the upper quarter, the lower third, and at the sides a quarter of the width, 240 pixels at most. Below there is more room because a window hangs from the pointer by its title. For a floating window the upper part is only 56 pixels high, so that it can be moved about with its title high up.
+- At the bottom in the middle of the screen is a place, 220 x 48 pixels, to let go of an arranged window so that it floats. It goes to the middle of the screen, as large as it was before it was arranged. This place comes before all others.
+- Near an edge of a window it goes to that side of it: beside it, above it or below it. The nearest edge counts. Near is a quarter of the width at the sides, 240 pixels at most, a quarter of the height above, 120 at most, and a third of it below, 320 at most, all before scaling. Below there is more room because a window hangs from the pointer by its title. It is the same for one that floats.
 - In the middle an arranged window changes places with the one that is there, also if it comes from another screen. Then a second shape on that screen shows where the other one will go; if that is maximised, it becomes ordinary and goes there. A floating one can be moved about freely there: nothing happens.
 - If one of the two has no room in the place of the other, or a program covers the whole screen that it comes from, there is room made instead, on that side of the window where the pointer is.
 - Within 32 pixels of the left or right edge of a screen it becomes a column with the full height, also where there is a stack. On a high screen that is the upper and lower edge, and a row.
@@ -54,13 +55,23 @@ The snap areas of Windows can still show up. On an arranged screen our place cou
 
 ## Which windows
 
-Ordinary ones that can change their size. Never: dialogs, tool windows, those that stay in front (the mini player), those with a fixed size, those of programs with more rights than ours. While a program covers a whole screen, nothing on that screen is touched; switched off meanwhile, the windows go back once it is gone. One that the person maximises stays so, and its place is kept. So does one that another module names while it is maximised.
+What can be arranged at all: ordinary ones that can change their size. Never: dialogs, tool windows, those that stay in front (the mini player), those with a fixed size, those of programs with more rights than ours. While a program covers a whole screen, nothing on that screen is touched; switched off meanwhile, the windows go back once it is gone. One that the person maximises stays so, and its place is kept. So does one that another module names while it is maximised.
 
 A window that needs more than its share gets it, also if that only shows once it does not get smaller. If there is no room for all, a late one goes back to where it was and floats until there is. It is listed with those that float; whoever asks for it is told that there is no room, and then it goes on floating. One that does not go where it is told is asked three times and then let be. One that is busy is waited for, also on its way to another screen.
 
 One that was in its place and is put elsewhere, by a program or by the person in some other way, is not sent back: it floats there. If Windows has snapped it, it gets the arranged place that is there. If that is its own, it goes back once, and the second time it floats where it was snapped.
 
-What is new: a window that opens, also of a program that was started again. What is not: one that was minimised, hidden or on another virtual desktop, one that was there when this module was started again, and one that takes the place of a window of the same program within 0.4 seconds, such as after a start picture. Windows keeps the empty frame of a closed app of the Store; an app that is opened in it is new. After Windows was started again, all that are there are arranged.
+Which of them join by themselves, when they open or when their screen is switched on. The first that is so counts:
+
+1. A program on the list "Programs that always float" floats.
+2. What the person did last with a window of the same program: made it float, or arranged one that floated, by dropping it, with the key or in the panel. It is kept for 200 programs. What Windows, a program or another module does is not learnt, nor that there was no room, nor that an arranged window was moved to another place.
+3. `crates/tiling/apps.txt` has windows that are small, short-lived, or bad at any size but their own, by program and class. They float.
+4. A window that opens smaller than 480 x 320, before scaling, floats.
+5. All others join, as long as every arranged window of the screen still has 480 x 320 then, or what it needs. If not, a new one floats in the middle of the screen, and does not jump in later. When a screen is switched on, the windows in front join first, and the rest float where they are.
+
+What the person or another module asks for is done as long as there is any room. One that was minimised or on another virtual desktop when its screen was switched on is asked when it is first to be seen. While a program covers the whole screen, a new one waits.
+
+What is new: a window that opens, also of a program that was started again. What is not: one that was minimised, hidden or on another virtual desktop, one that was there when this module was started again, and one that takes the place of a window of the same program within 0.4 seconds, such as after a start picture. Windows keeps the empty frame of a closed app of the Store; an app that is opened in it is new. After Windows was started again, it is for all that are there as when the screen is switched on.
 
 The panel shows the active window as arranged, floating, or always floating. The last one puts its program on the list in the settings. Below it are the other windows that float on arranged screens, at most twelve, each with a button that arranges it; for one of the list that also takes its program off. Titles are private: they are read only while the panel is open, only to tell two windows of one program apart, and are in `tiling/items` only for so long.
 
@@ -68,13 +79,15 @@ The panel shows the active window as arranged, floating, or always floating. The
 
 - `layout`: every layout is a tree of rows and columns. `tree`: the one that was made by hand, with handles at its ends. `engine`: what has to be done, from a picture of the desktop. Both know only numbers, and have the tests.
 - `world`: all that talks to Windows. `desk`: the one thread. It hears of changes through `SetWinEventHook`, out of context, and only while something is arranged. Movements are heard only from the threads of arranged windows, so the pointer wakes nobody.
-- `Engine::landing` decides what comes of a drop. The preview and the drop both ask it, and a test with 4000 made-up desktops compares them, stacks in stacks too.
+- `Engine::landing` decides what comes of a drop. The preview and the drop both ask it. `Engine::scene` says from that where all windows of the screen are then (`scene`), and a test with 4000 made-up desktops compares it with what happens, stacks in stacks too.
+- `Engine::arrivals` has the new windows that got a place with the last steps, and where they were opened.
+- An app of the Store comes into its frame a little later, so a new window without a name waits up to 0.7 seconds.
 - `bubble`: the shape, and the second one if two windows change places between screens. Each is a window of its own, on a thread for both, right below the one in hand, that lets clicks through and is left out of screen captures. During a drag the thread of the dragged window is heard as well. If its program hangs, the shape goes after a second.
 - `keys`: Win and the arrows. A low-level hook, because Explorer has registered these keys. It is there only while a window is arranged, keeps only these keys and only over an arranged window, and is here and not in Core because only this module knows which windows those are. If it misses one, what Windows did is understood as above, and the hook is renewed.
 - Windows are moved all at once with `DeferWindowPos` and `SWP_ASYNCWINDOWPOS`, so one that hangs holds nobody up. They jump and do not glide: many programs paint too slowly for that.
 - Corners: `DWMWA_WINDOW_CORNER_PREFERENCE`. Windows gives none to maximised and snapped windows, so these are made ordinary first.
 - If a screen goes, its windows join another one, or are as large as before if nobody arranges anything there. They return with it.
-- If the module ends, the windows stay where they are. Where they were before is in its folder, with handles and no names, so after a crash off still puts them back.
+- If the module ends, the windows stay where they are. Where they were before is in its folder, with handles and without titles, so after a crash off still puts them back.
 
 ## For other modules
 
