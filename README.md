@@ -17,7 +17,7 @@ Once a day it looks for a new version and offers it. Nothing is installed unaske
 
 ## What is in it
 
-**The bar** has your programs, Start with search, notifications, calendar and to-dos, what is playing, volume for each program, Wi-Fi and Bluetooth, the clipboard, timers and the weather.
+**The bar** has your programs, Start with search, notifications, calendar and to-dos, what is playing, volume for each program, Wi-Fi and Bluetooth, the clipboard, timers and the weather. It stands at any edge, different on each screen if you want, and speaks 40 languages.
 
 Everything else is a module, and each can be switched off in the settings.
 
@@ -65,6 +65,6 @@ How it is made: [the bar](docs/BAR.md), [Core, which runs the modules](docs/CORE
 
 ## Where it comes from
 
-The bar began as [Smooth](https://github.com/fursonek/smooth) 0.6.0 by its contributors. Its history is kept here, and [this page](docs/SMOOTH.md) says what we took since.
+The bar began as [Smooth](https://github.com/fursonek/smooth) 0.6.0 by its contributors, and has what 0.7.1 brought. Its history is kept here, and [this page](docs/SMOOTH.md) says what we took since.
 
 Mantel is free software under the [GPL 3.0](LICENSE). Three small crates for drawing are MIT or Apache-2.0 instead; [Licences](docs/LICENCES.md) has the details.
