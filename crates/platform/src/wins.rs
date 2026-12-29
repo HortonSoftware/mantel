@@ -467,6 +467,11 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     r.left <= q.left && r.top <= q.top && r.right >= q.right && r.bottom >= q.bottom
 }
 
+/// The monitor that most of a window is on.
+pub fn monitor(h: isize) -> Option<isize> {
+    let m = unsafe { MonitorFromWindow(hwnd(h), MONITOR_DEFAULTTONULL) };
+    (!m.is_invalid()).then_some(m.0 as isize)
+}
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
