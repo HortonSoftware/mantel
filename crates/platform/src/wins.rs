@@ -6,7 +6,7 @@ use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -541,6 +541,31 @@ pub fn shell_overlay(h: isize) -> bool {
     }
 }
 
+/// The game that was last seen filling a screen, and whether it had that screen to itself, not only a window as large. Kept until its window
+/// is gone, also while it is minimised.
+static GAME: AtomicIsize = AtomicIsize::new(0);
+static ALONE: AtomicBool = AtomicBool::new(false);
+/// A game fills a screen right now.
+pub fn saw_game(h: isize, alone: bool) {
+    if h != 0 {
+        let same = GAME.swap(h, Relaxed) == h;
+        ALONE.store(alone || same && ALONE.load(Relaxed), Relaxed);
+    }
+}
+pub fn is_game(h: isize) -> bool {
+    h != 0 && GAME.load(Relaxed) == h
+}
+/// Whose Alt+Tab is. Out of a game that has a screen to itself, and back into it, only that of Windows works reliably: ours would have to
+/// lay a window over it. Quick enough for the hook: it asks nothing of another process.
+pub fn game_has_alt_tab() -> bool {
+    let game = GAME.load(Relaxed);
+    game != 0 && exists(game) && leave_alt_tab(foreground() == game, unsafe { IsIconic(hwnd(game)) }.as_bool(), ALONE.load(Relaxed))
+}
+/// `alone`: the game has or had the screen to itself. Then it stays with Windows for as long as the game is open.
+fn leave_alt_tab(front: bool, minimized: bool, alone: bool) -> bool {
+    front || minimized || alone
+}
+
 /// Windows itself says a full-screen game is running.
 pub fn game_running() -> bool {
     unsafe { SHQueryUserNotificationState().is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN) }
@@ -773,6 +798,13 @@ mod tests {
         for p in all {
             assert!(listed_game(&p.to_lowercase()), "{p}");
         }
+    }
+    #[test]
+    fn windows_has_alt_tab_in_a_game_and_while_it_is_minimised() {
+        assert!(leave_alt_tab(true, false, false), "out of it");
+        assert!(leave_alt_tab(false, true, false), "back into it");
+        assert!(leave_alt_tab(false, false, true), "one that had the screen to itself, and did not minimise");
+        assert!(!leave_alt_tab(false, false, false), "one in a window as large as the screen, while something else is in front");
     }
     #[test]
     fn borderless_maximised_windows_are_not_full_screen() {
