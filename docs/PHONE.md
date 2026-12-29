@@ -10,11 +10,12 @@ not been tried with it yet, and nothing of 0.4.0 has.
 
 ## Set up
 
-**1. Install the app.** `mantel-phone.apk` comes from the build below. Either
+**1. Install the app.** Open the [latest release](https://github.com/HortonSoftware/mantel/releases/latest) in the browser of the phone, tap
+`mantel-phone.apk` and open it. Android asks whether the browser may install apps, and may warn about an unknown developer. With a cable and
+USB debugging on, `adb install -r mantel-phone.apk` does the same.
 
-- with a cable and USB debugging on: `adb install -r mantel-phone.apk`, or
-- copy the file to the phone and open it there. Android asks whether that app may install others, and may warn about an unknown
-  developer.
+A new version goes over the old one in the same way, and the pairing stays. An app that you built yourself has another key: remove it first,
+and pair again.
 
 **2. Open Mantel on the phone.** It asks for one thing after the other. *Not now* leaves one for later: it is in the settings then, and a
 yellow dot at their sign says so.
@@ -280,6 +281,21 @@ without a phone. `--tests app.mantel.phone.Thought` tests the rest.
 
 The file is `phone/app/build/outputs/apk/release/app-release.apk`. It is signed with Android's key for tests in `~/.android`, not in this repo. A
 file that was signed with another key does not install over this one; remove the old app first, and pair again.
+
+### The app of a release
+
+`scripts/phone-release.ps1` builds it, signs it with our own key and puts `mantel-phone.apk` into `dist/release`; `scripts/publish.ps1` does that
+by itself. `phone/key.txt` has the fingerprint of the key, and nothing else is published.
+
+The key is made once, by `scripts/phone-key.ps1`: `phone.p12` in `%USERPROFILE%\.mantel-keys`, and beside it `phone.txt` with its password, which
+only that user on that computer can read. Keep a copy of both elsewhere. Without the key there are no more updates: everybody would have to
+remove the app and pair again. On another computer, put `phone.p12` there and write the password anew:
+
+```powershell
+Read-Host -AsSecureString | ConvertFrom-SecureString | Set-Content "$env:USERPROFILE\.mantel-keys\phone.txt"
+```
+
+Raise `versionCode` and `versionName` in `phone/app/build.gradle.kts` whenever the app has changed.
 
 `gradle -p phone :link:madeUpPhone`, then `cargo test -p mantel-phone --test kotlin -- --ignored`: the PC side against the real code of
 the app, without Android. What else the made-up phone can be told, such as sending a file, is in `phone/link/src/test/kotlin/MadeUp.kt`.

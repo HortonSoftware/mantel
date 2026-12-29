@@ -50,9 +50,9 @@ While something is going on that would be cut off, such as a recording, a transf
 
 Built, signed and checked on the computer that has the key, then sent to GitHub. GitHub builds nothing.
 
-1. Once: `scripts\release-key.ps1`. The private half stays in the key store of Windows and cannot be exported. Put the printed line into `crates/setup/keys.txt`. The first version with that line has to be installed from a folder; the ones after it can come from GitHub.
+1. Once: `scripts\release-key.ps1`. The private half stays in the key store of Windows and cannot be exported. Put the printed line into `crates/setup/keys.txt`. The first version with that line has to be installed from a folder; the ones after it can come from GitHub. And `scripts\phone-key.ps1` for the phone app, see [PHONE.md](PHONE.md#the-app-of-a-release).
 2. Raise `version` in `Cargo.toml`, run the [full checks](#the-full-checks), commit, and push `main`.
-3. `powershell -ExecutionPolicy Bypass -File scripts\publish.ps1`. Without more it builds and signs the package and stops: the three files are in `dist\release`, and nothing has left the computer.
+3. `powershell -ExecutionPolicy Bypass -File scripts\publish.ps1`. Without more it builds and signs the package and the phone app and stops: the four files are in `dist\release`, and nothing has left the computer.
 4. The same with `-Publish -NoBuild`. It uploads them as a draft, fetches them again, compares every byte, and only then makes the release visible. That moment every installed Mantel can find it.
 
 `publish.ps1` refuses if `main` is not clean and pushed, if the version was released already, if the package was made from another commit, or if the key is not one that Mantel believes.

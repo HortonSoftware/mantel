@@ -1,0 +1,12 @@
+Mantel for Android
+
+Copyright (C) 2026 Horton Software and contributors. Free software under the GNU General Public License, version 3, without any warranty. The source is at https://github.com/HortonSoftware/mantel
+
+It contains these, all under the Apache License, Version 2.0:
+
+AndroidX and Jetpack Compose. Copyright The Android Open Source Project.
+Kotlin and the coroutines of Kotlin. Copyright JetBrains s.r.o. and contributors.
+ListenableFuture of Guava. Copyright The Guava Authors.
+JSpecify. Copyright The JSpecify Authors.
+
+Both licences follow.

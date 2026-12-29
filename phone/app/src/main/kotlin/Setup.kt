@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,6 +16,9 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -183,7 +187,21 @@ fun Settings(m: Model, below: Dp) {
             Lines {
                 Box(Modifier.press(shape = RoundedCornerShape(Round)) { m.page = Page.Here }) { Line("On this phone", text = "Files from the PC", icon = Icons.Phone) { Icon(Icons.Chevron, size = 20.dp, color = c.dim) } }
             }
-            Words("Mantel ${m.host.version}", Type.caption, Modifier.fillMaxWidth().padding(top = 8.dp), c.dim, center = true)
+            Lines {
+                Box(Modifier.press(shape = RoundedCornerShape(Round)) { m.page = Page.Licences }) { Line("Licences", text = "Mantel ${m.host.version}", icon = Icons.File) { Icon(Icons.Chevron, size = 20.dp, color = c.dim) } }
+            }
+        }
+    }
+}
+@Composable
+fun Licences(m: Model, below: Dp) {
+    val parts = remember { m.host.licences().split(Regex("\n{2,}")) }
+    val s = rememberLazyListState()
+    Column(Modifier.fillMaxSize()) {
+        Top("Licences", "Back", onBack = { m.page = Page.Settings })
+        LazyColumn(Modifier.weight(1f).soft({ s.canScrollBackward }, { s.canScrollForward }), s, PaddingValues(start = 22.dp, end = 22.dp, bottom = below + 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // They were set for a wide sheet: a phone breaks the lines anew.
+            items(parts) { Words(it.lines().joinToString(if (it.startsWith("AndroidX")) "\n" else " ") { l -> l.trim() }, Type.caption, color = colours.dim) }
         }
     }
 }

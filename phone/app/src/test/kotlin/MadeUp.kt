@@ -26,6 +26,7 @@ import app.mantel.phone.link.Transfer
 import app.mantel.phone.link.Volume
 import app.mantel.phone.link.Workspace
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -77,7 +78,7 @@ class MadeUpPc : Remote {
 class MadeUpHost(override val remote: MadeUpPc = MadeUpPc(), var link: Link = Link("Studio PC", "Studio PC")) : Host {
     val heard get() = remote.heard
     var files = emptyList<Saved>()
-    override val version = "0.4.0"
+    override val version = "0.4.1"
     var clock = 0L
     val later = ArrayList<Pair<Long, () -> Unit>>()
     /** These are not there any more. */
@@ -112,6 +113,7 @@ class MadeUpHost(override val remote: MadeUpPc = MadeUpPc(), var link: Link = Li
     override fun saved() = files
     override fun small(s: Saved): Bitmap? = Drawn.desk(s.name.length).let { BitmapFactory.decodeByteArray(it, 0, it.size) }
     override fun open(s: Saved) { heard += "open ${s.name}" }
+    override fun licences() = File("others.txt").readText() + "\n\n" + File("../../crates/compose/LICENSE-APACHE").readText()
     override fun picture(where: String): ImageBitmap? = Drawn.desk(where.substringAfterLast('/').toInt(), 1920, 1080).let { BitmapFactory.decodeByteArray(it, 0, it.size) }.asImageBitmap()
 }
 

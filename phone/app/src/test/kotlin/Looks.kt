@@ -107,5 +107,6 @@ class Looks {
         shot("settings-light", model { page = Page.Settings }, dark = false)
         shot("settings-missing", model(away.copy(missing = listOf(Need.Background, Need.Notices))) { page = Page.Settings })
         shot("settings-font-2", model { page = Page.Settings }, font = 2f)
+        shot("licences", model { page = Page.Licences })
     }
 }

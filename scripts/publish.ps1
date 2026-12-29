@@ -16,7 +16,7 @@ $repository = 'HortonSoftware/mantel'
 $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $root 'dist\release'
 $made = Join-Path $root 'dist\release-commit.txt'
-$names = 'mantel.zip', 'mantel.json', 'mantel.json.sig'
+$names = 'mantel.zip', 'mantel.json', 'mantel.json.sig', 'mantel-phone.apk'
 
 # Programs say what they do on the side that PowerShell takes for errors, so only the exit code counts.
 function Invoke-Tool([string] $what, [scriptblock] $run) {
@@ -56,6 +56,7 @@ function Test-Files([string] $folder, [string] $version) {
     $zip = Get-Item -LiteralPath (Join-Path $folder 'mantel.zip')
     if ($list.version -cne $version) { throw "The files are of version $($list.version), not $version." }
     if ($zip.Length -ne $list.size -or (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash -ne $list.sha256) { throw 'mantel.zip is not the one that mantel.json names.' }
+    $null = & (Join-Path $PSScriptRoot 'phone-release.ps1') -Check (Join-Path $folder 'mantel-phone.apk')
     if (-not (Test-Signature $folder)) { throw 'No Mantel would believe this signature: its key is not in crates\setup\keys.txt.' }
 }
 
@@ -72,6 +73,7 @@ if ($NoBuild) {
     if (Test-Path -LiteralPath $made) { Remove-Item -LiteralPath $made }
     & (Join-Path $PSScriptRoot 'package.ps1')
     & (Join-Path $PSScriptRoot 'release.ps1')
+    & (Join-Path $PSScriptRoot 'phone-release.ps1')
     if ((Read-Commit) -cne $commit) { throw 'The commit changed while it was built.' }
     [IO.File]::WriteAllText($made, $commit)
 }

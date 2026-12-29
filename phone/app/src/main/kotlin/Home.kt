@@ -60,7 +60,7 @@ fun Status(m: Model, wide: Boolean) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (m.here) c.good else c.faint))
         Words(if (m.here) l.pc.orEmpty() else "${l.pin} is away", Type.strong, Modifier.padding(start = 10.dp).weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, lines = 1)
-        if (!wide || m.page != Page.Settings) Box {
+        if (!wide || m.page != Page.Settings && m.page != Page.Licences) Box {
             Sign(Icons.Settings, if (l.missing.isEmpty()) "Settings" else "Settings, something is still to be allowed", ink = c.dim) { m.page = Page.Settings }
             if (l.missing.isNotEmpty()) Box(Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp).size(8.dp).clip(CircleShape).background(c.warn))
         }

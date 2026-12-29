@@ -175,6 +175,7 @@ class Screen : ComponentActivity(), Host {
         // The system does not say more about a file that nothing here can open.
         runCatching { startActivity(Notes.view(s)) }.onFailure { model.say("No app here opens that") }
     }
+    override fun licences() = assets.open("licences.txt").use { it.readBytes().decodeToString() }
     override fun picture(where: String): ImageBitmap? = runCatching {
         fun read(o: BitmapFactory.Options) = contentResolver.openInputStream(Uri.parse(where))?.use { BitmapFactory.decodeStream(it, null, o) }
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }

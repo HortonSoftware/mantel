@@ -15,12 +15,12 @@ android {
         // Android 13. The light sleep can be asked about from here on.
         minSdk = 33
         targetSdk = 37
-        versionCode = 4
-        versionName = "0.4.0"
+        versionCode = 5
+        versionName = "0.4.1"
     }
     buildTypes {
         release {
-            // Android's own key for tests, in the folder of the user and not in this one. Whoever installs it does so by hand.
+            // Android's own key for tests, so that anybody can build it. scripts/phone-release.ps1 signs the one for everybody anew.
             signingConfig = signingConfigs.getByName("debug")
             // Compose is large, and little of it is used. Nothing of ours is looked up by its name but what the manifest says, and that stays.
             isMinifyEnabled = true
@@ -37,6 +37,15 @@ android {
     dependenciesInfo { includeInApk = false; includeInBundle = false }
 }
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17; allWarningsAsErrors = true } }
+
+// The licences, for the page in the settings.
+abstract class Licences : DefaultTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE) abstract val from: ConfigurableFileCollection
+    @get:OutputDirectory abstract val to: DirectoryProperty
+    @TaskAction fun write() = to.get().asFile.resolve("licences.txt").writeText(from.files.joinToString("\n\n") { it.readText().replace("\r\n", "\n").trim('\n') })
+}
+val licences = tasks.register<Licences>("licences") { from.from("others.txt", "../../crates/compose/LICENSE-APACHE", "../../LICENSE") }
+androidComponents { onVariants { it.sources.assets?.addGeneratedSourceDirectory(licences, Licences::to) } }
 
 dependencies {
     implementation(project(":link"))

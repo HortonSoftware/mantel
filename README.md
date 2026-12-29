@@ -39,7 +39,7 @@ Everything else is a module, and each can be switched off in the settings.
 | [Mouse pointers](docs/POINTERS.md) | Six sets, in three colours. Off until you switch them on |
 | [Auto clicker](docs/CLICKER.md) | Clicks for you, at the pointer or at places you choose |
 
-Some need a step of yours first: the mini player and downloads an extension in the browser, Google and Discord an application of your own, and the phone an app that you build from this repository. The pages say how. Discord may refuse it.
+Some need a step of yours first: the mini player and downloads an extension in the browser, Google and Discord an application of your own, and the phone an app, `mantel-phone.apk`, which is beside `mantel.zip` in each [release](https://github.com/HortonSoftware/mantel/releases/latest). The pages say how. Discord may refuse it.
 
 | Capture | Timeline of a recording |
 | --- | --- |

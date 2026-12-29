@@ -68,9 +68,10 @@ interface Host {
     fun small(s: Saved): Bitmap?
     fun open(s: Saved)
     fun picture(where: String): ImageBitmap?
+    fun licences(): String
 }
 
-enum class Page { Home, Gallery, Settings, Here }
+enum class Page { Home, Gallery, Settings, Licences, Here }
 /** What the person is asked before it is done. */
 enum class Asks { Sleep, Delete, Forget }
 

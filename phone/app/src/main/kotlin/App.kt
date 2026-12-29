@@ -88,11 +88,11 @@ private fun Edges(light: Boolean) {
 private fun Pages(m: Model, wide: Boolean, below: Dp) {
     // Beside the buttons there are always pictures, so that is home there.
     val page = if (wide && m.page == Page.Home) Page.Gallery else m.page
-    BackHandler(m.page != Page.Home && !(wide && page == Page.Gallery)) { m.page = Page.Home }
+    BackHandler(m.page != Page.Home && !(wide && page == Page.Gallery)) { m.page = if (page == Page.Licences) Page.Settings else Page.Home }
     AnimatedContent(
         page, Modifier.fillMaxSize(),
         {
-            val way = if (targetState == Page.Home || (wide && targetState == Page.Gallery)) -1 else 1
+            val way = if (targetState == Page.Home || (wide && targetState == Page.Gallery) || initialState == Page.Licences) -1 else 1
             (fadeIn(Springs.retreat()) + slideInHorizontally(Springs.retreat()) { way * it / 10 }) togetherWith (fadeOut(Springs.retreat()) + slideOutHorizontally(Springs.retreat()) { -way * it / 10 })
         },
         label = "page",
@@ -101,6 +101,7 @@ private fun Pages(m: Model, wide: Boolean, below: Dp) {
             Page.Home -> Home(m, below)
             Page.Gallery -> if (wide && !m.here && m.gallery.files.isEmpty() && m.saved.isNotEmpty()) Here(m, below, false) else Pictures(m, !wide, below)
             Page.Settings -> Settings(m, below)
+            Page.Licences -> Licences(m, below)
             Page.Here -> Here(m, below, true)
         }
     }
