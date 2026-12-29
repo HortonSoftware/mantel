@@ -279,6 +279,8 @@ pub struct App {
     maybe: (isize, Instant),
     /// The game is in front and does not fill the screen, since then. For a moment that is so whenever it comes back.
     shrunk: Option<Instant>,
+    /// The game has lost the keyboard and not yet given the screen back, since then.
+    left: Option<Instant>,
     visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
@@ -445,6 +447,7 @@ impl App {
             put_off: PutOff::No,
             maybe: (0, Instant::now()),
             shrunk: None,
+            left: None,
             visible: true,
             listening: None,
             used: (String::new(), util::now()),
@@ -1941,7 +1944,21 @@ impl App {
         let front_is_game = !covered.is_empty() && (known || running);
         self.remember_game(front, fills, known, running && covered.len() == 1);
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
-        let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
+        let aside = self.st.cfg.games.step_aside;
+        let mut game = step_aside_game(aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
+        // On its way back, before it has the screen: what is over it by then throws it out again.
+        if !game && aside && !fills && wins::is_game(front) {
+            covered.extend(wins::monitor(front));
+            game = true;
+        }
+        // It keeps the screen for about a second after it has lost the keyboard, and one may be back in it by then.
+        if !game && aside && self.game && running && self.left.get_or_insert_with(Instant::now).elapsed() < LET_GO {
+            covered.clone_from(&self.covered);
+            game = true;
+            self.after(Tick::Look, 150);
+        } else {
+            self.left = None;
+        }
         if game != self.game {
             self.game = game;
             if game {
@@ -2876,6 +2893,9 @@ fn look_of(pal: &Palette, reduced: bool, solid: bool) -> Look {
     let accent = Accent([part(pal.accent.r), part(pal.accent.g), part(pal.accent.b)]);
     Look { theme: if pal.dark { look::Theme::Dark } else { look::Theme::Light }, accent, reduced_motion: reduced, transparency: !solid }
 }
+
+/// The longest the bar waits for a game to give the screen back.
+const LET_GO: Duration = Duration::from_secs(4);
 
 /// Changed screens and a game, see `App::rebuild`.
 #[derive(Clone, Copy, PartialEq)]

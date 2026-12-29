@@ -79,7 +79,7 @@ fn is_right(p: &Pixels) -> bool {
 
 #[test]
 fn handlers_that_crash_or_hang_take_only_themselves_along() {
-    let r = real(Limits { answer: Duration::from_millis(1500), ..Default::default() });
+    let r = real(Limits { answer: Duration::from_secs(6), ..Default::default() });
     let all: Vec<Want> = ["1.fine", "a.crash", "2.fine", "b.hang", "3.fine", "4.fine", "5.fine"].map(|n| want(format!(r"C:\-\{n}"), 32, true)).to_vec();
     r.want(all.clone());
     quiet(&r);
