@@ -62,7 +62,11 @@ pub fn items(e: &Engine, window: Option<&Shown>, floating: &[Shown]) -> Items {
             end.push(choice("Layout", LAYOUTS.iter().chain(&hand).map(|l| (l.1, l.2)).collect(), e.layout(&s.key).id(), Action::with("layout", what.clone())));
         }
         end.push(Part::Switch { label: "Arrange windows".into(), on, action: Action::with("toggle", what) });
-        let detail = (on && e.full(&s.key)).then(|| "Waits for the full screen program".to_string());
+        let detail = match e.hidden(&s.key) {
+            _ if on && e.full(&s.key) => Some("Waits for the full screen program".to_string()),
+            0 => None,
+            n => Some(format!("{n} floating behind the others")),
+        };
         parts.push(Part::Row(Row { id: s.name.clone(), title: called[i].clone(), detail, icon: Some(Mark::Glyph("screen".into())), parts: end, action: None, ..Row::default() }));
     }
     if let Some(w) = window {
@@ -517,7 +521,11 @@ mod tests {
         d.world = Box::new(Crowd);
         d.settle();
         d.change(|e| e.set_on("made-up-1", true));
-        let habits = |d: &Desk| serde_json::to_value(d.engine.saved()).unwrap()["habits"].clone();
+        let habits = |d: &Desk| {
+            let mut all = serde_json::to_value(d.engine.saved()).unwrap()["habits"].take();
+            all.as_array_mut().into_iter().flatten().for_each(|h| assert!(h.as_object_mut().unwrap().remove("size").is_some()));
+            all
+        };
         assert_eq!(answer(command(&mut d, "set", &json!({ "screen": "DISPLAY1", "floats": [5] })))["status"], "ok");
         assert_eq!(float(&mut d, &json!({ "window": 5, "value": "yes" })).ok(), Some(None));
         assert_eq!(habits(&d), Value::Null, "it floated already");

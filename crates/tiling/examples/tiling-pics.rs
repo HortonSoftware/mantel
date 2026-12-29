@@ -69,7 +69,7 @@ impl Set {
     }
     /// "Main and stack" with these windows in this order.
     fn main(&self, ids: &[Id]) -> Vec<(Id, Rect)> {
-        let room = Room { layout: Layout::Main, sizes: &Sizes::new(), work: self.work(), gap: self.px(8), scale: self.scale, made: None };
+        let room = Room { layout: Layout::Main, sizes: &Sizes::new(), work: self.work(), gap: self.px(8), scale: self.scale, comfort: (self.px(480), self.px(320)), made: None };
         ids.iter().copied().zip(room.arrange(&vec![(0, 0); ids.len()]).places.into_iter().flatten()).collect()
     }
     /// The place where one is let go of so that it floats.
@@ -268,7 +268,7 @@ fn main() {
         for (at, n) in counts.iter().enumerate() {
             let (x, y) = (at as i32 * (w + 20) + 10, row as i32 * (h + 20) + 10);
             window(&mut px, wide, rect(x, y, w, h), [0x40, 0x2a, 0x30]);
-            let room = Room { layout: l.0, sizes: &none, work: rect(0, 48, w * k, h * k - 48), gap: 8, scale: 1.0, made: None };
+            let room = Room { layout: l.0, sizes: &none, work: rect(0, 48, w * k, h * k - 48), gap: 8, scale: 1.0, comfort: (0, 0), made: None };
             for (i, r) in room.arrange(&vec![(0, 0); *n]).places.into_iter().flatten().enumerate() {
                 window(&mut px, wide, rect(x + r.x / k, y + r.y / k, r.w / k, r.h / k), colors[i]);
             }

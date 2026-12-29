@@ -1,4 +1,4 @@
-# Windows that open floating although nobody has said so: they are small, short-lived, or bad at any size but their own. The person may
+# Windows that open floating although nobody has said so: they are small, mostly open for a moment only, or bad at any size but their own. The person may
 # arrange them all the same, and then Mantel remembers that. One window for each line; what is said about it is separated by tabs, and all of
 # it has to be so. exe: the program without its ending, in small letters. class: = the same, ^ begins with it, * has it in it.
 #
@@ -9,9 +9,11 @@ exe=mspaint
 exe=taskmgr
 exe=systemsettings
 exe=steam
+exe=steamwebhelper
 exe=epicgameslauncher
 exe=riotclientservices
 exe=riotclientux
+exe=riot client
 exe=leagueclientux
 exe=battle.net
 

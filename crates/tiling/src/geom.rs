@@ -40,6 +40,11 @@ impl Rect {
     fn over(a: (i32, i32), b: (i32, i32)) -> i32 {
         a.1.min(b.1) - a.0.max(b.0)
     }
+    /// The part of it that another one lies over, in pixels.
+    pub fn common(&self, o: &Rect) -> i64 {
+        let of = |a, b| i64::from(Rect::over(a, b).max(0));
+        of((self.x, self.right()), (o.x, o.right())) * of((self.y, self.bottom()), (o.y, o.bottom()))
+    }
     /// Whether two others on one side of this one, the first of which is its neighbour, are both right beside it.
     pub fn as_near(&self, a: &Rect, b: &Rect, way: Way) -> bool {
         let (d, common) = match way {

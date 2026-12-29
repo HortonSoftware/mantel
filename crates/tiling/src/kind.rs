@@ -147,6 +147,7 @@ mod tests {
     }
     #[test]
     fn some_windows_are_better_not_arranged() {
+        assert!(shy("steamwebhelper", "SDL_app"), "the windows of Steam are not those of steam.exe");
         assert!(shy("mspaint", "MSPaintApp") && shy("calculatorapp", "ApplicationFrameWindow"), "by the program alone");
         // All of it has to be so.
         assert!(shy("explorer", "CabinetWClass") && !shy("explorer", "Other") && !shy("other", "CabinetWClass"));

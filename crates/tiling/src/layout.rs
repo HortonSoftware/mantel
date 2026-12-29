@@ -54,7 +54,14 @@ const FLOOR: (f32, f32) = (160.0, 90.0);
 
 enum Node {
     Leaf(usize),
-    Split { across: bool, key: String, shares: Vec<f64>, kids: Vec<Node> },
+    /// `own`: the person has given these shares, and not the layout.
+    Split {
+        across: bool,
+        own: bool,
+        key: String,
+        shares: Vec<f64>,
+        kids: Vec<Node>,
+    },
 }
 
 struct Maker<'a> {
@@ -69,8 +76,8 @@ impl Maker<'_> {
             return kids.into_iter().next().unwrap_or(Node::Leaf(0));
         }
         let key = format!("{}{at}/{}", self.layout.id(), kids.len());
-        let shares = self.sizes.get(&key).filter(|s| s.len() == kids.len() && fit(s)).cloned().unwrap_or_else(|| shares.to_vec());
-        Node::Split { across: across != self.tall, key, shares, kids }
+        let own = self.sizes.get(&key).filter(|s| s.len() == kids.len() && fit(s));
+        Node::Split { across: across != self.tall, own: own.is_some(), key, shares: own.cloned().unwrap_or_else(|| shares.to_vec()), kids }
     }
     fn even(&self, across: bool, at: &str, kids: Vec<Node>) -> Node {
         self.split(across, at, &vec![1.0; kids.len()], kids)
@@ -113,7 +120,7 @@ impl Maker<'_> {
 fn relabel(n: Node, kept: &[usize]) -> Node {
     match n {
         Node::Leaf(i) => Node::Leaf(kept[i]),
-        Node::Split { across, key, shares, kids } => Node::Split { across, key, shares, kids: kids.into_iter().map(|k| relabel(k, kept)).collect() },
+        Node::Split { across, own, key, shares, kids } => Node::Split { across, own, key, shares, kids: kids.into_iter().map(|k| relabel(k, kept)).collect() },
     }
 }
 /// What is to be seen of a tree that was made by hand. The key of a split is its path in there.
@@ -126,7 +133,7 @@ fn of_hand(t: &Tree, ids: &[Id], kept: &[usize], path: &str) -> Option<Node> {
             if kids.len() < 2 {
                 return kids.pop();
             }
-            Some(Node::Split { across: *across, key: path.into(), shares, kids })
+            Some(Node::Split { across: *across, own: true, key: path.into(), shares, kids })
         }
     }
 }
@@ -134,12 +141,19 @@ fn of_hand(t: &Tree, ids: &[Id], kept: &[usize], path: &str) -> Option<Node> {
 pub fn path(key: &str) -> Vec<usize> {
     key.split('.').filter_map(|k| k.parse().ok()).collect()
 }
-/// The other way round: a layout as somebody could have made it by hand.
-fn to_hand(n: &Node, ids: &[Id]) -> Tree {
+/// The other way round: a layout as somebody could have made it by hand, with the shares that it really has.
+fn to_hand(n: &Node, ids: &[Id], laid: &Laid) -> Tree {
     match n {
         Node::Leaf(i) => Tree::Window(ids[*i]),
-        Node::Split { across, shares, kids, .. } => Tree::Split { across: *across, parts: shares.iter().copied().zip(kids.iter().map(|k| to_hand(k, ids))).collect() },
+        Node::Split { across, key, shares, kids, .. } => {
+            let shares = laid.splits.get(key).filter(|s| s.eased).map_or_else(|| shares.clone(), |s| parts(&s.lengths));
+            Tree::Split { across: *across, parts: shares.into_iter().zip(kids.iter().map(|k| to_hand(k, ids, laid))).collect() }
+        }
     }
+}
+fn parts(lengths: &[i32]) -> Vec<f64> {
+    let sum: i32 = lengths.iter().sum();
+    lengths.iter().map(|l| f64::from(*l) / f64::from(sum.max(1))).collect()
 }
 /// Whether both have the same rows and columns. Then `out` says which window is which.
 fn alike(n: &Node, t: &Tree, out: &mut [Id]) -> bool {
@@ -173,6 +187,8 @@ pub struct Room<'a> {
     /// Between two windows and to the edges, in pixels.
     pub gap: i32,
     pub scale: f32,
+    /// So much every window gets where the layout decides and there is enough for all, in pixels. What the person has given counts before it.
+    pub comfort: (i32, i32),
     /// What was made by hand, and the windows in the order in which they are asked for. It counts instead of `layout` and `sizes`.
     pub made: Option<(&'a Tree, &'a [Id])>,
 }
@@ -185,8 +201,15 @@ pub struct Arranged {
 
 struct Laid {
     rects: Vec<Rect>,
-    /// How long the parts of each split are, and how short they may be.
-    splits: BTreeMap<String, (Vec<i32>, Vec<i32>)>,
+    splits: BTreeMap<String, Cut>,
+}
+#[derive(Clone)]
+struct Cut {
+    /// How long the parts are, and how short they may be.
+    lengths: Vec<i32>,
+    mins: Vec<i32>,
+    /// Not as the shares have it, so that nobody has too little.
+    eased: bool,
 }
 
 impl Room<'_> {
@@ -209,7 +232,7 @@ impl Room<'_> {
     }
     /// The layout with these windows, as if it had been made by hand.
     pub fn by_hand(&self, ids: &[Id]) -> Option<Tree> {
-        self.tree(&(0..ids.len()).collect::<Vec<_>>()).map(|n| to_hand(&n, ids))
+        self.tree(&(0..ids.len()).collect::<Vec<_>>()).map(|n| to_hand(&n, ids, &self.laid(&n, &vec![(0, 0); ids.len()], false)))
     }
     /// The order in which this layout has these windows just there. None: it cannot.
     pub fn order_of(&self, t: &Tree) -> Option<Vec<Id>> {
@@ -217,16 +240,16 @@ impl Room<'_> {
         let n = self.tree(&(0..out.len()).collect::<Vec<_>>())?;
         alike(&n, t, &mut out).then_some(out)
     }
-    fn floor(&self, l: (i32, i32)) -> (i32, i32) {
-        (l.0.max((FLOOR.0 * self.scale) as i32), l.1.max((FLOOR.1 * self.scale) as i32))
+    fn floor(&self) -> (i32, i32) {
+        ((FLOOR.0 * self.scale) as i32, (FLOOR.1 * self.scale) as i32)
     }
-    /// The least that a part needs.
-    fn least(&self, n: &Node, least: &[(i32, i32)]) -> (i32, i32) {
+    /// The least that a part needs, if nobody gets less than `floor`.
+    fn least(&self, n: &Node, least: &[(i32, i32)], floor: (i32, i32)) -> (i32, i32) {
         match n {
-            Node::Leaf(i) => self.floor(least[*i]),
+            Node::Leaf(i) => (least[*i].0.max(floor.0), least[*i].1.max(floor.1)),
             Node::Split { across, kids, .. } => {
                 let gaps = self.gap * (kids.len() as i32 - 1);
-                let all = kids.iter().map(|k| self.least(k, least));
+                let all = kids.iter().map(|k| self.least(k, least, floor));
                 let (sum, most) = all.fold(((0, 0), (0, 0)), |(s, m), (w, h)| ((s.0 + w, s.1 + h), (m.0.max(w), m.1.max(h))));
                 if *across {
                     (sum.0 + gaps, most.1)
@@ -237,28 +260,31 @@ impl Room<'_> {
         }
     }
     fn fits(&self, kept: &[usize], least: &[(i32, i32)]) -> bool {
-        let (a, need) = (self.area(), self.tree(kept).map_or((0, 0), |t| self.least(&t, least)));
+        let (a, need) = (self.area(), self.tree(kept).map_or((0, 0), |t| self.least(&t, least, self.floor())));
         need.0 <= a.w && need.1 <= a.h
     }
-    fn lay(&self, n: &Node, a: Rect, least: &[(i32, i32)], out: &mut Laid) {
+    /// `ease`: also where the person has given the shares, everybody gets enough.
+    fn lay(&self, n: &Node, a: Rect, least: &[(i32, i32)], ease: bool, out: &mut Laid) {
         match n {
             Node::Leaf(i) => out.rects[*i] = a,
-            Node::Split { across, key, shares, kids } => {
-                let mins: Vec<i32> = kids.iter().map(|k| self.least(k, least)).map(|l| if *across { l.0 } else { l.1 }).collect();
+            Node::Split { across, own, key, shares, kids } => {
+                let mins = |floor| kids.iter().map(|k| self.least(k, least, floor)).map(|l| if *across { l.0 } else { l.1 }).collect::<Vec<i32>>();
                 let total = if *across { a.w } else { a.h } - self.gap * (kids.len() as i32 - 1);
-                let lengths = share(total, shares, &mins);
+                let (floor, plain) = (self.floor(), share(total, shares, &mins(self.floor())));
+                let more = mins((self.comfort.0.max(floor.0), self.comfort.1.max(floor.1)));
+                let lengths = if (ease || !own) && more.iter().sum::<i32>() <= total { share(total, shares, &more) } else { plain.clone() };
                 let mut at = if *across { a.x } else { a.y };
                 for (k, l) in kids.iter().zip(&lengths) {
-                    self.lay(k, if *across { Rect { x: at, w: *l, ..a } } else { Rect { y: at, h: *l, ..a } }, least, out);
+                    self.lay(k, if *across { Rect { x: at, w: *l, ..a } } else { Rect { y: at, h: *l, ..a } }, least, ease, out);
                     at += l + self.gap;
                 }
-                out.splits.insert(key.clone(), (lengths, mins));
+                out.splits.insert(key.clone(), Cut { eased: lengths != plain, lengths, mins: mins(floor) });
             }
         }
     }
-    fn laid(&self, tree: &Node, least: &[(i32, i32)]) -> Laid {
+    fn laid(&self, tree: &Node, least: &[(i32, i32)], ease: bool) -> Laid {
         let mut out = Laid { rects: vec![Rect::default(); least.len()], splits: BTreeMap::new() };
-        self.lay(tree, self.area(), least, &mut out);
+        self.lay(tree, self.area(), least, ease, &mut out);
         out
     }
 
@@ -267,7 +293,7 @@ impl Room<'_> {
         let mut places = vec![None; least.len()];
         let kept = self.kept(least);
         if let Some(t) = self.tree(&kept) {
-            let laid = self.laid(&t, least);
+            let laid = self.laid(&t, least, false);
             kept.iter().for_each(|i| places[*i] = Some(laid.rects[*i]));
         }
         Arranged { places }
@@ -284,24 +310,31 @@ impl Room<'_> {
         kept
     }
 
+    /// Of the shares that the person has given those that leave somebody too little, just so far that it is enough. Empty: there are none,
+    /// or there is not enough for all.
+    pub fn eased(&self, least: &[(i32, i32)]) -> Sizes {
+        let Some(tree) = self.tree(&self.kept(least)) else { return Sizes::new() };
+        let own = |key: &String| self.made.is_some() || self.sizes.contains_key(key);
+        self.laid(&tree, least, true).splits.into_iter().filter(|(key, s)| s.eased && own(key)).map(|(key, s)| (key, parts(&s.lengths))).collect()
+    }
+
     /// The sizes once an edge of window `i` has been dragged: how far its left, top, right and bottom edge went. An edge without
     /// anything behind it stays. Of what was made by hand only those splits that change. None: nothing changes.
     pub fn dragged(&self, least: &[(i32, i32)], i: usize, by: [i32; 4]) -> Option<Sizes> {
         let kept = self.kept(least);
         let tree = self.tree(&kept).filter(|_| kept.contains(&i))?;
-        let (laid, mut sizes, mut any) = (self.laid(&tree, least), if self.made.is_some() { Sizes::new() } else { self.sizes.clone() }, false);
+        let (laid, mut sizes, mut any) = (self.laid(&tree, least, false), if self.made.is_some() { Sizes::new() } else { self.sizes.clone() }, false);
         for (edge, d) in by.into_iter().enumerate().filter(|(_, d)| *d != 0) {
             let (across, after) = (edge % 2 == 0, edge >= 2);
             let Some((key, k)) = behind(&tree, i, across, after) else { continue };
-            let (mut lengths, mins) = laid.splits[&key].clone();
+            let Cut { mut lengths, mins, .. } = laid.splits[&key].clone();
             // The part before the edge, the one after it, and how far it can go.
             let (a, b) = if after { (k, k + 1) } else { (k - 1, k) };
             let d = d.max(mins[a] - lengths[a]).min(lengths[b] - mins[b]);
             if d != 0 {
                 lengths[a] += d;
                 lengths[b] -= d;
-                let sum: i32 = lengths.iter().sum();
-                sizes.insert(key, lengths.iter().map(|l| f64::from(*l) / f64::from(sum)).collect());
+                sizes.insert(key, parts(&lengths));
                 any = true;
             }
         }
@@ -362,7 +395,7 @@ mod tests {
     const ALL: [Layout; 5] = [Layout::Columns, Layout::Main, Layout::Middle, Layout::Grid, Layout::Spiral];
 
     fn room<'a>(layout: Layout, sizes: &'a Sizes, work: Rect) -> Room<'a> {
-        Room { layout, sizes, work, gap: 8, scale: 1.0, made: None }
+        Room { layout, sizes, work, gap: 8, scale: 1.0, comfort: (0, 0), made: None }
     }
     fn places(r: &Room, n: usize) -> Vec<Rect> {
         r.arrange(&vec![(0, 0); n]).places.into_iter().map(|p| p.expect("there is room")).collect()
@@ -452,6 +485,26 @@ mod tests {
         // Not over the least size of the other.
         let sizes = r.dragged(&[(0, 0), (0, 0), (600, 0), (0, 0)], 1, [0, 0, 5000, 0]).unwrap();
         assert_eq!(room(Layout::Columns, &sizes, WIDE).arrange(&least).places[2].unwrap().w, 600);
+    }
+    #[test]
+    fn everybody_has_enough_unless_the_person_wants_it_otherwise() {
+        // A small laptop at 125 percent.
+        let (none, work) = (Sizes::new(), rect(0, 60, 1366, 708));
+        let of = |sizes| Room { gap: 10, scale: 1.25, comfort: (600, 400), ..room(Layout::Main, sizes, work) };
+        let widths = |r: &Room, n: usize| places(r, n).iter().map(|p| p.w).collect::<Vec<_>>();
+        assert_eq!(widths(&of(&none), 2), [736, 600]);
+        is_whole(&of(&none), &places(&of(&none), 2));
+        // By hand it lies the same, also as the start of something else.
+        let (t, ids) = (of(&none).by_hand(&[1, 2]).unwrap(), [1, 2]);
+        assert_eq!(widths(&Room { made: Some((&t, &ids)), ..of(&none) }, 2), [736, 600]);
+        // What was dragged stays, and is only changed as far as it has to be.
+        let sizes = of(&none).dragged(&[(0, 0); 2], 0, [0, 0, 200, 0]).unwrap();
+        assert_eq!(widths(&of(&sizes), 2), [936, 400]);
+        let eased = of(&sizes).eased(&[(0, 0); 2]);
+        assert_eq!(widths(&of(&eased), 2), [736, 600]);
+        assert!(of(&none).eased(&[(0, 0); 2]).is_empty());
+        // Not enough for all: as the layout has it.
+        assert_eq!(widths(&Room { comfort: (700, 400), ..of(&none) }, 2), [802, 534]);
     }
     #[test]
     fn a_corner_moves_the_splits_around_it() {
