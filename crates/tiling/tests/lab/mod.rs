@@ -1,9 +1,12 @@
 //! A desktop that nobody sees, and on it windows of another program of ours. Nothing in here reaches the desktop of the person: windows of
 //! one desktop can neither be seen nor listed from another.
+use mantel_protocol::look::{Accent, Look, Theme};
+use mantel_tiling::bubble::CLASS;
 use mantel_tiling::desk::{Desk, Door};
 use mantel_tiling::engine::{Hand, Id, Screen, Step, View, Wants};
 use mantel_tiling::geom::{rect, Rect};
 use mantel_tiling::layout::Layout;
+use mantel_tiling::scene::{Role, Scene};
 use mantel_tiling::store::Store;
 use mantel_tiling::world::{Real, World};
 use std::collections::HashSet;
@@ -414,12 +417,17 @@ impl Lab {
     pub fn floating(&self) -> Vec<Win> {
         self.ask(|d| d.engine.floating()).into_iter().map(Win).collect()
     }
-    pub fn shown(&self) -> Option<Rect> {
-        self.ask(|d| d.shown)
+    /// What is shown for the window in hand.
+    pub fn scene(&self) -> Option<Scene> {
+        self.ask(|d| d.scene.clone())
     }
-    /// The place on another screen for the one that it changes places with.
-    pub fn other(&self) -> Option<Rect> {
-        self.ask(|d| d.other)
+    /// Its place in there.
+    pub fn shown(&self) -> Option<Rect> {
+        self.scene()?.on[0].spots.iter().find(|s| s.role == Role::Hand).map(|s| s.place)
+    }
+    /// That of any window, on whichever screen.
+    pub fn spot(&self, w: Win) -> Option<Rect> {
+        self.scene()?.on.iter().flat_map(|o| &o.spots).find(|s| s.id == w.0).map(|s| s.place)
     }
     /// Until these stand beside each other from edge to edge, with the gap that is set.
     pub fn columns(&self, what: &str, all: &[Win]) {
@@ -447,24 +455,33 @@ impl Drop for Lab {
 }
 /// The window of the preview, if it can be seen: its style, and the window right above it.
 pub fn bubble() -> Option<(WINDOW_EX_STYLE, Rect, Win)> {
-    // SAFETY: the name lives through the call.
+    // SAFETY: no pointers.
     unsafe {
-        let h = FindWindowW(&HSTRING::from(mantel_tiling::bubble::CLASS), None).ok().filter(|h| IsWindowVisible(*h).as_bool())?;
-        Some((WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32), Win(h.0 as Id).outer(), Win(GetWindow(h, GW_HWNDPREV).ok()?.0 as Id)))
+        let w = *seen(CLASS).first()?;
+        Some((WINDOW_EX_STYLE(GetWindowLongPtrW(w.h(), GWL_EXSTYLE) as u32), w.outer(), Win(GetWindow(w.h(), GW_HWNDPREV).ok()?.0 as Id)))
     }
 }
 /// Where all of them are that can be seen.
 pub fn bubbles() -> Vec<Rect> {
-    let (name, mut last, mut n) = (HSTRING::from(mantel_tiling::bubble::CLASS), None, vec![]);
-    // SAFETY: the name lives through the call.
-    while let Ok(h) = unsafe { FindWindowExW(None, last, &name, None) } {
-        // SAFETY: no pointers.
-        if unsafe { IsWindowVisible(h) }.as_bool() {
-            n.push(Win(h.0 as Id).outer());
+    seen(CLASS).into_iter().map(Win::outer).collect()
+}
+/// The windows of this class that can be seen.
+pub fn seen(class: &str) -> Vec<Win> {
+    let (name, mut last, mut n) = (HSTRING::from(class), None, vec![]);
+    // SAFETY: the name lives through the calls.
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, last, &name, None) {
+            if IsWindowVisible(h).as_bool() {
+                n.push(Win(h.0 as Id));
+            }
+            last = Some(h);
         }
-        last = Some(h);
     }
     n
+}
+/// So that what is shown does not depend on the settings of this PC.
+pub fn look(moves: bool) -> Look {
+    Look { theme: Theme::Dark, accent: Accent([0x4c, 0x8d, 0xff]), reduced_motion: !moves, transparency: true }
 }
 pub fn folder(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("mantel-tiling-{name}-{}", std::process::id()))

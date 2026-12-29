@@ -4,6 +4,7 @@ use lab::*;
 use mantel_protocol::message::ItemRef;
 use mantel_protocol::pipe::{Listener, PipeName};
 use mantel_protocol::*;
+use mantel_tiling::bubble::ABOVE;
 use mantel_tiling::geom::{rect, Rect, Way};
 use mantel_tiling::layout::Layout;
 use std::process::{Child, Command, Stdio};
@@ -123,19 +124,20 @@ fn hidden_new_windows_join_and_float_once_they_are_let_go_of_for_that() {
     }
     let mut p = Program::start();
     let l = Lab::today("join");
+    l.ask(|d| d.look = Some(look(true)));
     let (work, gap) = (l.screen.work, (8.0 * l.screen.scale).round() as i32);
     // Large enough on every screen not to be one of the small ones, which float.
     let mut open = |x: i32| p.window("plain", x, 100, 1000, 760);
     let a = open(100);
     l.on(true);
     l.columns("the first one has the screen", &[a]);
-    assert!(l.ask(|d| d.arrived.clone()).is_empty(), "it was there already");
+    assert!(seen(ABOVE).is_empty(), "it was there already");
     let b = open(300);
+    wait("it glides there", || seen(ABOVE).iter().map(|w| w.outer()).eq([Rect { h: work.h - 1, ..work }]));
     wait("beside it", || a.seen().right() + gap == b.seen().x && b.seen().right() == work.right() - gap);
     let main = a.seen();
     assert!(main.w > b.seen().w);
-    let new = l.ask(|d| d.arrived.clone());
-    assert_eq!(new.iter().map(|n| (Win(n.id), n.to, n.work)).collect::<Vec<_>>(), [(b, b.seen(), work)]);
+    wait("the shape has gone", || seen(ABOVE).is_empty());
     let c = open(500);
     wait("under the second one", || c.seen().y == b.seen().bottom() + gap && c.seen().bottom() == work.bottom() - gap);
     assert_eq!((l.order(), a.seen(), l.floating()), (vec![a, b, c], main, vec![]));
@@ -150,12 +152,14 @@ fn hidden_new_windows_join_and_float_once_they_are_let_go_of_for_that() {
     c.hold();
     l.pointer.go(out);
     c.put(Rect { x: out.0 - 200, y: out.1 - 10, ..c.outer() });
-    wait("where it will float", || l.ask(|d| d.scene.as_ref().and_then(|s| s.on[0].out)).is_some_and(|o| o.hot));
-    let said = l.shown();
+    wait("where it will float", || l.scene().and_then(|s| s.on[0].out).is_some_and(|o| o.hot));
+    let all = [a, b, c].map(|w| l.spot(w));
+    let pill = l.scene().unwrap().on[0].out.unwrap().place;
+    wait("the place for that", || matches!(seen(ABOVE)[..], [w] if w.outer().covers(&pill) && !w.outer().covers(&work)));
     c.drop();
     l.columns("the other two", &[a, b]);
     wait("in the middle", || c.outer() == own.centred(&work));
-    assert_eq!((Some(c.seen()), l.floating()), (said, vec![c]));
+    assert_eq!(([a, b, c].map(|w| Some(w.seen())), l.floating()), (all, vec![c]), "all are where they were shown");
     // And so does the next one of its program, where it was opened.
     let d = open(700);
     let there = d.outer();
@@ -164,7 +168,7 @@ fn hidden_new_windows_join_and_float_once_they_are_let_go_of_for_that() {
     assert_eq!((d.outer(), l.order()), (there, vec![a, b]));
     d.close();
     wait("it is closed", || l.floating() == [c]);
-    wait("nothing is shown any more", || bubble().is_none());
+    wait("nothing is shown any more", || bubble().is_none() && seen(ABOVE).is_empty());
     let was = [a, b].map(Win::outer);
 
     // Held over the left part of the second one, and over its middle.
@@ -181,8 +185,8 @@ fn hidden_new_windows_join_and_float_once_they_are_let_go_of_for_that() {
     assert_eq!([a, b].map(Win::outer), was, "nothing moves yet");
     l.pointer.go(at(0.5));
     c.put(over(at(0.5)));
-    wait("nothing would happen", || l.shown().is_none());
-    wait("it has faded", || bubble().is_none());
+    wait("nothing would happen, and it shows where something would", || l.scene().is_some_and(|s| s.on[0].spots.is_empty() && !s.on[0].hints.is_empty()));
+    assert!(bubble().is_some());
     l.pointer.go(at(0.1));
     c.put(over(at(0.1)));
     wait("the preview again", || l.shown().is_some());
@@ -351,7 +355,7 @@ fn hidden_windows_change_places_between_screens() {
     b.hold();
     l.pointer.go(mid);
     b.put(over(mid));
-    wait("both places", || (l.shown(), l.other()) == (Some(there), Some(own)));
+    wait("both places", || (l.spot(b), l.spot(c)) == (Some(there), Some(own)));
     let on = |s: &mantel_tiling::engine::Screen| bubbles().iter().filter(|r| (r.x, r.y, r.w) == (s.work.x, s.work.y, s.work.w)).count();
     wait("and a window on each screen", || (on(&far), on(&l.screen)) == (1, 1));
     assert_eq!((a.seen().right() < own.x, c.seen()), (true, there), "nothing moves yet");
@@ -359,10 +363,11 @@ fn hidden_windows_change_places_between_screens() {
     let edge = (there.x + 60, mid.1);
     l.pointer.go(edge);
     b.put(over(edge));
-    wait("only one", || l.other().is_none() && l.shown().is_some_and(|s| s.w < there.w) && bubbles().len() == 1);
+    let narrow = |w: Win| l.spot(w).is_some_and(|s| s.w < there.w && far.work.covers(&s));
+    wait("both there, and the first one closes up", || narrow(b) && narrow(c) && l.spot(a).is_some_and(|s| s.w > a.seen().w) && bubbles().len() == 2);
     l.pointer.go(mid);
     b.put(over(mid));
-    wait("both again", || l.other().is_some() && bubbles().len() == 2);
+    wait("both again", || (l.spot(b), l.spot(c)) == (Some(there), Some(own)) && bubbles().len() == 2);
     b.drop();
     wait("they have changed places", || (b.seen(), c.seen()) == (there, own));
     l.columns("the other one is here", &[a, c]);

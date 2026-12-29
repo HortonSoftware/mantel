@@ -36,22 +36,24 @@ Win and the arrows are as always for a window that floats.
 
 ## With the mouse
 
-While a window is dragged by its title, a tinted shape shows the place it will get. No shape: it stays where it is dropped, and floats.
+While a window is dragged by its title, one sees how the screen will be if it is let go of now: its own place strongly tinted, with the icon of the app, the others that move as an outline with theirs, and those that stay as a faint line. If another screen changes too, it shows that as well. Where nothing would happen, faint strips show the parts of the window under the pointer where something would. No place is shown: it stays where it is dropped, and floats.
 
-- At the bottom in the middle of the screen is a place, 220 x 48 pixels, to let go of an arranged window so that it floats. It goes to the middle of the screen, as large as it was before it was arranged. This place comes before all others.
+- At the bottom in the middle of the screen is a place with the word Float, 220 x 48 pixels, to let go of an arranged window so that it floats. It goes to the middle of the screen, as large as it was before it was arranged. This place comes before all others.
 - Near an edge of a window it goes to that side of it: beside it, above it or below it. The nearest edge counts. Near is a quarter of the width at the sides, 240 pixels at most, a quarter of the height above, 120 at most, and a third of it below, 320 at most, all before scaling. Below there is more room because a window hangs from the pointer by its title. It is the same for one that floats.
-- In the middle an arranged window changes places with the one that is there, also if it comes from another screen. Then a second shape on that screen shows where the other one will go; if that is maximised, it becomes ordinary and goes there. A floating one can be moved about freely there: nothing happens.
+- In the middle an arranged window changes places with the one that is there, also if it comes from another screen. Then that screen shows where the other one will go; if that is maximised, it becomes ordinary and goes there. A floating one can be moved about freely there: nothing happens.
 - If one of the two has no room in the place of the other, or a program covers the whole screen that it comes from, there is room made instead, on that side of the window where the pointer is.
 - Within 32 pixels of the left or right edge of a screen it becomes a column with the full height, also where there is a stack. On a high screen that is the upper and lower edge, and a row.
-- The zone from before still counts for 12 pixels beyond its border, so that the shape does not flicker.
+- The zone from before still counts for 12 pixels beyond its border, so that nothing flickers.
 - Nobody has to go for a window that is dropped. If there is no room for it on that side, two arranged ones of the same screen change places. A floating one goes on floating, and one from another screen floats there.
 - On an empty screen a floating window is arranged in the outer thirds.
 - With Shift it is the other way round: an arranged one floats where it is dropped, and a floating one stays floating anywhere. One of a program that always floats is arranged only with Shift.
 - Esc, or back where it was: nothing changes.
-- What was shown last counts, also if Shift goes up together with the button. A tab that is pulled out of a window gets its shape as soon as it is known; dropped before that, it floats.
+- What was shown last counts, also if Shift goes up together with the button. A tab that is pulled out of a window gets its place as soon as it is known; dropped before that, it floats.
 - A dragged edge changes both sides when it is let go.
 
 The snap areas of Windows can still show up. On an arranged screen our place counts in the end, and no setting of Windows is touched.
+
+A new window that joins is put into its place at once, and for half a second a shape with its icon glides there from where it was opened. Four at most at a time, and none when a screen is switched on, when the module starts, during a program over the whole screen, or if animations are off in Windows.
 
 ## Which windows
 
@@ -80,11 +82,11 @@ The panel shows the active window as arranged, floating, or always floating. The
 - `layout`: every layout is a tree of rows and columns. `tree`: the one that was made by hand, with handles at its ends. `engine`: what has to be done, from a picture of the desktop. Both know only numbers, and have the tests.
 - `world`: all that talks to Windows. `desk`: the one thread. It hears of changes through `SetWinEventHook`, out of context, and only while something is arranged. Movements are heard only from the threads of arranged windows, so the pointer wakes nobody.
 - `Engine::landing` decides what comes of a drop. The preview and the drop both ask it. `Engine::scene` says from that where all windows of the screen are then (`scene`), and a test with 4000 made-up desktops compares it with what happens, stacks in stacks too.
-- `Engine::arrivals` has the new windows that got a place with the last steps, and where they were opened.
+- `Engine::arrivals` has the new windows that got a place with the last steps, and where they were opened. The desk hands them on once the windows have been told to go.
 - An app of the Store comes into its frame a little later, so a new window without a name waits up to 0.7 seconds.
-- `bubble`: the shape, and the second one if two windows change places between screens. Each is a window of its own, on a thread for both, right below the one in hand, that lets clicks through and is left out of screen captures. During a drag the thread of the dragged window is heard as well. If its program hangs, the shape goes after a second.
+- `bubble`: what is to be seen, from the `Scene` of `scene`. One window for each screen right below the one in hand, one above all for the spot where a window floats again, and one for each new window that glides to its place, for half a second. They let clicks through and are left out of screen captures. All are on a thread of their own, which is there while something is arranged. It also looks for the icons (`icons`), with little patience: a program that hangs has none. `stage` is what is drawn in them. During a drag the thread of the dragged window is heard as well. If its program hangs, the shapes go after a second.
 - `keys`: Win and the arrows. A low-level hook, because Explorer has registered these keys. It is there only while a window is arranged, keeps only these keys and only over an arranged window, and is here and not in Core because only this module knows which windows those are. If it misses one, what Windows did is understood as above, and the hook is renewed.
-- Windows are moved all at once with `DeferWindowPos` and `SWP_ASYNCWINDOWPOS`, so one that hangs holds nobody up. They jump and do not glide: many programs paint too slowly for that.
+- Windows are moved all at once with `DeferWindowPos` and `SWP_ASYNCWINDOWPOS`, so one that hangs holds nobody up. They jump, and only the shape of a new one glides: many programs paint too slowly for that.
 - Corners: `DWMWA_WINDOW_CORNER_PREFERENCE`. Windows gives none to maximised and snapped windows, so these are made ordinary first.
 - If a screen goes, its windows join another one, or are as large as before if nobody arranges anything there. They return with it.
 - If the module ends, the windows stay where they are. Where they were before is in its folder, with handles and without titles, so after a crash off still puts them back.
@@ -104,4 +106,4 @@ The panel shows the active window as arranged, floating, or always floating. The
 
 ## Tests
 
-`hidden_*` in `tests/desktop.rs` run on a desktop of their own that nobody sees, with windows of a second program. `cargo run -p mantel-tiling --example tiling-pics` draws the layouts, the panel and the preview.
+`hidden_*` in `tests/desktop.rs` and `tests/bubble.rs` run on a desktop of their own that nobody sees, with windows of a second program. `cargo run -p mantel-tiling --example tiling-pics` draws the layouts, the panel, and what is to be seen during a drag.

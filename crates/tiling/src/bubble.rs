@@ -1,18 +1,21 @@
-//! The place that a dragged window will have, as a shape of tinted glass. It lies right below that window, lets every click through, never
-//! becomes active, and is on no picture of the screen. If two windows change places between screens, there is a second one for the other.
-//! They have a thread of their own, so that drawing never holds up the desk.
+//! Shows the [`Scene`] of a drag. Each screen has a window for it right below the one in hand, so that nothing of it lies over what the
+//! person holds. Only the spot to let go of a window so that it floats lies above all, or the one in hand would hide it. A new window
+//! that gets its place has a window for its shape as well, for half a second. They all let every click through, never become active, and
+//! are on no picture of the screen. They have a thread of their own, so that drawing never holds up the desk, and neither does looking for icons.
 use crate::engine::Id;
 use crate::geom::Rect;
-use mantel_kit::compose::{self, Backdrop, Gfx, Glass, GlassStyle, Painter};
-use mantel_kit::motion::Spring;
-use mantel_kit::shapes::color::{Color, Palette};
+use crate::icons;
+use crate::scene::{Arrival, On, Out, Scene};
+use crate::stage::{Pill, Skin, Stage, ARRIVAL, ICON, MARGIN};
+use mantel_kit::compose::{Bitmap, Gfx};
 use mantel_kit::system::{prepare_thread, System};
-use mantel_kit::{Corner, Move, Tokens};
 use mantel_protocol::look::Look;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -21,57 +24,21 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::UI::Composition::ContainerVisual;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 
+/// The windows below the one in hand.
 pub const CLASS: &str = "Mantel.Tiling.Preview";
+/// Those above everything.
+pub const ABOVE: &str = "Mantel.Tiling.Above";
+/// More at once would be a firework.
+const MOST: usize = 4;
 
-/// How it looks. Whoever drags wants to see what lies below, so there is only a tint and no blur.
-#[derive(Clone, Copy, Debug)]
-pub struct Skin {
-    palette: Palette,
-    line: Color,
-    /// Before scaling, as the corner.
-    width: f32,
-    corner: f32,
-    glide: Option<Spring>,
-    time: Duration,
-}
-impl Skin {
-    /// `glass`: "Transparency effects" is on.
-    pub fn new(t: &Tokens, glass: bool) -> Skin {
-        let (dark, c) = (t.palette.dark, t.palette.accent);
-        let (fill, line, width) = match t.contrast {
-            Some(c) => ((c.highlight.alpha(0.3), c.highlight.alpha(0.3)), c.highlight, 3.0),
-            None => {
-                let more = if glass { 0.0 } else { 0.2 };
-                let light = c.mix(Color::WHITE, if dark { 0.45 } else { 0.6 });
-                ((light.alpha(0.42 + more), c.alpha(0.26 + more)), c.mix(Color::WHITE, if dark { 0.35 } else { 0.0 }).alpha(0.95), 2.0)
-            }
-        };
-        let palette = Palette { tint: fill, rim: line.alpha(0.0), ..t.palette };
-        Skin { palette, line, width, corner: t.corner(Corner::Card), glide: t.spring(Move::Glide), time: t.time(Move::Popup) }
-    }
-    /// The same in a picture.
-    pub fn draw(&self, p: &Painter, r: mantel_kit::shapes::Rect) {
-        let i = self.width / 2.0;
-        p.fill_gradient(r, self.corner, &[(0.0, self.palette.tint.0), (1.0, self.palette.tint.1)], false);
-        p.stroke(r.inset(i, i), self.corner - i, self.width, self.line);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shown {
-    pub place: Rect,
-    /// Without the bar.
-    pub work: Rect,
-    pub scale: f32,
-    pub below: Id,
-}
 enum Ask {
-    /// A drag begins, and the bar looks like this now.
+    /// The bar looks like this now. Before a drag, and before windows arrive.
     Look(Option<Look>),
-    /// For the window in hand, and on another screen for the one that it changes places with.
-    Show([Option<Shown>; 2]),
+    Scene(Option<Scene>),
+    Arrive(Arrival),
     End,
 }
 
@@ -79,14 +46,19 @@ pub struct Bubble {
     to: Sender<Ask>,
     /// 0 until it listens. Then it looks once by itself.
     thread: Arc<AtomicU32>,
+    job: Option<JoinHandle<()>>,
 }
 impl Bubble {
     pub fn start() -> Bubble {
         let ((to, asks), thread) = (channel(), Arc::<AtomicU32>::default());
         let t = thread.clone();
         // Without it nothing is shown, and all else goes on.
-        let _ = std::thread::Builder::new().name("mantel preview".into()).spawn(move || run(&asks, &t));
-        Bubble { to, thread }
+        let job = std::thread::Builder::new().name("mantel preview".into()).spawn(move || run(&asks, &t).unwrap_or(())).ok();
+        Bubble { to, thread, job }
+    }
+    /// It could not draw, for example so soon after Windows was started. A new one may.
+    pub fn over(&self) -> bool {
+        self.job.as_ref().is_none_or(JoinHandle::is_finished)
     }
     fn ask(&self, a: Ask) {
         let t = if self.to.send(a).is_ok() { self.thread.load(SeqCst) } else { 0 };
@@ -98,8 +70,13 @@ impl Bubble {
     pub fn look(&self, bar: Option<Look>) {
         self.ask(Ask::Look(bar));
     }
-    pub fn show(&self, s: [Option<Shown>; 2]) {
-        self.ask(Ask::Show(s));
+    /// None: the drag is over, or there is nothing to say.
+    pub fn scene(&self, s: Option<Scene>) {
+        self.ask(Ask::Scene(s));
+    }
+    /// A new window was put into its place just now. Whoever calls this knows that no program covers the screen.
+    pub fn arrive(&self, a: Arrival) {
+        self.ask(Ask::Arrive(a));
     }
 }
 impl Drop for Bubble {
@@ -110,74 +87,263 @@ impl Drop for Bubble {
 
 fn run(asks: &Receiver<Ask>, thread: &AtomicU32) -> Option<()> {
     let _drawing = prepare_thread().ok()?;
-    // The second one is made when it is needed first.
-    let (mut bar, mut views) = (None, [Some(View::new().ok()?), None]);
+    let mut all = All { gfx: Gfx::new().ok()?, system: System::new().ok()?, bar: None, sheets: vec![], pill: None, coming: vec![], icons: HashMap::new() };
     let mut m = MSG::default();
     // SAFETY: the message lives through every call.
     unsafe {
         let _ = PeekMessageW(&mut m, None, WM_APP, WM_APP, PM_NOREMOVE);
         thread.store(GetCurrentThreadId(), SeqCst);
         loop {
-            let mut show = None;
+            let mut scene = None;
             for a in asks.try_iter() {
                 match a {
-                    Ask::Look(look) => bar = look,
+                    Ask::Look(look) => {
+                        all.bar = look;
+                        // Programs change theirs, and Windows gives the number of a window to another one.
+                        all.icons.clear();
+                    }
                     // Only the last one counts.
-                    Ask::Show(s) => show = Some(s),
+                    Ask::Scene(s) => scene = Some(s),
+                    Ask::Arrive(a) => all.arrive(&a),
                     Ask::End => return Some(()),
                 }
             }
-            if let Some(s) = show {
-                for (v, s) in views.iter_mut().zip(s) {
-                    // A picture that fails is one that is missing, and no more.
-                    if v.is_none() && s.is_some() {
-                        *v = View::new().ok();
-                    }
-                    let _ = match (v, s) {
-                        (Some(v), Some(s)) => v.show(s, bar.as_ref()),
-                        (Some(v), None) => v.hide(),
-                        (None, _) => Ok(()),
-                    };
-                }
+            if let Some(s) = scene {
+                all.scene(s);
             }
+            // One at a time, so that a drag that goes on meanwhile is followed.
+            let more = all.icon();
             loop {
-                if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
+                if more {
+                    if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        break;
+                    }
+                } else if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
                     return Some(());
                 }
-                if let Some(v) = views.iter_mut().flatten().find(|v| m.message == WM_TIMER && m.hwnd == v.window) {
-                    let _ = KillTimer(Some(v.window), 1);
-                    let _ = v.end();
-                } else if m.message == WM_APP && m.hwnd.is_invalid() {
-                    break;
-                } else {
-                    DispatchMessageW(&m);
+                if m.message == WM_TIMER && all.over(m.hwnd) {
+                    continue;
                 }
+                if m.message == WM_APP && m.hwnd.is_invalid() {
+                    break;
+                }
+                DispatchMessageW(&m);
             }
         }
     }
 }
 
-struct View {
-    window: HWND,
+/// What one screen shows during a drag.
+struct Sheet {
+    view: View,
+    /// None: nothing is to be seen, and it can be had for any screen.
+    stage: Option<(Stage, Rect, f32)>,
+    /// False while it fades.
+    on: bool,
+    time: Duration,
+}
+struct All {
     gfx: Rc<Gfx>,
     system: System,
-    target: DesktopWindowTarget,
-    glass: Option<Dressed>,
-    shown: Option<Shown>,
+    bar: Option<Look>,
+    sheets: Vec<Sheet>,
+    /// With the place it is for. It fades if the last one is false.
+    pill: Option<(View, Pill, Rect, bool)>,
+    coming: Vec<(View, Stage)>,
+    /// Those that were looked for, also in vain.
+    icons: HashMap<Id, Option<Rc<Bitmap>>>,
 }
-struct Dressed {
-    glass: Glass,
-    line: compose::parts::Frame,
-    skin: Skin,
+impl All {
+    /// Colours are asked for whenever something new is drawn.
+    fn skin(&self) -> Skin {
+        let looks = self.system.looks_with(self.bar.as_ref());
+        Skin::new(&looks.tokens(), looks.glass)
+    }
+    /// A picture that fails is one that is missing, and no more.
+    fn scene(&mut self, s: Option<Scene>) {
+        let below = s.as_ref().map_or(0, |s| s.below);
+        let on = s.map(|s| s.on).unwrap_or_default();
+        let seen: Vec<&On> = on.iter().filter(|o| !o.spots.is_empty() || !o.hints.is_empty()).collect();
+        let same = |s: &Sheet, o: &On| s.stage.as_ref().is_some_and(|s| (s.1, s.2) == (o.work, o.scale));
+        // First those that go, so that what they have is free.
+        for i in 0..self.sheets.len() {
+            if self.sheets[i].on && !seen.iter().any(|o| same(&self.sheets[i], o)) {
+                let _ = self.sheets[i].hide();
+            }
+        }
+        for o in seen {
+            let i = self.sheets.iter().position(|s| same(s, o)).or_else(|| self.sheets.iter().position(|s| s.stage.is_none()));
+            let i = match i {
+                Some(i) => i,
+                None => {
+                    let Ok(view) = View::new(&self.gfx, CLASS) else { continue };
+                    self.sheets.push(Sheet { view, stage: None, on: false, time: Duration::ZERO });
+                    self.sheets.len() - 1
+                }
+            };
+            let _ = self.on_sheet(i, o, below);
+        }
+        let out = on.iter().find_map(|o| Some((o.out?, o.scale)));
+        let _ = self.out(out);
+        self.known();
+    }
+    fn on_sheet(&mut self, i: usize, o: &On, below: Id) -> Result<()> {
+        if self.sheets[i].stage.is_none() {
+            let skin = self.skin();
+            let stage = Stage::new(&self.gfx, skin, o.work, o.scale)?;
+            self.sheets[i].view.set(&stage.root)?;
+            self.sheets[i].time = skin.time;
+            self.sheets[i].stage = Some((stage, o.work, o.scale));
+        }
+        let s = &mut self.sheets[i];
+        if let Some((stage, ..)) = &mut s.stage {
+            stage.set(Some(o), &place)?;
+        }
+        if !s.on {
+            // One pixel less than a whole screen, or Windows could take it for a program that covers one.
+            s.view.show(Rect { h: o.work.h - 1, ..o.work }, HWND(below as _))?;
+            s.on = true;
+        }
+        Ok(())
+    }
+    fn out(&mut self, o: Option<(Out, f32)>) -> Result<()> {
+        let Some((o, scale)) = o else {
+            if let Some((view, pill, _, on)) = self.pill.as_mut().filter(|p| p.3) {
+                *on = false;
+                pill.show(false)?;
+                view.end_in(pill.time());
+            }
+            return Ok(());
+        };
+        // It does not glide to another screen.
+        if self.pill.as_ref().is_none_or(|p| p.2 != o.place) {
+            let pill = Pill::new(&self.gfx, &self.skin(), (o.place.w as f32, o.place.h as f32), scale)?;
+            let view = match self.pill.take() {
+                Some(p) => p.0,
+                None => View::new(&self.gfx, ABOVE)?,
+            };
+            view.set(&pill.root)?;
+            self.pill = Some((view, pill, o.place, false));
+        }
+        if let Some((view, pill, place, on)) = &mut self.pill {
+            if !*on {
+                view.show(place.inset(-(MARGIN * scale).round() as i32), HWND_TOPMOST)?;
+                pill.show(true)?;
+                *on = true;
+            }
+            pill.hot(o.hot)?;
+        }
+        Ok(())
+    }
+    fn arrive(&mut self, a: &Arrival) {
+        let skin = self.skin();
+        // One that was opened where it belongs has nothing to tell.
+        let near = [a.from.x - a.to.x, a.from.y - a.to.y, a.from.w - a.to.w, a.from.h - a.to.h].iter().all(|d| d.abs() < 8);
+        if near || skin.time.is_zero() || self.coming.len() >= MOST {
+            return;
+        }
+        let made = || -> Result<(View, Stage)> {
+            let (view, mut stage) = (View::new(&self.gfx, ABOVE)?, Stage::new(&self.gfx, skin, a.work, a.scale)?);
+            view.set(&stage.root)?;
+            stage.arrive(a)?;
+            view.show(Rect { h: a.work.h - 1, ..a.work }, HWND_TOPMOST)?;
+            view.end_in(ARRIVAL);
+            Ok((view, stage))
+        };
+        if let Ok(c) = made() {
+            self.coming.push(c);
+            self.icons.remove(&a.id);
+        }
+    }
+
+    fn stages(&mut self) -> impl Iterator<Item = &mut Stage> {
+        let sheets = self.sheets.iter_mut().filter(|s| s.on).filter_map(|s| s.stage.as_mut()).map(|s| &mut s.0);
+        self.coming.iter_mut().map(|c| &mut c.1).chain(sheets)
+    }
+    /// Gives those that are known already.
+    fn known(&mut self) {
+        let icons = std::mem::take(&mut self.icons);
+        for s in self.stages() {
+            for id in s.wants() {
+                if let Some(Some(b)) = icons.get(&id) {
+                    let _ = s.icon(id, b);
+                }
+            }
+        }
+        self.icons = icons;
+    }
+    /// Looks for the next icon. False: there is none to look for.
+    fn icon(&mut self) -> bool {
+        let wanted: Vec<Id> = self.stages().flat_map(|s| s.wants()).collect();
+        let Some(id) = wanted.into_iter().find(|id| !self.icons.contains_key(id)) else { return false };
+        let scale = self.stages().map(|s| s.scale()).fold(1.0, f32::max);
+        let b = icons::find(id, (ICON * scale).round() as u32);
+        self.icons.insert(id, b);
+        self.known();
+        true
+    }
+    /// The time of a window has come. False: it is none of ours.
+    fn over(&mut self, w: HWND) -> bool {
+        if let Some(i) = self.coming.iter().position(|c| c.0.window == w) {
+            self.coming.remove(i);
+        } else if let Some(s) = self.sheets.iter_mut().find(|s| s.view.window == w) {
+            s.view.still();
+            s.end();
+        } else if let Some(p) = self.pill.as_ref().filter(|p| p.0.window == w) {
+            p.0.still();
+            // It may be back by now.
+            if !p.3 {
+                self.pill = None;
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+}
+impl Sheet {
+    fn hide(&mut self) -> Result<()> {
+        self.on = false;
+        if self.time.is_zero() {
+            self.end();
+            return Ok(());
+        }
+        self.view.end_in(self.time);
+        self.stage.as_mut().map_or(Ok(()), |s| s.0.set(None, &|_| None))
+    }
+    /// It has faded.
+    fn end(&mut self) {
+        if !self.on {
+            self.view.hide();
+            self.stage = None;
+        }
+    }
+}
+
+/// Where a window is just now, if one can see it. Its program is not asked.
+fn place(id: Id) -> Option<Rect> {
+    let (w, mut r) = (HWND(id as _), RECT::default());
+    // SAFETY: the rectangle is as large as is said.
+    unsafe {
+        if IsIconic(w).as_bool() {
+            return None;
+        }
+        DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size_of_val(&r) as u32).ok()?;
+    }
+    Some(Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top }).filter(|r| r.w > 0 && r.h > 0)
+}
+
+/// A window that is nothing but what is drawn in it.
+struct View {
+    window: HWND,
+    target: DesktopWindowTarget,
 }
 impl View {
-    fn new() -> Result<View> {
+    fn new(gfx: &Gfx, class: &str) -> Result<View> {
         // SAFETY: the window belongs to this thread, and goes with the view.
         unsafe {
-            let gfx = Gfx::new()?;
-            let system = System::new()?;
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
-            let name = HSTRING::from(CLASS);
+            let name = HSTRING::from(class);
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: PCWSTR(name.as_ptr()), ..Default::default() });
             let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
             let window = CreateWindowExW(ex, &name, None, WS_POPUP, 0, 0, 0, 0, None, None, Some(instance), None)?;
@@ -189,68 +355,29 @@ impl View {
             for a in [DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_EXCLUDED_FROM_PEEK] {
                 let _ = DwmSetWindowAttribute(window, a, (&raw const yes).cast(), size_of_val(&yes) as u32);
             }
-            Ok(View { window, gfx, system, target, glass: None, shown: None })
+            Ok(View { window, target })
         }
     }
-    fn show(&mut self, s: Shown, bar: Option<&Look>) -> Result<()> {
-        // Colours are asked for once in a drag. On another screen it is a new one, as nothing glides across the edge between two scales.
-        let fresh = self.shown.is_none_or(|w| (w.work, w.scale) != (s.work, s.scale)) || self.glass.is_none();
-        if fresh {
-            self.dress(&s, bar)?;
-        }
-        let d = self.glass.as_ref().ok_or_else(Error::empty)?;
-        let place = Rect { x: s.place.x - s.work.x, y: s.place.y - s.work.y, ..s.place };
-        let r = mantel_kit::shapes::rect(place.x as f32, place.y as f32, place.w as f32, place.h as f32);
-        let corner = d.skin.corner * s.scale;
-        d.glass.move_to(compose::Shape { rect: r, radius: corner }, d.skin.glide.filter(|_| !fresh))?;
-        d.line.go(r, corner, d.skin.glide.filter(|_| !fresh), Duration::ZERO)?;
-        if fresh {
-            // One pixel less than a whole screen, or Windows could take it for a program that covers one.
-            // SAFETY: no pointers.
-            unsafe {
-                let _ = KillTimer(Some(self.window), 1);
-                SetWindowPos(self.window, Some(HWND(s.below as _)), s.work.x, s.work.y, s.work.w, s.work.h - 1, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER)?;
-            }
-            d.glass.pop_in((r.cx(), r.cy()), d.skin.time)?;
-        }
-        self.shown = Some(s);
-        Ok(())
+    fn set(&self, root: &ContainerVisual) -> Result<()> {
+        self.target.SetRoot(root)
     }
-    fn dress(&mut self, s: &Shown, bar: Option<&Look>) -> Result<()> {
-        let looks = self.system.looks_with(bar);
-        let skin = Skin::new(&looks.tokens(), looks.glass);
-        let size = (s.work.w as f32, s.work.h as f32);
-        let c = &self.gfx.compositor;
-        let glass = Glass::new(&self.gfx, size)?;
-        // Clear, and without a shadow, which would show through.
-        glass.style(&GlassStyle::new(&self.gfx, Backdrop::Wallpaper(c.CreateColorBrush()?.cast()?), s.scale, 0.0)?, &skin.palette)?;
-        let line = compose::parts::Frame::new(&self.gfx, size, skin.width * s.scale, skin.line)?;
-        glass.above.Children()?.InsertAtTop(&line.visual)?;
-        self.target.SetRoot(&glass.root)?;
-        self.glass = Some(Dressed { glass, line, skin });
-        Ok(())
+    fn show(&self, r: Rect, below: HWND) -> Result<()> {
+        self.still();
+        // SAFETY: no pointers.
+        unsafe { SetWindowPos(self.window, Some(below), r.x, r.y, r.w, r.h, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOOWNERZORDER) }
     }
-    fn hide(&mut self) -> Result<()> {
-        if self.shown.take().is_none() {
-            return Ok(());
-        }
-        let Some(d) = &self.glass else { return Ok(()) };
-        d.glass.pop_out(d.skin.time)?;
-        if d.skin.time.is_zero() {
-            return self.end();
-        }
+    /// The time is no longer waited for.
+    fn still(&self) {
         // SAFETY: the window is ours.
-        unsafe { SetTimer(Some(self.window), 1, d.skin.time.as_millis() as u32, None) };
-        Ok(())
+        let _ = unsafe { KillTimer(Some(self.window), 1) };
     }
-    /// It has faded.
-    fn end(&mut self) -> Result<()> {
-        if self.shown.is_none() {
-            // SAFETY: no pointers.
-            let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
-            self.glass = None;
-        }
-        Ok(())
+    fn hide(&self) {
+        // SAFETY: no pointers.
+        let _ = unsafe { ShowWindow(self.window, SW_HIDE) };
+    }
+    fn end_in(&self, t: Duration) {
+        // SAFETY: the window is ours.
+        unsafe { SetTimer(Some(self.window), 1, t.as_millis() as u32, None) };
     }
 }
 impl Drop for View {

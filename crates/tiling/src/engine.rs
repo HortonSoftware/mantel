@@ -146,9 +146,9 @@ enum Land {
     /// It floats in the middle of this screen, as large as it was before it was arranged. `place`: what one sees of it then.
     Out { key: String, outer: Rect, place: Rect },
     /// It is arranged on this screen, which is like this then.
-    Takes { key: String, plan: Plan, place: Rect },
-    /// It changes places with this one of another screen, which gets the place `other` there.
-    Swaps { with: Id, place: Rect, other: Rect },
+    Takes { key: String, plan: Plan },
+    /// It changes places with this one of another screen.
+    Swaps { with: Id },
 }
 /// How a screen is arranged. `made` is there with [`Layout::Hand`] only.
 #[derive(Clone, Debug, PartialEq)]
@@ -418,8 +418,6 @@ struct Grip {
     blind: bool,
     /// Where the pointer was when the place was shown last.
     zone: Option<Zone>,
-    /// The place that was shown for the window that it changes places with.
-    other: Option<Rect>,
 }
 /// A window that was arranged and is not there any more.
 struct Gone {
@@ -1413,7 +1411,7 @@ impl Engine {
             // We hear of it late. It has moved for real already.
             still[1] = was;
         }
-        self.dragging = Some(Grip { id, was, still, hand: None, blind: !self.wins.contains_key(&id), zone: None, other: None });
+        self.dragging = Some(Grip { id, was, still, hand: None, blind: !self.wins.contains_key(&id), zone: None });
     }
     /// The same with one that nobody has looked at before, such as a tab that was pulled out. It is moving since it is there.
     pub fn grab_new(&mut self, id: Id, place: Rect) {
@@ -1428,21 +1426,12 @@ impl Engine {
         let g = self.dragging?;
         let (land, zone) = self.landing(&g, h);
         let scene = self.picture(&g, h, &land, zone);
-        let other = if let Land::Swaps { other, .. } = land { Some(other) } else { None };
         if self.could(g.id) && self.wins.contains_key(&g.id) {
-            self.dragging = Some(Grip { hand: Some(*h), zone, other, ..g });
+            self.dragging = Some(Grip { hand: Some(*h), zone, ..g });
         }
         scene
     }
-    /// The place it gets if it is let go of now. None: it stays where it is, or only changes its size.
-    pub fn preview(&mut self, h: &Hand) -> Option<Rect> {
-        self.scene(h)?.on.first()?.spots.iter().find(|s| s.role == Role::Hand).map(|s| s.place)
-    }
-    /// The place on the other screen that goes with the last preview, for the window that would go there.
-    pub fn preview_other(&self) -> Option<Rect> {
-        self.dragging?.other
-    }
-    /// Whether Shift was held when the place was shown last.
+    /// Whether Shift was held when the scene was shown last.
     pub fn shifted(&self) -> Option<bool> {
         self.dragging?.hand.map(|h| h.shift)
     }
@@ -1461,7 +1450,7 @@ impl Engine {
         match land {
             Land::Nothing | Land::Sized(_) | Land::Pulled => return None,
             Land::Takes { plan, .. } => (there, rest) = (self.all_in(to, plan, Some(id), None), from.map(without).unwrap_or_default()),
-            Land::Swaps { with: o, .. } => {
+            Land::Swaps { with: o } => {
                 with = Some(*o);
                 there = self.all_in(to, &self.swapped(&to.key, id, *o), Some(id), Some(*o));
                 rest = from.map(|s| self.all_in(s, &self.swapped(&s.key, id, *o), Some(*o), Some(id))).unwrap_or_default();
@@ -1594,7 +1583,7 @@ impl Engine {
             }
         };
         let stay = mine.then(|| self.plan(&to.key));
-        let land = plans.into_iter().chain(stay).find_map(|plan| Some(Land::Takes { place: self.place_in(to, &plan, g.id)?, key: to.key.clone(), plan }));
+        let land = plans.into_iter().chain(stay).find(|plan| self.place_in(to, plan, g.id).is_some()).map(|plan| Land::Takes { key: to.key.clone(), plan });
         (land.unwrap_or(lies), Some(zone))
     }
     /// An arranged window and one of another screen change places. None: one of them has no room there, or nothing may move on the screen
@@ -1602,9 +1591,9 @@ impl Engine {
     fn across(&self, to: &Screen, id: Id, o: Id) -> Option<Land> {
         let key = self.wins.get(&id)?.spot();
         let from = self.view.screens.iter().find(|s| s.key == key).filter(|s| self.on(&s.key) && !self.full(&s.key))?;
-        let place = self.place_in(to, &self.swapped(&to.key, id, o), id)?;
-        let other = self.place_in(from, &self.swapped(&from.key, id, o), o)?;
-        Some(Land::Swaps { with: o, place, other })
+        self.place_in(to, &self.swapped(&to.key, id, o), id)?;
+        self.place_in(from, &self.swapped(&from.key, id, o), o)?;
+        Some(Land::Swaps { with: o })
     }
     /// Which window the pointer is at, and which of its edges is the nearest. The one from before still counts a little beyond its border.
     fn zone(&self, to: &Screen, g: &Grip, (x, y): (i32, i32), all: &[(Id, Rect)]) -> Zone {
@@ -1821,7 +1810,7 @@ impl Engine {
                 }
                 self.more.push(Step::Back(id, Before { outer, large: false }));
             }
-            Land::Takes { key, plan, .. } => {
+            Land::Takes { key, plan } => {
                 // A new one that would have joined anyway says nothing about its program.
                 let known = self.is_arranged(id) || self.wins.get(&id).is_some_and(|w| w.waits.is_some()) && s.kind == Kind::Tile && !self.shy(&s);
                 if !known {
@@ -1829,7 +1818,7 @@ impl Engine {
                 }
                 self.take(id, &key, plan);
             }
-            Land::Swaps { with, .. } => {
+            Land::Swaps { with } => {
                 self.change(id, with);
                 for i in [id, with] {
                     if let Some(w) = self.wins.get_mut(&i) {
@@ -1950,6 +1939,21 @@ mod tests {
     fn win(id: Id, x: i32) -> Seen {
         let place = rect(x, 200, 800, 600);
         Seen { id, pid: 7, kind: Kind::Tile, shape: Shape::Normal, here: true, screen: 0, place, snapped: false, least: (300, 200), busy: false, before: Before { outer: place, large: false } }
+    }
+    /// Of what is shown: the place of the one in hand, and on another screen that of the one that it changes places with.
+    fn both(e: &Engine, s: &Option<Scene>) -> (Option<Rect>, Option<Rect>) {
+        let on = |i: usize| s.as_ref().and_then(|s| s.on.get(i));
+        let hand = on(0).and_then(|o| o.spots.iter().find(|s| s.role == Role::Hand));
+        // Those that only close up were there already.
+        let new = |id: Id, work: Rect| e.wins[&id].spot() != e.view.screens.iter().find(|s| s.work == work).unwrap().key;
+        let other = on(1).and_then(|o| o.spots.iter().find(|s| new(s.id, o.work)));
+        (hand.map(|s| s.place), other.map(|s| s.place))
+    }
+    impl Engine {
+        fn preview(&mut self, h: &Hand) -> Option<Rect> {
+            let s = self.scene(h);
+            both(self, &s).0
+        }
     }
     impl Desk {
         /// Three screens with four windows on the left one.
@@ -2073,8 +2077,8 @@ mod tests {
             self.v.pointer = pointer;
             let large = self.w(id).shape == Shape::Large;
             self.scene = self.e.scene(&Hand { place: to, large, pointer, shift: self.v.shift });
-            let p = self.scene.iter().flat_map(|s| &s.on[0].spots).find(|s| s.role == Role::Hand).map(|s| s.place);
-            self.other = self.e.preview_other();
+            let (p, other) = both(&self.e, &self.scene);
+            self.other = other;
             self.look();
             assert!(self.e.steps().is_empty(), "nothing moves meanwhile");
             self.now += 50;
@@ -2289,8 +2293,8 @@ mod tests {
             let (r, p) = (d.place(id), (over.x + (over.w as f32 * x) as i32, over.y + (over.h as f32 * y) as i32));
             d.look();
             d.e.grab(id, r);
-            let place = d.e.preview(&Hand { place: rect(p.0 - 200, p.1 - 10, r.w, r.h), large: false, pointer: p, shift: false });
-            (place, d.e.preview_other())
+            let s = d.e.scene(&Hand { place: rect(p.0 - 200, p.1 - 10, r.w, r.h), large: false, pointer: p, shift: false });
+            both(&d.e, &s)
         };
         let mut d = two();
         let (own, five) = (d.place(2), d.place(5));
@@ -2388,8 +2392,8 @@ mod tests {
             let to = rect(p.0 - 200, p.1 - 10, own.w, own.h);
             d.put(id, to);
             d.v.pointer = p;
-            assert_eq!(d.e.preview(&Hand { place: to, large: false, pointer: p, shift: false }), Some(there));
-            assert_eq!(d.e.preview_other(), Some(own));
+            let s = d.e.scene(&Hand { place: to, large: false, pointer: p, shift: false });
+            assert_eq!(both(&d.e, &s), (Some(there), Some(own)));
             d.now += 50;
             d.e.drop(d.now, d.v.clone());
             d.run();
@@ -2862,7 +2866,8 @@ mod tests {
                         assert_eq!(spot.role, if spot.id == id { Role::Hand } else { role }, "{what}");
                     }
                     let (mut drawn, mut there): (Vec<Id>, _) = (s.spots.iter().map(|s| s.id).filter(|i| !hot || *i != id).collect(), d.order(&key));
-                    (drawn.sort_unstable(), there.sort_unstable());
+                    drawn.sort_unstable();
+                    there.sort_unstable();
                     assert_eq!(drawn, there, "{what} on {key}");
                     assert!(s.hints.is_empty(), "{what}");
                 }
@@ -3949,7 +3954,7 @@ mod tests {
         assert!(s.on[0].spots.is_empty() && s.on[0].hints.is_empty());
         // An arranged one changes places there.
         let s = look(1, two.centre(), false).unwrap();
-        assert!(s.on[0].hints.is_empty() && s.on[0].spots.iter().any(|s| *s == Spot { id: 1, place: two, role: Role::Hand }));
+        assert!(s.on[0].hints.is_empty() && s.on[0].spots.contains(&Spot { id: 1, place: two, role: Role::Hand }));
         // Nothing is arranged there.
         assert_eq!(look(1, (4000, 700), false), None);
         assert_eq!(look(5, (4000, 700), false), None);

@@ -1,10 +1,10 @@
 //! The one thread that watches the desktop and changes it. It sleeps until Windows tells it something, somebody knocks on its [`Door`], or
 //! a window that was asked to go somewhere has had its time. While nothing is arranged it does not listen to Windows at all.
-use crate::bubble::{Bubble, Shown};
+use crate::bubble::Bubble;
 use crate::engine::{Engine, Id, Saved, View};
-use crate::geom::{Rect, Way};
+use crate::geom::Way;
 use crate::keys::{self, Keys};
-use crate::scene::{Arrival, Role, Scene};
+use crate::scene::Scene;
 use crate::store::Store;
 use crate::world::World;
 use mantel_protocol::look::Look;
@@ -118,14 +118,8 @@ pub struct Desk {
     quiet: u64,
     /// The settings have come.
     ready: bool,
-    /// The place that is shown for the window in hand.
-    pub shown: Option<Rect>,
-    /// The one on another screen for the window that it changes places with.
-    pub other: Option<Rect>,
-    /// All that is to be seen of it.
+    /// What is shown for the window in hand.
     pub scene: Option<Scene>,
-    /// The new windows that got a place last.
-    pub arrived: Vec<Arrival>,
     /// The window in hand is followed.
     follows: bool,
     /// It was taken with the mouse. Once the button is up, Shift does not matter any more.
@@ -171,10 +165,7 @@ impl Desk {
                 look_set: false,
                 quiet: 0,
                 ready: false,
-                shown: None,
-                other: None,
                 scene: None,
-                arrived: vec![],
                 follows: false,
                 by_mouse: false,
                 bubble: None,
@@ -272,7 +263,12 @@ impl Desk {
             self.follows = true;
             self.listen();
             keys::drag(true);
-            self.bubble.get_or_insert_with(Bubble::start).look(self.look);
+            if self.bubble.as_ref().is_some_and(Bubble::over) {
+                self.bubble = Some(Bubble::start());
+            }
+            if let Some(b) = &self.bubble {
+                b.look(self.look);
+            }
             // It may have moved already, and be held still now.
             self.in_hand(None);
         }
@@ -290,32 +286,26 @@ impl Desk {
         let shift = shift.or(self.engine.shifted().filter(|_| self.by_mouse && !self.world.pressed()));
         let hand = self.world.hand(id).map(|h| crate::engine::Hand { shift: shift.unwrap_or(h.shift), ..h });
         let scene = hand.and_then(|h| self.engine.scene(&h));
-        self.show(id, scene);
+        self.show(scene);
         if self.scene.is_some() {
             self.timer(HAND, 1_000);
         }
     }
-    fn show(&mut self, id: Id, scene: Option<Scene>) {
-        // The bubble draws the place of the one in hand, and of the one that it changes places with on another screen.
-        let place = scene.as_ref().and_then(|s| s.on.first()?.spots.iter().find(|s| s.role == Role::Hand)).map(|s| s.place);
-        let other = place.and(self.engine.preview_other());
-        self.scene = scene;
-        if (place, other) == (self.shown, self.other) {
+    fn show(&mut self, scene: Option<Scene>) {
+        // Most steps of the pointer change nothing.
+        if scene == self.scene {
             return;
         }
-        (self.shown, self.other) = (place, other);
         if let Some(b) = &self.bubble {
-            b.show([place, other].map(|p| {
-                let s = self.engine.screens().iter().find(|s| p.is_some_and(|p| s.area.has(p.centre())))?;
-                Some(Shown { place: p?, work: s.work, scale: s.scale, below: id })
-            }));
+            b.scene(scene.clone());
         }
+        self.scene = scene;
     }
-    /// One that hangs does not say that it was let go of. The place must not stay on the screen until it does.
+    /// One that hangs does not say that it was let go of. What is shown must not stay on the screen until it does.
     fn still_in_hand(&mut self) {
         let Some(id) = self.engine.grabbed() else { return };
         if self.world.hangs(id) {
-            self.show(id, None);
+            self.show(None);
         } else if !self.world.in_hand(id) {
             return self.dropped();
         }
@@ -344,7 +334,7 @@ impl Desk {
         // Before the look, which takes a while.
         let hand = self.engine.grabbed().and_then(|id| self.world.hand(id));
         keys::drag(false);
-        self.show(0, None);
+        self.show(None);
         let mut v = self.view();
         if let Some(h) = hand {
             (v.pointer, v.shift) = (h.pointer, h.shift);
@@ -395,11 +385,13 @@ impl Desk {
         if !steps.is_empty() {
             self.world.run(&steps);
         }
-        let new = self.engine.arrivals();
-        if !new.is_empty() {
-            self.arrived = new;
-        }
         self.listen();
+        // The windows have been told already, and nobody waits for the bubble.
+        let new = self.engine.arrivals();
+        if let Some(b) = self.bubble.as_ref().filter(|_| !new.is_empty()) {
+            b.look(self.look);
+            new.into_iter().for_each(|a| b.arrive(a));
+        }
         if let Some(t) = self.engine.again() {
             self.timer(AGAIN, t.saturating_sub(now()) + 10);
         }
@@ -408,6 +400,8 @@ impl Desk {
     }
     fn deaf(&mut self) {
         (self.hooks, self.moves, self.bubble, self.keys) = (vec![], HashMap::new(), None, None);
+        // It went with the bubble.
+        self.scene = None;
         keys::arranged(&[]);
     }
     fn listen(&mut self) {
@@ -417,6 +411,8 @@ impl Desk {
         if !self.watching() {
             return self.deaf();
         }
+        // Not only when there is something to show: until it can draw, the first new window would long be in its place.
+        self.bubble.get_or_insert_with(Bubble::start);
         if self.world.keys() {
             let keyed = self.engine.keyed();
             keys::arranged(&keyed);
