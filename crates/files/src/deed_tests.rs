@@ -373,9 +373,20 @@ fn a_menu_never_ends_up_on_another_file() {
     d.press(Key::Enter, NONE);
     assert_eq!((d.here().as_str(), d.chosen()), (HARBOUR, vec!["Sails".into()]));
     for (k, m) in [(Key::Delete, NONE), (Key::Delete, SHIFT), (Key::F(2), NONE), (Key::Char('x'), CTRL), (Key::Char('v'), CTRL), (Key::Char('n'), Mods { shift: true, ..CTRL })] {
+        // However slow this computer is, it has only just been opened.
+        d.page.since = Instant::now() + Duration::from_secs(60);
         d.press(k, m);
     }
     assert!(d.work.asked().is_empty() && d.rec.popup.is_none() && d.field().is_none());
+    assert_eq!((d.here().as_str(), d.chosen()), (HARBOUR, vec!["Sails".into()]));
+    // After that one sees the next folder, and it is what the keys are for.
+    d.page.since = Instant::now().checked_sub(HOLD).unwrap();
+    d.paint();
+    assert_eq!((d.here().as_str(), d.chosen()), (r"C:\Harbour\Sails", vec![]));
+    d.press(Key::Delete, NONE);
+    assert_eq!(d.work.asked(), []);
+    d.press(Key::Char('v'), CTRL);
+    assert_eq!(d.work.asked(), [Job::Copy { what: vec![r"C:\Else\new.txt".into()], to: r"C:\Harbour\Sails".into() }]);
 }
 #[test]
 fn deleting_for_good_is_asked_about_first() {
