@@ -1,5 +1,6 @@
 //! Which windows take part.
 use crate::geom::Rect;
+use std::sync::OnceLock;
 
 /// What Windows says about a window at the top.
 #[derive(Clone, Debug, Default)]
@@ -53,6 +54,53 @@ impl Facts {
     }
 }
 
+/// What is said about the class of a window in a line of `apps.txt`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Class<'a> {
+    Any,
+    Is(&'a str),
+    Begins(&'a str),
+    Has(&'a str),
+}
+/// One line: the program, if it says one, and the class.
+type Line<'a> = (Option<&'a str>, Class<'a>);
+
+/// None: it says nothing that we know.
+fn line(text: &str) -> Option<Line<'_>> {
+    let mut out = (None, Class::Any);
+    for part in text.split('\t') {
+        if let Some(exe) = part.strip_prefix("exe=") {
+            out.0 = Some(exe);
+            continue;
+        }
+        let class = part.strip_prefix("class")?;
+        let what = class.get(1..).filter(|w| !w.is_empty())?;
+        out.1 = match class.as_bytes()[0] {
+            b'=' => Class::Is(what),
+            b'^' => Class::Begins(what),
+            b'*' => Class::Has(what),
+            _ => return None,
+        };
+    }
+    Some(out)
+}
+fn lines() -> impl Iterator<Item = &'static str> {
+    include_str!("../apps.txt").lines().map(str::trim_end).filter(|l| !l.is_empty() && !l.starts_with('#'))
+}
+/// Whether a window of this program with this class is better not arranged by itself. The program without its ending, in small letters.
+pub fn shy(program: &str, class: &str) -> bool {
+    static ALL: OnceLock<Vec<Line>> = OnceLock::new();
+    ALL.get_or_init(|| lines().filter_map(line).collect()).iter().any(|(exe, c)| {
+        exe.is_none_or(|e| e == program)
+            && match c {
+                Class::Any => true,
+                Class::Is(s) => class == *s,
+                Class::Begins(s) => class.starts_with(s),
+                Class::Has(s) => class.contains(s),
+            }
+    })
+}
+
 /// The list of the settings: names with commas, as people write them.
 pub fn programs(text: &str) -> Vec<String> {
     text.split([',', ';', '\n']).map(program).filter(|s| !s.is_empty()).collect()
@@ -89,6 +137,23 @@ mod tests {
         assert!(!Facts { maximised: true, sizable: true, ..f.clone() }.full() && !Facts { shell: true, ..f.clone() }.full());
         assert!(!Facts { clear: true, ..f.clone() }.full() && !Facts { tool: true, ..f.clone() }.full(), "the overlay of a game");
         assert!(!Facts { place: rect(0, 40, 1920, 1040), ..f }.full());
+    }
+    #[test]
+    fn every_line_of_the_list_of_apps_says_something() {
+        let bad: Vec<&str> = lines().filter(|l| line(l).is_none_or(|l| l == (None, Class::Any))).collect();
+        assert!(bad.is_empty() && lines().count() > 100, "{bad:?}");
+        assert_eq!(line("exe=a b\tclass^Afx:"), Some((Some("a b"), Class::Begins("Afx:"))));
+        assert_eq!((line("title=x"), line("class~x"), line("class="), line("class")), (None, None, None, None));
+    }
+    #[test]
+    fn some_windows_are_better_not_arranged() {
+        assert!(shy("mspaint", "MSPaintApp") && shy("calculatorapp", "ApplicationFrameWindow"), "by the program alone");
+        // All of it has to be so.
+        assert!(shy("explorer", "CabinetWClass") && !shy("explorer", "Other") && !shy("other", "CabinetWClass"));
+        assert!(shy("any", "MsoSplash") && !shy("any", "MsoSplash2"), "the same");
+        assert!(shy("any", "TWizardForm.UnicodeClass") && !shy("any", "My TWizardForm"), "begins with it");
+        assert!(shy("acad", "My Afx:0040") && !shy("any", "My Afx:0040"), "has it in it");
+        assert!(!shy("notepad", "Notepad") && !shy("", ""));
     }
     #[test]
     fn the_list_is_read_as_people_write_it() {
