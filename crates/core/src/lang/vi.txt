@@ -130,6 +130,7 @@ Notifications = Thông báo
 Add a to-do = Thêm việc cần làm
 Nothing here yet = Chưa có gì ở đây
 Loading = Đang tải
+The picture could not be saved = Không thể lưu ảnh
 The rest is not shown here. = Phần còn lại không hiển thị ở đây.
 The right side is not shown here. = Phần bên phải không hiển thị ở đây.
 What you copy waits here for you = Những gì bạn sao chép sẽ nằm ở đây

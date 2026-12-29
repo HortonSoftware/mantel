@@ -497,7 +497,7 @@ pub fn known(en: &str) -> bool {
 /// The languages that have every text.
 const WHOLE: [&str; 15] = ["cs", "de", "es", "fr", "hu", "it", "ja", "ko", "pl", "pt", "ru", "tr", "vi", "zh-cn", "zh-tw"];
 /// Texts of Mantel that Smooth does not have. The other languages come from there, and show them in English.
-const OURS: [&str; 38] = [
+const OURS: [&str; 39] = [
     "Another program has these keys",
     "Check now",
     "Checking",
@@ -525,6 +525,7 @@ const OURS: [&str; 38] = [
     "Start now",
     "Starting…",
     "Stopping…",
+    "The picture could not be saved",
     "The rest is not shown here.",
     "The right side is not shown here.",
     "There are no modules here",

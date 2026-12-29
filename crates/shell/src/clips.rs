@@ -158,6 +158,7 @@ impl App {
                 let mut icons = self.st.icons.borrow_mut();
                 icons.remove(&format!("preview:{p}"));
                 icons.remove(&format!("{BIG}{p}"));
+                vault::forget(path);
                 let _ = std::fs::remove_file(path);
                 // Its folder goes with it; one that is not empty stays by itself.
                 if let Some(dir) = path.parent().filter(|d| *d != ours) {

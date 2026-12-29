@@ -104,8 +104,16 @@ pub fn install(p: &Places, from: &Path, older: bool) -> Result<String> {
     if !behind.is_empty() {
         said += &format!(" These modules stay off until the newer version is back, because it has written their data: {}.", behind.join(", "));
     }
+    if back && new_list(p, &list.version) {
+        said += " It cannot read the list of what was copied, which is sealed, and begins a new one. The newer version finds the old one again.";
+    }
     p.say(&said);
     Ok(said)
+}
+/// Whether this version does not know the sealed list of the bar (`stash.sealed`, after 0.11.0), and the plain one from before is gone.
+fn new_list(p: &Places, to: &str) -> bool {
+    let there = |f: &str| p.data().join(f).exists();
+    version(to) <= Some([0, 11, 0]) && there("stash.sealed") && !there("stash.json")
 }
 
 /// The program itself says the same as the list.

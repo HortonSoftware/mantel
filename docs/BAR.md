@@ -182,9 +182,11 @@ picture, so the same one is never there twice. There is room for 60 pictures and
 wants that; what is kept for good does not count. What is to be forgotten after some days goes with the minute of the clock.
 
 The list and its pictures are sealed with the key Windows keeps for the user (`platform/vault.rs`), so another account, or a disk in another computer, shows
-nothing. It does not help against programs of the same user. If Windows does not seal something, it stays in memory and is not written. The plain list of an
-older version is read and sealed, once; so is what Smooth has kept. A picture another program is to see, because it is dragged out or opened, becomes an ordinary file before that and stays one. A
-list that cannot be opened is put aside as `stash.bad`. An older Mantel cannot read a sealed list.
+nothing. It does not help against programs of the same user. If Windows does not seal something, or the disk is full, it stays in memory, is
+said once and tried again. The sealed list is `stash.sealed`; the plain `stash.json` and the pictures of an older version stay as they are until this one has run for five minutes and `mantel-setup`
+has accepted it, so that the version from before finds everything if it has to come back. What Smooth has kept can be read too. A picture another program is to see, because it is dragged out or opened, becomes an ordinary file before that and stays one. A
+list that cannot be opened is put aside as `stash.bad`. Mantel up to 0.11.0 does not know the sealed list and begins a new one; `mantel-setup update --older` says so, and the
+newer version puts both together later.
 
 Text that looks like an access key, a token or a private key is not remembered (`core/secrets.rs`). The text in a picture is read by Windows on this
 computer (`platform/ocr.rs`), and QR codes are made by `core/qr.rs`.
@@ -476,7 +478,7 @@ In `%LOCALAPPDATA%\Mantel` (or the folder in `MANTEL_HOME`):
 | | |
 |---|---|
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
-| `todos.json`, `events.json`, `stash.json`, `screen.json` | your data; `stash.json` is sealed |
+| `todos.json`, `events.json`, `stash.sealed`, `screen.json` | your data; `stash.sealed` is sealed, and is a plain `stash.json` in the folder of `MANTEL_HOME` |
 | `habits.json` | what was chosen in the search for which letters; only apps, tools and pages of the settings |
 | `timer.json` | the timer that runs |
 | `cards.json` | which cards of modules have come out |

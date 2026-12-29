@@ -148,6 +148,10 @@ pub enum Tick {
     /// Has somebody else changed the settings file?
     Reread,
     Save,
+    /// Try again to write the pictures that are only in the memory.
+    Held,
+    /// This version is here to stay: what an older one kept without a seal is sealed.
+    Seal,
     Restyle,
     /// The sliders for the place and the size of the bar are at rest.
     Settled,
@@ -187,7 +191,12 @@ const TOLD: Duration = Duration::from_millis(3500);
 const CONFIG: &str = "config.toml";
 const TODOS: &str = "todos.json";
 const OWN: &str = "events.json";
+/// The list of versions up to 0.11.0, and still that in a folder of its own choice, where nothing is sealed.
 const STASH: &str = "stash.json";
+/// Older versions cannot read it, so it has a name that they do not know.
+const SEALED: &str = "stash.sealed";
+/// How long a version runs before it takes away what only the one before it needs. `mantel-setup` has made up its mind long before.
+const STAYS: u64 = 5 * 60 * 1000;
 const SCREEN: &str = "screen.json";
 const HABITS: &str = "habits.json";
 
@@ -328,6 +337,10 @@ pub struct App {
     pub pressing: Option<(smooth_core::ext::Ask, crate::acts::At)>,
     /// Modules that the person has been told about, or has switched on.
     met: std::collections::BTreeSet<String>,
+    /// Up to when it was asked what will begin.
+    reminded: i64,
+    /// The person knows that a picture could not be written.
+    held: bool,
     meet_at: Instant,
     writer: store::Writer,
     lister: wins::Lister,
@@ -337,8 +350,6 @@ pub struct App {
     /// The files with limits of one's own.
     sources: Vec<(String, Option<os::files::Watch>)>,
     agents: [AgentsOf; Maker::ALL.len()],
-    /// Up to when it was asked what will begin.
-    reminded: i64,
     /// The app whose message was clicked, and the window that was in front then.
     pub unanswered: Option<(String, isize)>,
     blinks: Blinks<(isize, u32)>,
@@ -547,7 +558,7 @@ impl App {
         st.user = util::user_name();
         st.todos = store::load(&file(TODOS));
         st.own = store::load(&file(OWN));
-        st.stash = store::load_with(&file(STASH), vault::unseal);
+        st.stash = if vault::seals() { smooth_core::stash::load(&file(SEALED), &file(STASH), vault::settled(), vault::unseal) } else { store::load(&file(STASH)) };
         st.stash.most = Some(st.cfg.feeds.remember);
         st.screen = store::load(&file(SCREEN));
         st.habits = store::load(&file(HABITS));
@@ -609,6 +620,8 @@ impl App {
             unsaved: Unsaved::default(),
             pressing: None,
             met: store::load(&file("met.json")),
+            reminded: util::local_now(),
+            held: false,
             meet_at: Instant::now() + MEET_FIRST,
             writer,
             lister: wins::Lister::default(),
@@ -618,7 +631,6 @@ impl App {
             agents: Default::default(),
             unanswered: None,
             blinks: Default::default(),
-            reminded: util::local_now(),
             hover: None,
             edge: None,
             dropping: false,
@@ -708,9 +720,9 @@ impl App {
             a.after(Tick::Save, 1000);
         }
         crate::clips::sweep(&a.st.stash);
-        // The copy that is installed may be an older one, which could not read them any more.
+        // The version from before may have to come back, and could not read them any more. Neither could the installed copy beside a trial.
         if !run.trial {
-            util::thread("seal", vault::seal_older);
+            a.after(Tick::Seal, STAYS);
         }
         a.look();
         a.windows();
@@ -1319,6 +1331,28 @@ impl App {
                 }
             }
             Tick::Save => self.save(),
+            Tick::Held => {
+                let link = self.link.clone();
+                util::thread("held", move || {
+                    if let Err(p) = vault::again() {
+                        link.send(Msg::NotSaved(p));
+                    }
+                });
+            }
+            Tick::Seal if crate::install::on_trial() => self.after(Tick::Seal, STAYS),
+            Tick::Seal => {
+                if vault::seals() && file(STASH).exists() {
+                    self.unsaved.stash = true;
+                    self.save();
+                }
+                util::thread("seal", || {
+                    store::finish_writing();
+                    if vault::seals() {
+                        vault::retire(&file(SEALED), &file(STASH));
+                    }
+                    vault::seal_older();
+                });
+            }
             Tick::Reread => self.reread(),
             Tick::Restyle => self.restyle(),
             // Everything is built anew for another size, which would pull a slider from under the pointer.
@@ -4051,13 +4085,11 @@ impl App {
         if due.is_empty() {
             return;
         }
-        let events = st.events.iter().filter(|e| !e.all_day).map(|e| (e.start, &e.title, e.place.as_str(), &e.link));
-        // Without a time they are kept at midnight.
-        let own = st.own.iter().filter(|e| smooth_core::date::minutes(e.start) != 0).map(|e| (e.start, &e.title, "", &None));
-        let due = events.chain(own).filter(|e| smooth_core::date::soon(e.0, before, last, st.now)).min_by_key(|e| e.0);
-        let Some((title, link, when)) = due.map(|(start, title, place, link)| (title.clone(), link.clone(), [&st.clock(smooth_core::date::minutes(start)), place].join("  "))) else { return };
         let _ = unsafe { windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK) };
-        self.say_as(&title, when.trim_end(), To::Event(link));
+        for e in due {
+            let when = [&self.st.clock(smooth_core::date::minutes(e.start)), e.place.as_str()].join("  ");
+            self.say_as(&e.title, when.trim_end(), To::Event(e.link));
+        }
     }
     fn timer_done(&mut self) {
         let Some(t) = self.st.timer.take() else { return };
@@ -4284,7 +4316,7 @@ impl App {
             ok &= to.save(file(OWN), &st.own).is_ok();
         }
         if u.stash {
-            ok &= serde_json::to_vec(&st.stash).is_ok_and(|b| to.write(file(STASH), b, vault::seal).is_ok());
+            ok &= serde_json::to_vec(&st.stash).is_ok_and(|b| to.write(file(if vault::seals() { SEALED } else { STASH }), b, vault::seal).is_ok());
         }
         if u.screen {
             ok &= to.save(file(SCREEN), &st.screen).is_ok();
@@ -4306,12 +4338,19 @@ impl App {
     }
     /// The same for a file that could not be written on the other thread.
     fn not_saved(&mut self, path: &Path) {
+        if path.starts_with(file("stash")) {
+            self.after(Tick::Held, 30_000);
+            if !std::mem::replace(&mut self.held, true) {
+                self.say(tr("That did not work"), tr("The picture could not be saved"));
+            }
+            return;
+        }
         let u = &mut self.unsaved;
         match path.file_name().and_then(|n| n.to_str()) {
             Some(CONFIG) => u.config = true,
             Some(TODOS) => u.todos = true,
             Some(OWN) => u.own = true,
-            Some(STASH) => u.stash = true,
+            Some(STASH | SEALED) => u.stash = true,
             Some(SCREEN) => u.screen = true,
             Some(HABITS) => u.habits = true,
             _ => return,
@@ -4321,6 +4360,7 @@ impl App {
     /// Save, and wait for the disk: the program or the computer may be gone in a moment.
     pub fn save_now(&mut self) {
         self.save();
+        let _ = vault::again();
         self.writer.finish();
     }
 

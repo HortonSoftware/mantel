@@ -124,6 +124,7 @@ Notifications = Notifiche
 Add a to-do = Aggiungi attività
 Nothing here yet = Ancora nulla qui
 Loading = Caricamento
+The picture could not be saved = Impossibile salvare l’immagine
 The rest is not shown here. = Il resto non viene mostrato qui.
 The right side is not shown here. = La parte destra non viene mostrata qui.
 What you copy waits here for you = Ciò che copi apparirà qui

@@ -396,9 +396,10 @@ fn going_back_a_version_says_whose_data_is_too_new() {
     let pc = Pc::new("older");
     pc.good(&["install", &text(&pc.package("0.7.0", ""))]);
     put(&pc.p.data().join("core.json"), r#"{"demo":{"off":false,"data_version":2}}"#);
+    put(&pc.p.data().join("stash.sealed"), "sealed");
     let old = text(&pc.package("0.6.0", ""));
     let said = pc.good(&["update", &old, "--older"]);
-    assert!(said.contains("Demo") && pc.mantel_is(Some("0.6.0")), "{said}");
+    assert!(said.contains("Demo") && said.contains("what was copied") && pc.mantel_is(Some("0.6.0")), "{said}");
 }
 
 /// The copy of this program that lies in the package cannot stay there while the folder is exchanged.

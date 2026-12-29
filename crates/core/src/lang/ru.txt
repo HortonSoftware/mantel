@@ -126,6 +126,7 @@ Notifications = Уведомления
 Add a to-do = Добавить задачу
 Nothing here yet = Здесь пока пусто
 Loading = Загрузка
+The picture could not be saved = Не удалось сохранить изображение
 The rest is not shown here. = Остальное здесь не показано.
 The right side is not shown here. = Правая часть здесь не показана.
 What you copy waits here for you = Здесь хранятся скопированные элементы

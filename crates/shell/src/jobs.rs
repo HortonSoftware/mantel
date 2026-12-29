@@ -256,7 +256,7 @@ pub fn bring(link: &Link, pictures: Vec<Vec<u8>>, text: Option<String>) {
 /// The longer side of a picture that is looked at closely.
 pub const BIG: u32 = 720;
 /// Save a picture that was copied. It gets a name that says something wherever it is dragged to, in a
-/// folder of its own. Nothing is kept that Windows does not seal.
+/// folder of its own. What Windows does not seal, or the disk does not take, stays in the memory for now.
 fn keep_picture(link: &Link, p: &Pixels, png: Option<&[u8]>, shot: bool) -> Option<Copied> {
     let dir = data_dir().join("stash");
     // The same picture gets the same name, so copying it twice keeps it once.
@@ -265,7 +265,7 @@ fn keep_picture(link: &Link, p: &Pixels, png: Option<&[u8]>, shot: bool) -> Opti
     // Versions before 0.4 had no folders.
     let old = own.with_extension("png");
     let there = || std::fs::read_dir(&own).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "png"));
-    let path = Some(old).filter(|o| o.exists()).or_else(there).unwrap_or_else(|| {
+    let path = Some(old).filter(|o| o.exists()).or_else(there).or_else(|| os::vault::held_in(&own)).unwrap_or_else(|| {
         let what = if shot { tr("Screenshot") } else { tr("Picture") };
         own.join(format!("{what} {}.png", date::stamp(os::util::local_now())))
     });
@@ -275,9 +275,8 @@ fn keep_picture(link: &Link, p: &Pixels, png: Option<&[u8]>, shot: bool) -> Opti
         Err(_) => {
             let b = png.map_or_else(|| os::image::png(p), |b| Ok(b.to_vec())).ok()?;
             let n = b.len();
-            if os::vault::seal(b).and_then(|b| smooth_core::store::write_atomic(&path, &b)).is_err() {
-                link.send(Msg::NotSaved(path));
-                return None;
+            if os::vault::keep(&path, b).is_err() {
+                link.send(Msg::NotSaved(path.clone()));
             }
             n
         }

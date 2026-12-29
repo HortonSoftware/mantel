@@ -126,6 +126,7 @@ Notifications = Értesítések
 Add a to-do = Teendő hozzáadása
 Nothing here yet = Még nincs itt semmi
 Loading = Betöltés
+The picture could not be saved = A képet nem sikerült elmenteni
 The rest is not shown here. = A többi itt nem látható.
 The right side is not shown here. = A jobb oldala itt nem látható.
 What you copy waits here for you = Amit másolsz, itt vár rád

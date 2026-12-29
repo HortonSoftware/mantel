@@ -70,6 +70,10 @@ fn setup_place() -> Option<PathBuf> {
 pub fn setup() -> Option<PathBuf> {
     setup_place().filter(|p| p.is_file())
 }
+/// Whether `mantel-setup` has not yet made up its mind about this version, and may bring back the one from before (`folder.rs` there).
+pub fn on_trial() -> bool {
+    setup_place().is_some_and(|p| p.with_file_name("swap.json").exists())
+}
 /// It exchanges itself by changing two names, and a power cut between them leaves none. The package has another copy.
 pub fn mend_setup() {
     if let Some(to) = setup_place() {

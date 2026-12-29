@@ -2,6 +2,7 @@
 use crate::color::Color;
 use crate::i18n::tr;
 use crate::search::plain;
+use crate::store::{load_with, Open};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -185,6 +186,28 @@ pub fn strays(dir: &Path, names: &HashSet<String>, lost: &Path, now: SystemTime)
     all.filter(|e| ours(&e.file_name().to_string_lossy().to_lowercase())).map(|e| e.path()).filter(|p| old(p)).collect()
 }
 
+/// The list, from the file that is sealed or from the one of an older version, which cannot read the sealed one and never sees it. The newer
+/// of them counts. `settled`: this version was here to stay and took the older list away, so if there is one again, an older version has
+/// begun it with nothing. Then both belong together.
+pub fn load(sealed: &Path, plain: &Path, settled: bool, open: Open) -> Stash {
+    let time = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    let (ours, theirs) = (time(sealed), time(plain));
+    if ours.is_none() || theirs > ours && !settled {
+        return load_with(plain, open);
+    }
+    let mut all: Stash = load_with(sealed, open);
+    // It was put aside if it could not be opened.
+    if theirs > ours || !sealed.exists() {
+        all.join(load_with(plain, open));
+    }
+    all
+}
+
+/// Whether this is a list, with nothing in it that cannot be read.
+pub fn whole(b: &[u8]) -> bool {
+    serde_json::from_slice::<Stash>(b).is_ok()
+}
+
 /// Lines read from a picture as one text. Between the signs of Chinese and Japanese the reader leaves spaces that nobody wrote.
 pub fn read_text(lines: &[String]) -> String {
     let sign = |c: char| matches!(c, '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}');
@@ -292,6 +315,17 @@ impl Stash {
             }
         }
     }
+    /// Take in another list. What is on both keeps what is known of it here.
+    fn join(&mut self, other: Stash) {
+        self.next = self.items.iter().map(|i| i.id).fold(self.next, u64::max);
+        for i in other.items {
+            if !self.items.iter().any(|x| x.kind == i.kind) {
+                self.next += 1;
+                self.items.push(StashItem { id: self.next, ..i });
+            }
+        }
+        self.items.sort_by_key(|i| std::cmp::Reverse(i.at));
+    }
     pub fn get(&self, id: u64) -> Option<&StashItem> {
         self.items.iter().find(|i| i.id == id)
     }
@@ -376,6 +410,42 @@ mod tests {
         std::fs::File::create(&lost).unwrap().set_modified(SystemTime::now() + Duration::from_secs(20 * 86400)).unwrap();
         assert!(gone(31).is_empty());
         assert_eq!(gone(51).len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn an_older_version_finds_its_list_and_the_newer_one_loses_nothing() {
+        let dir = std::env::temp_dir().join(format!("mantel-lists-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sealed, plain) = (dir.join("stash.sealed"), dir.join("stash.json"));
+        let write = |to: &Path, when: u64, all: &[(&str, i64)]| {
+            let mut s = Stash::default();
+            all.iter().for_each(|(t, at)| _ = s.push(StashKind::Text(t.to_string()), *at, None));
+            std::fs::write(to, serde_json::to_vec(&s).unwrap()).unwrap();
+            std::fs::File::options().write(true).open(to).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(when)).unwrap();
+        };
+        let read = |settled| {
+            let s = load(&sealed, &plain, settled, Ok);
+            let ids: HashSet<u64> = s.items.iter().map(|i| i.id).collect();
+            assert_eq!(ids.len(), s.items.len(), "a number is used twice");
+            s.items.iter().map(|i| i.line()).collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(read(false), "");
+        // The first start after the update.
+        write(&plain, 100, &[("a", 1), ("b", 2)]);
+        assert_eq!(read(false), "b a");
+        write(&sealed, 200, &[("a", 1), ("b", 2), ("c", 3)]);
+        assert_eq!(read(false), "c b a");
+        // The update was taken back, and the older version went on with its own list: "a" was deleted there.
+        write(&plain, 300, &[("b", 2), ("d", 4)]);
+        assert_eq!(read(false), "d b");
+        // It came back much later, and began with nothing.
+        write(&plain, 300, &[("d", 4), ("b", 5)]);
+        assert_eq!(read(true), "d c b a");
+        // Nobody can read the sealed one any more.
+        write(&plain, 100, &[("d", 4)]);
+        std::fs::write(&sealed, "broken").unwrap();
+        assert_eq!(read(true), "d");
+        assert!(dir.join("stash.bad").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]

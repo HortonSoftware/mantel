@@ -128,6 +128,7 @@ Notifications = 通知
 Add a to-do = やることを追加
 Nothing here yet = まだ何もありません
 Loading = 読み込み中
+The picture could not be saved = 画像を保存できませんでした
 The rest is not shown here. = 残りはここには表示されません。
 The right side is not shown here. = 右側はここには表示されません。
 What you copy waits here for you = コピーしたものがここに残ります

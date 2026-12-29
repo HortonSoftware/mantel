@@ -125,6 +125,7 @@ Notifications = Oznámení
 Add a to-do = Přidat úkol
 Nothing here yet = Zatím tu nic není
 Loading = Načítá se
+The picture could not be saved = Obrázek se nepodařilo uložit
 The rest is not shown here. = Zbytek se tu nezobrazuje.
 The right side is not shown here. = Pravá strana se tu nezobrazuje.
 What you copy waits here for you = Tady na vás čeká to, co zkopírujete

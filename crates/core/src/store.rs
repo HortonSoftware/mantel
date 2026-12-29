@@ -312,7 +312,7 @@ fn half_written(name: &str) -> Option<&str> {
 /// Mantel is removed with its settings. Core and the modules keep theirs in the same folder; those are not the bar's to delete.
 pub fn erase(dir: &Path) {
     const OURS: [&str; 15] = ["config", "todos", "events", "stash", "screen", "habits", "claude", "claude-line", "taskbar", "banners", "crash", "update", "timer", "cards", "met"];
-    const ENDS: [&str; 6] = ["toml", "json", "txt", "broken.toml", "bad", "tmp"];
+    const ENDS: [&str; 7] = ["toml", "json", "txt", "sealed", "broken.toml", "bad", "tmp"];
     // With the copies of what could not be read, and what a power cut left half written.
     for f in OURS {
         for end in ENDS {
@@ -352,6 +352,8 @@ mod tests {
             "claude-work.json.77.3.tmp",
             "habits.json",
             "stash.json.4711.0.tmp",
+            "stash.sealed",
+            "stash.sealed.4711.3.tmp",
             "config.toml.4711.12.tmp",
             "crash.txt",
             "cards.json",

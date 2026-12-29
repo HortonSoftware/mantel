@@ -128,6 +128,7 @@ Notifications = 通知
 Add a to-do = 添加待办事项
 Nothing here yet = 暂无内容
 Loading = 正在加载
+The picture could not be saved = 无法保存图片
 The rest is not shown here. = 其余部分不在此处显示。
 The right side is not shown here. = 右侧部分不在此处显示。
 What you copy waits here for you = 复制的内容会显示在这里
