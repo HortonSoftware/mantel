@@ -21,9 +21,12 @@ mantel-kit.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 windows.workspace = true
+windows-numerics.workspace = true
 
 [dev-dependencies]
 # Runs the program as Core would.
 mantel-check = { path = "../check" }
+# Takes the pictures of what the compositor makes of the preview.
+mantel-capture = { path = "../capture" }
 # The hidden desktop of the tests.
 windows = { workspace = true, features = ["Win32_System_JobObjects", "Win32_System_StationsAndDesktops"] }

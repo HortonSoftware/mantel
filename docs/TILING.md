@@ -69,7 +69,7 @@ The panel shows the active window as arranged, floating, or always floating. The
 - `layout`: every layout is a tree of rows and columns. `tree`: the one that was made by hand, with handles at its ends. `engine`: what has to be done, from a picture of the desktop. Both know only numbers, and have the tests.
 - `world`: all that talks to Windows. `desk`: the one thread. It hears of changes through `SetWinEventHook`, out of context, and only while something is arranged. Movements are heard only from the threads of arranged windows, so the pointer wakes nobody.
 - `Engine::landing` decides what comes of a drop. The preview and the drop both ask it, and a test with 4000 made-up desktops compares them, stacks in stacks too.
-- `bubble`: the shape, and the second one if two windows change places between screens. Each is a window of its own, on a thread for both, right below the one in hand, that lets clicks through and is left out of screen captures. During a drag the thread of the dragged window is heard as well. If its program hangs, the shape goes after a second.
+- `bubble`: what is to be seen, from the `Scene` of `scene`. One window for each screen right below the one in hand, one above all for the spot where a window floats again, and one for each new window that glides to its place, for half a second. They let clicks through and are left out of screen captures. All are on a thread of their own, which also looks for the icons (`icons`), with little patience: a program that hangs has none. `stage` is what is drawn in them. During a drag the thread of the dragged window is heard as well. If its program hangs, the shapes go after a second.
 - `keys`: Win and the arrows. A low-level hook, because Explorer has registered these keys. It is there only while a window is arranged, keeps only these keys and only over an arranged window, and is here and not in Core because only this module knows which windows those are. If it misses one, what Windows did is understood as above, and the hook is renewed.
 - Windows are moved all at once with `DeferWindowPos` and `SWP_ASYNCWINDOWPOS`, so one that hangs holds nobody up. They jump and do not glide: many programs paint too slowly for that.
 - Corners: `DWMWA_WINDOW_CORNER_PREFERENCE`. Windows gives none to maximised and snapped windows, so these are made ordinary first.
@@ -91,4 +91,4 @@ The panel shows the active window as arranged, floating, or always floating. The
 
 ## Tests
 
-`hidden_*` in `tests/desktop.rs` run on a desktop of their own that nobody sees, with windows of a second program. `cargo run -p mantel-tiling --example tiling-pics` draws the layouts, the panel and the preview.
+`hidden_*` in `tests/desktop.rs` and `tests/bubble.rs` run on a desktop of their own that nobody sees, with windows of a second program. `cargo run -p mantel-tiling --example tiling-pics` draws the layouts, the panel and the preview.
