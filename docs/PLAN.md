@@ -19,7 +19,7 @@ All of the first list is built, released and in daily use since 2026-12-27: the 
 
 Still to be confirmed by people who use it:
 
-- Alt+Tab back into a game that fills the screen, and the hidden bar on screens above each other (both changed in 0.7.3).
+- Alt+Tab with League of Legends in full screen (changed in 0.9.4, tried with a stand-in for it), and the hidden bar on screens above each other (0.7.3).
 - One card, not two, for a Discord message that comes on the phone and on the PC.
 - Mails as pages with their pictures (0.9.0 and 0.9.1), with real mails.
 - Discord calls: whether Discord opens them to an application without approval shows only when a person tries.

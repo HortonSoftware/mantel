@@ -1281,15 +1281,19 @@ impl App {
             Key::Native(k, shift) => self.native(VIRTUAL_KEY(k), shift),
             Key::SwitchKey(k) => self.switch_key(VIRTUAL_KEY(k)),
             Key::SwitchDone => {
-                // The hook has forgotten this one already. If it knows of one again, that is the next, which comes right after.
-                let next = keys::SWITCHING.load(Relaxed);
                 let to = self.st.switch.get(self.st.selected).copied();
                 // Before our own window goes: while that is in front, the choice is ours, and otherwise Windows makes one of its own.
                 if let Some(h) = to {
-                    wins::activate(h);
+                    wins::call(h);
                 }
-                self.end_switch(to.is_none());
-                keys::SWITCHING.store(next, Relaxed);
+                // The hook has forgotten this one already. If it knows of one again, that is the next, which comes right after.
+                self.drop_switch();
+                if self.panel() == Some(&What::Switcher) {
+                    self.close(to.is_none());
+                }
+                if let Some(h) = to {
+                    wins::insist(h);
+                }
             }
         }
     }
@@ -1343,8 +1347,11 @@ impl App {
         }
     }
     pub fn clear_switch(&mut self) {
-        self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
+        self.drop_switch();
+    }
+    fn drop_switch(&mut self) {
+        self.cancel(Tick::Switcher);
         self.st.switch.clear();
         self.switch_all.clear();
     }

@@ -274,7 +274,11 @@ pub struct App {
     pub touched: Option<isize>,
     pub game: bool,
     /// The screens changed while a game had one, and that is not dealt with yet.
-    put_off: bool,
+    put_off: PutOff,
+    /// Fills a screen while Windows speaks of a game in full screen, since then. Its word lags behind, and does not say which window it means.
+    maybe: (isize, Instant),
+    /// The game is in front and does not fill the screen, since then. For a moment that is so whenever it comes back.
+    shrunk: Option<Instant>,
     visible: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
@@ -438,7 +442,9 @@ impl App {
             over: None,
             touched: None,
             game: false,
-            put_off: false,
+            put_off: PutOff::No,
+            maybe: (0, Instant::now()),
+            shrunk: None,
             visible: true,
             listening: None,
             used: (String::new(), util::now()),
@@ -1026,9 +1032,16 @@ impl App {
         }
         if ACTIVATED.contains(&code) {
             self.activated();
+            // Not over a game that has the screen or is just taking it, which may not be known here yet.
+            let front = wins::foreground();
+            let game = wins::is_game(front) || self.game_up();
+            let on = wins::fullscreen(front);
             for s in &self.screens {
+                if game && (self.full(s.m.id) || on.is_none_or(|m| m == s.m.id)) {
+                    continue;
+                }
                 // A tray app's own popup must be free to appear over Quick settings.
-                if !self.full(s.m.id) && !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
                     s.raise();
                 }
             }
@@ -1594,20 +1607,23 @@ impl App {
     fn rebuild(&mut self) {
         // A game with a resolution of its own changes the screen as well. New windows of ours on top of it would throw it out of full screen
         // at once. It gives the old one back when it goes; until then only what moved on the other screens is put right.
-        if self.game_up() {
-            let now = self.monitors();
-            for s in &mut self.screens {
-                if let Some(m) = now.iter().find(|m| m.id == s.m.id) {
-                    s.follow(m);
-                }
+        let now = if self.game_up() { PutOff::Game } else { PutOff::No };
+        match (std::mem::replace(&mut self.put_off, now), now) {
+            (_, PutOff::Game) => {
+                self.follow();
+                return self.after(Tick::Display, 1500);
             }
-            self.find_brinks();
-            self.put_off = true;
-            return self.after(Tick::Display, 1500);
-        }
-        if std::mem::take(&mut self.put_off) {
-            // Windows takes a moment to change back.
-            return self.after(Tick::Display, 1200);
+            (PutOff::Game, _) => {
+                // Windows takes a moment to change back.
+                self.follow();
+                self.put_off = PutOff::Wait;
+                return self.after(Tick::Display, 1200);
+            }
+            (PutOff::Wait, _) => {
+                self.follow();
+                self.reserve();
+            }
+            (PutOff::No, _) => {}
         }
         self.find_brinks();
         let same = {
@@ -1634,9 +1650,29 @@ impl App {
         }
         self.start_over();
     }
+    /// Screens that are only somewhere else now, because the one beside them has another size.
+    fn follow(&mut self) {
+        let now = util::monitors();
+        for s in &mut self.screens {
+            if let Some(m) = now.iter().find(|m| m.id == s.m.id) {
+                s.follow(m);
+            }
+        }
+        self.find_brinks();
+    }
+    /// What is in front, or will be again: Start and the switcher take the keyboard from a game for a while.
+    fn front_window(&self) -> isize {
+        let front = wins::foreground();
+        let ours = self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == front);
+        if ours {
+            self.before
+        } else {
+            front
+        }
+    }
     /// A game has a screen, or is just taking it or giving it back.
     fn game_up(&self) -> bool {
-        let front = wins::foreground();
+        let front = self.front_window();
         wins::game_running() || wins::fullscreen(front).is_some() && self.known_game(front)
     }
     /// Of a window that fills a screen. A game that keeps others from looking at it does not say what it is.
@@ -1882,9 +1918,7 @@ impl App {
 
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
-        let foreground = wins::foreground();
-        // Start takes focus from the game. Keep checking the window it will return to.
-        let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
+        let front = self.front_window();
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
         for s in &self.screens {
@@ -1905,9 +1939,7 @@ impl App {
         let (fills, running) = (wins::fullscreen(front).is_some(), wins::game_running());
         let known = fills && self.known_game(front);
         let front_is_game = !covered.is_empty() && (known || running);
-        if fills && (known || running) {
-            wins::saw_game(front, running);
-        }
+        self.remember_game(front, fills, known, running && covered.len() == 1);
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
         if game != self.game {
@@ -1953,6 +1985,28 @@ impl App {
             self.close(false);
         }
         self.aside();
+    }
+    /// For Alt+Tab, which is that of Windows then.
+    fn remember_game(&mut self, front: isize, fills: bool, known: bool, running: bool) {
+        const SURE: Duration = Duration::from_millis(1500);
+        if !(fills && running) {
+            self.maybe.0 = 0;
+        } else if self.maybe.0 != front {
+            self.maybe = (front, Instant::now());
+            self.after(Tick::Look, SURE.as_millis() as u64 + 50);
+        }
+        let alone = self.maybe.0 == front && front != 0 && self.maybe.1.elapsed() >= SURE;
+        if known && fills || alone {
+            wins::saw_game(front, alone);
+        }
+        if fills || !wins::is_game(front) {
+            self.shrunk = None;
+        } else if self.shrunk.get_or_insert_with(Instant::now).elapsed() >= SURE {
+            wins::forget_game();
+            self.shrunk = None;
+        } else {
+            self.after(Tick::Look, SURE.as_millis() as u64 + 50);
+        }
     }
     /// Whether a screen belongs to something that is full screen.
     pub fn full(&self, id: isize) -> bool {
@@ -2284,7 +2338,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
-        if p.what == What::Switcher {
+        if p.what == What::Switcher && !self.switch_all.is_empty() {
             self.clear_switch();
         }
         if p.what == What::Start {
@@ -2821,6 +2875,16 @@ fn look_of(pal: &Palette, reduced: bool, solid: bool) -> Look {
     let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let accent = Accent([part(pal.accent.r), part(pal.accent.g), part(pal.accent.b)]);
     Look { theme: if pal.dark { look::Theme::Dark } else { look::Theme::Light }, accent, reduced_motion: reduced, transparency: !solid }
+}
+
+/// Changed screens and a game, see `App::rebuild`.
+#[derive(Clone, Copy, PartialEq)]
+enum PutOff {
+    No,
+    /// Until it is gone.
+    Game,
+    /// It is gone, and Windows is about to give the old resolution back.
+    Wait,
 }
 
 /// Whether the bar should step aside for a game.
