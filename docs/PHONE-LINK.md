@@ -76,7 +76,7 @@ and buttons never wait behind a file. The first line is from the PC:
 - **`give`**: the PC sends a file. After `go` it sends the pieces. `n` only if the phone has asked for it with `fetch`.
 - **`take`**: the PC wants the file that was offered with this `id`. After `go` the phone sends the pieces.
 - **`pictures`**: stays open. The phone says `{"kind":"thumb","key":"capture/41"}`, the PC `{"kind":"thumb","key":"capture/41","bytes":8123}` and
-  then that many bytes of JPEG, at most 512 pixels wide or high and 200,000 bytes. 0 bytes: there is none. In the order of the questions; the
+  then that many bytes of JPEG, at most 512 pixels wide or high and 200,000 bytes. Of one that is wider than 16:9 or higher than wide only the middle. 0 bytes: there is none. In the order of the questions; the
   phone has at most 24 open, and waits 30 seconds for the lane itself.
 
 **Pieces**: four bytes with the length, the highest first, then so many bytes, from 1 to 262,144. Length 0 ends the file, and 32 bytes follow, the

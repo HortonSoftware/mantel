@@ -28,6 +28,9 @@ impl Drop for Apartment {
     }
 }
 
+/// So many pixels has the shorter side of a tile on the phone.
+const TILE: u32 = 256;
+
 /// How large a picture gets that has to fit. Never larger than it is.
 fn fit(w: u32, h: u32) -> (u32, u32) {
     let k = (f64::from(SMALL) / f64::from(w.max(h).max(1))).min(1.0);
@@ -35,9 +38,16 @@ fn fit(w: u32, h: u32) -> (u32, u32) {
     (of(w), of(h))
 }
 
+/// The middle of a picture that is much wider than high, or higher than wide: left, top, width and height. The phone fills a tile with it, and what
+/// it does not show there would only take the sharpness from the rest.
+fn middle(w: u32, h: u32) -> (u32, u32, u32, u32) {
+    let (cw, ch) = (w.min((u64::from(h) * 16 / 9) as u32).max(1), h.min(w).max(1));
+    ((w - cw.min(w)) / 2, (h - ch.min(h)) / 2, cw, ch)
+}
+
 /// Of a saved file: from the small picture that its module keeps, or from the picture itself. None: there is none.
 pub fn of_file(f: &File, most: usize) -> Option<Vec<u8>> {
-    let read = |path: &str| {
+    let read = |path: &str, enough: u32| {
         let path = Path::new(path);
         if !on_drive(path) {
             return None;
@@ -46,10 +56,13 @@ pub fn of_file(f: &File, most: usize) -> Option<Vec<u8>> {
         unsafe {
             let make = factory().ok()?;
             let d = make.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
-            jpeg(&make, &d, most).ok()?
+            jpeg(&make, &d, most, true, enough).ok()?
         }
     };
-    f.thumb.as_deref().and_then(read).or_else(|| (f.kind == FileKind::Picture).then(|| read(&f.path))?)
+    // The kept one may be too low for a tile. Then the picture itself is better, if there is more in it.
+    let enough = if f.kind == FileKind::Picture { TILE.min(f.width.min(f.height)) } else { 0 };
+    let kept = f.thumb.as_deref();
+    kept.and_then(|t| read(t, enough)).or_else(|| (f.kind == FileKind::Picture).then(|| read(&f.path, 0))?).or_else(|| kept.and_then(|t| read(t, 0)))
 }
 /// Of a picture in memory.
 pub fn of_bytes(bytes: &[u8], most: usize) -> Option<Vec<u8>> {
@@ -59,7 +72,7 @@ pub fn of_bytes(bytes: &[u8], most: usize) -> Option<Vec<u8>> {
         let s = make.CreateStream().ok()?;
         s.InitializeFromMemory(bytes).ok()?;
         let d = make.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
-        jpeg(&make, &d, most).ok()?
+        jpeg(&make, &d, most, false, 0).ok()?
     }
 }
 
@@ -67,15 +80,21 @@ unsafe fn factory() -> Result<IWICImagingFactory> {
     CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
 }
 
-/// None: it does not get small enough.
-unsafe fn jpeg(make: &IWICImagingFactory, from: &IWICBitmapDecoder, most: usize) -> Result<Option<Vec<u8>>> {
+/// `tile`: only the middle of a long one. None: it does not get small enough, or its shorter side has fewer than `enough` pixels.
+unsafe fn jpeg(make: &IWICImagingFactory, from: &IWICBitmapDecoder, most: usize, tile: bool, enough: u32) -> Result<Option<Vec<u8>>> {
     let frame = from.GetFrame(0)?;
     let (mut w, mut h) = (0, 0);
     frame.GetSize(&mut w, &mut h)?;
-    let (w, h) = fit(w, h);
+    if w.min(h) < enough {
+        return Ok(None);
+    }
+    let (x, y, cw, ch) = if tile { middle(w, h) } else { (0, 0, w, h) };
+    let part = make.CreateBitmapClipper()?;
+    part.Initialize(&frame, &WICRect { X: x as i32, Y: y as i32, Width: cw as i32, Height: ch as i32 })?;
+    let (w, h) = fit(cw, ch);
     // Scaled first, so that a large file is never in memory as a whole if its format allows that.
     let scaled = make.CreateBitmapScaler()?;
-    scaled.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
+    scaled.Initialize(&part, w, h, WICBitmapInterpolationModeFant)?;
     // What is clear becomes black, which is what multiplied colours are without the rest.
     let flat = make.CreateFormatConverter()?;
     flat.Initialize(&scaled, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
@@ -174,9 +193,24 @@ pub(crate) mod tests {
         std::fs::write(&two, bmp(8, 8)).unwrap();
         let text = |p: &Path| p.to_str().unwrap().to_string();
         let mut f = File { id: 1, kind: FileKind::Picture, path: text(&one), thumb: Some(text(&two)), name: "a".into(), time: 1, width: 40, height: 20, bytes: 1, seconds: None };
+        assert_eq!(size(&of_file(&f, 200_000).unwrap()), (35, 20), "more than in the small one");
+        (f.width, f.height) = (8, 8);
         assert_eq!(size(&of_file(&f, 200_000).unwrap()), (8, 8));
+        (f.width, f.height) = (40, 20);
         f.thumb = Some(text(&dir.join("gone.jpg")));
-        assert_eq!(size(&of_file(&f, 200_000).unwrap()), (40, 20));
+        assert_eq!(size(&of_file(&f, 200_000).unwrap()), (35, 20));
+        // Too low a small one, and more in the picture itself: that, and of a long one the middle.
+        let (long, high) = (dir.join("long.bmp"), dir.join("high.bmp"));
+        std::fs::write(&long, bmp(1600, 300)).unwrap();
+        std::fs::write(&high, bmp(200, 900)).unwrap();
+        (f.path, f.thumb, f.width, f.height) = (text(&long), Some(text(&one)), 1600, 300);
+        assert_eq!(size(&of_file(&f, 200_000).unwrap()), (512, 288));
+        (f.path, f.width, f.height) = (text(&high), 200, 900);
+        assert_eq!(size(&of_file(&f, 200_000).unwrap()), (200, 200));
+        f.path = text(&dir.join("gone.bmp"));
+        assert_eq!(size(&of_file(&f, 200_000).unwrap()), (35, 20), "better the small one than none");
+        assert_eq!((middle(0, 0), middle(1, 5000), middle(1920, 1080)), ((0, 0, 1, 1), (0, 2499, 1, 1), (0, 0, 1920, 1080)));
+        (f.path, f.thumb, f.width, f.height) = (text(&one), Some(text(&dir.join("gone.jpg"))), 40, 20);
         // A recording is not read as a picture, and nothing is read from a network.
         f.kind = FileKind::Video;
         assert_eq!(of_file(&f, 200_000), None);
