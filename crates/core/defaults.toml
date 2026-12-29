@@ -2,14 +2,15 @@
 
 [general]
 language = "auto"
-size = "normal"
+size = 100.0
 replace_taskbar = true
 win_key = true
 alt_tab = true
 media_keys = true
 clips_key = true
+search_key = true
 clock = "auto"
-week_starts_monday = true
+week = "monday"
 updates = true
 
 [look]
@@ -34,7 +35,7 @@ reserve_space = true
 icon_size = 26.0
 magnify = true
 middle_click_closes = false
-wheel_volume = true
+wheel = "volume"
 labels = true
 disk = "free"
 

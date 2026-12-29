@@ -4,8 +4,9 @@ use crate::procs::{self, Proc};
 use crate::{takeover, Result};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use windows::core::{w, HSTRING};
+use windows::core::{s, w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -180,38 +181,144 @@ pub fn quit_mantel(p: &Places) -> Result<()> {
 
 /// The last resort, for when neither the bar nor its guard has done it. The number in the note is how the taskbar was before.
 pub fn taskbar_back(p: &Places) {
-    let Ok(note) = std::fs::read_to_string(p.hidden()) else { return };
+    let note = std::fs::read_to_string(p.hidden());
     // While Smooth runs, it is Smooth that hides it.
     if main_of(&takeover::App::Smooth.file(p)).is_some() || bar(p) {
         return;
     }
+    if p.root.is_none() {
+        show_brightness();
+    }
+    let Ok(note) = note else { return };
     if p.root.is_none() && !show_taskbar(note.trim().parse().unwrap_or(ABS_ALWAYSONTOP)) {
         // Explorer does not run. When it comes back its taskbar is there, and the note is for the next bar.
         return;
     }
     let _ = std::fs::remove_file(p.hidden());
 }
+/// The windows of Explorer of this class.
+fn explorers(class: PCWSTR) -> Vec<HWND> {
+    let Some(explorer) = std::env::var_os("SystemRoot").map(|r| Path::new(&r).join("explorer.exe")) else { return vec![] };
+    let all: Vec<u32> = procs::of(&explorer).iter().map(|p| p.id).collect();
+    let (mut found, mut after) = (vec![], None);
+    // SAFETY: only looks at windows.
+    unsafe {
+        while let Ok(h) = FindWindowExW(None, after, class, None) {
+            let mut id = 0;
+            GetWindowThreadProcessId(h, Some(&mut id));
+            if all.contains(&id) {
+                found.push(h);
+            }
+            after = Some(h);
+        }
+    }
+    found
+}
+
+/// Set by the bar on a taskbar that it made see-through (`taskbar.rs` there). The value: 1 if it was an ordinary window before, 2 if
+/// it was a layered one already.
+const CLEAR: PCWSTR = w!("Mantel.Clear");
+/// Where the bar notes Explorer's own list of tasks while its own takes the place (`tray.rs` there).
+const REAL: PCWSTR = w!("Mantel.Tasks");
+const TASKS: PCWSTR = w!("TaskbandHWND");
+
+/// Entirely see-through. Then the mouse goes through it as well.
+fn unseen(h: HWND) -> bool {
+    let (mut a, mut how) = (255, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    // SAFETY: only looks at the window, and both numbers live through the call.
+    unsafe { GetLayeredWindowAttributes(h, None, Some(&mut a), Some(&mut how)) }.is_ok() && how.contains(LWA_ALPHA) && a == 0
+}
+/// `plain`: it was no layered window before.
+fn solid(h: HWND, plain: bool) {
+    // SAFETY: plain numbers for a window; one that is gone is an error and nothing more.
+    unsafe {
+        let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
+        if plain {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, GetWindowLongPtrW(h, GWL_EXSTYLE) & !(WS_EX_LAYERED.0 as isize));
+        }
+    }
+}
+/// Undoes what the bar did to a taskbar of Explorer. One it did nothing to stays as it is.
+fn untouch(h: HWND) {
+    // SAFETY: the properties hold numbers and windows, which are looked at before anybody relies on them.
+    unsafe {
+        let was = GetPropW(h, CLEAR).0 as isize;
+        if was != 0 {
+            solid(h, was == 1);
+            let _ = RemovePropW(h, CLEAR);
+        }
+        let real = GetPropW(h, REAL);
+        if !real.is_invalid() {
+            if IsWindow(Some(HWND(real.0))).as_bool() {
+                let _ = SetPropW(h, TASKS, Some(real));
+            }
+            let _ = RemovePropW(h, REAL);
+        }
+    }
+}
+/// The little window that Windows shows the brightness in, which the bar keeps out of sight while it says so itself (`indicator.rs`
+/// there). Others of this class lie in other layers.
+fn show_brightness() {
+    type Band = unsafe extern "system" fn(HWND, *mut u32) -> BOOL;
+    // SAFETY: the function has had this shape since Windows 8. Without it nothing is done.
+    let band = unsafe {
+        let Some(f) = GetModuleHandleW(w!("user32.dll")).ok().and_then(|m| GetProcAddress(m, s!("GetWindowBand"))) else { return };
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, Band>(f)
+    };
+    let layer = |h| {
+        let mut n = 0;
+        // SAFETY: the number lives through the call.
+        unsafe { band(h, &mut n) }.as_bool().then_some(n)
+    };
+    explorers(w!("XamlExplorerHostIslandWindow")).into_iter().filter(|h| layer(*h) == Some(18) && unseen(*h)).for_each(|h| solid(h, true));
+}
 fn show_taskbar(state: u32) -> bool {
-    let Some(explorer) = std::env::var_os("SystemRoot").map(|r| Path::new(&r).join("explorer.exe")) else { return false };
-    let explorers: Vec<u32> = procs::of(&explorer).iter().map(|p| p.id).collect();
-    let mut first = None;
+    let bars = [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")].map(explorers).concat();
     // SAFETY: only the windows of Explorer are spoken to, and the structure lives through the call.
     unsafe {
-        for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
-            let mut after = None;
-            while let Ok(h) = FindWindowExW(None, after, class, None) {
-                let mut id = 0;
-                GetWindowThreadProcessId(h, Some(&mut id));
-                if explorers.contains(&id) {
-                    let _ = ShowWindowAsync(h, SW_SHOWNA);
-                    first.get_or_insert(h);
-                }
-                after = Some(h);
-            }
+        for h in &bars {
+            let _ = ShowWindowAsync(*h, SW_SHOWNA);
         }
-        let Some(h) = first else { return false };
+        // What can be seen comes first; this waits for Explorer.
+        bars.iter().for_each(|h| untouch(*h));
+        let Some(h) = bars.first().copied() else { return false };
         let mut d = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, hWnd: h, lParam: LPARAM(state as isize), ..Default::default() };
         SHAppBarMessage(ABM_SETSTATE, &mut d);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// On windows of its own that nobody sees, never on the taskbar.
+    #[test]
+    fn a_taskbar_made_see_through_is_put_right() {
+        for (was, before) in [(1, WS_EX_TOOLWINDOW), (2, WS_EX_TOOLWINDOW | WS_EX_LAYERED)] {
+            // SAFETY: windows of this thread, closed at the end.
+            unsafe {
+                let window = |ex| CreateWindowExW(ex, w!("STATIC"), None, WS_POPUP, 0, 0, 10, 10, None, None, None, None).unwrap();
+                let (h, real, other) = (window(before), window(WS_EX_TOOLWINDOW), window(WS_EX_TOOLWINDOW));
+                let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+                SetPropW(h, CLEAR, Some(HANDLE(was as _))).unwrap();
+                SetWindowLongPtrW(h, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+                SetLayeredWindowAttributes(h, COLORREF(0), 0, LWA_ALPHA).unwrap();
+                SetPropW(h, TASKS, Some(HANDLE(other.0))).unwrap();
+                SetPropW(h, REAL, Some(HANDLE(real.0))).unwrap();
+                assert!(unseen(h));
+                // The second time there is nothing left to do.
+                for _ in 0..2 {
+                    untouch(h);
+                    assert!(!unseen(h));
+                    assert_eq!(GetWindowLongPtrW(h, GWL_EXSTYLE), style);
+                    assert_eq!(GetPropW(h, TASKS).0, real.0);
+                    assert!(GetPropW(h, CLEAR).is_invalid() && GetPropW(h, REAL).is_invalid());
+                }
+                RemovePropW(h, TASKS).unwrap();
+                for w in [h, real, other] {
+                    DestroyWindow(w).unwrap();
+                }
+            }
+        }
+    }
 }

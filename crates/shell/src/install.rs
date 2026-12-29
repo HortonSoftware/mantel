@@ -2,10 +2,10 @@
 //! connection to Claude Code. All that is written outside the data folder belongs to the current user and can be undone.
 use crate::guard;
 use smooth_core::config::Config;
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{pair, tr};
 use smooth_core::store::write_atomic;
 use smooth_core::APP;
-use smooth_platform::util;
+use smooth_platform::{util, vault};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -38,9 +38,14 @@ fn lasting() -> Result<(), String> {
     }
 }
 
+/// Whether what stands there still starts something.
+fn starts(entry: &str) -> bool {
+    let there = |p: &str| Path::new(p).is_file();
+    there(&smooth_core::removal::split(entry, there).0)
+}
 pub fn autostart() -> bool {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))
 }
 pub fn set_autostart(on: bool) -> Done {
     lasting().map_err(wrong)?;
@@ -146,8 +151,9 @@ fn adopt_into(from: &Path, to: &Path) -> Result<Vec<String>, String> {
             write_atomic(&to.join(name), &b).map_err(|e| e.to_string())?;
         }
     }
-    // The shelf names its pictures by their place in the folder of Smooth.
-    if read("stash.json")?.and_then(|b| json(&b)).is_some_and(|v| v["items"].as_array().is_some_and(|i| !i.is_empty())) {
+    // The shelf names its pictures by their place in the folder of Smooth. It is sealed, and one that cannot be opened was not empty.
+    let some = |b: Vec<u8>| vault::unseal(b).map_or(true, |b| json(&b).is_some_and(|v| v["items"].as_array().is_some_and(|i| !i.is_empty())));
+    if read("stash.json")?.is_some_and(some) {
         stay.push("what was copied");
     }
     if from.join("screen.json").exists() {
@@ -185,6 +191,12 @@ const FLAG: &str = "--mantel-statusline";
 fn claude_settings() -> PathBuf {
     std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| folder("USERPROFILE", ".claude")).join("settings.json")
 }
+/// Whose limits a status line tells. Who has several accounts gives each a folder of its own; the usual one is where every program is sent.
+fn claude_account() -> String {
+    let usual = util::reg_text(HKEY_CURRENT_USER, "Environment", "CLAUDE_CONFIG_DIR").map_or_else(|| folder("USERPROFILE", ".claude"), PathBuf::from);
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).filter(|d| *d != usual);
+    dir.map_or(String::new(), |d| smooth_core::usage::claude_account(&d.to_string_lossy()))
+}
 /// How the settings of Claude Code were before Mantel first changed them.
 fn before_us(settings: &Path) -> PathBuf {
     settings.with_extension("json.before-mantel")
@@ -200,7 +212,7 @@ fn read_settings() -> Result<serde_json::Map<String, serde_json::Value>, String>
         Ok(t) => match serde_json::from_str(t.trim_start_matches('\u{feff}')) {
             Ok(serde_json::Value::Object(m)) => Ok(m),
             // Better not to touch a file we do not understand.
-            _ => Err(format!("{}: {}", tr("This file cannot be read"), p.display())),
+            _ => Err(pair(tr("This file cannot be read"), p.display())),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
         Err(e) => Err(e.to_string()),
@@ -254,7 +266,9 @@ pub fn claude_setup() -> Result<(), String> {
 }
 /// Give the user their own status line back, and forget what Claude Code told.
 pub fn claude_undo() -> Result<(), String> {
-    let _ = std::fs::remove_file(crate::jobs::claude_file());
+    for (_, f) in smooth_core::store::claude_files(&util::data_dir()) {
+        let _ = std::fs::remove_file(f);
+    }
     // A trial has connected nothing. What is there belongs to an installed copy, and the line from before is in the folder of that one.
     if guard::tried() {
         return Ok(());
@@ -289,13 +303,14 @@ pub fn claude_line() {
     let mut json = String::new();
     let _ = std::io::stdin().read_to_string(&mut json);
     let plan = smooth_core::usage::claude(&json, util::now());
-    if plan.is_some() {
-        let _ = write_atomic(&crate::jobs::claude_file(), json.as_bytes());
+    let file = crate::jobs::claude_file(&claude_account());
+    if let Some(note) = smooth_core::usage::claude_note(&std::fs::read_to_string(&file).unwrap_or_default(), &json) {
+        let _ = write_atomic(&file, note.as_bytes());
     }
     if let Ok(line) = std::fs::read_to_string(earlier_line()) {
         let bash = (std::env::var_os("MSYSTEM").is_some() || std::env::var_os("SHELL").is_some()).then(git_bash).flatten();
         let args = if bash.is_some() { &["-c"][..] } else { &["-NoProfile", "-Command"][..] };
-        let mut c = Command::new(bash.unwrap_or("powershell.exe".into()));
+        let mut c = Command::new(bash.unwrap_or_else(|| util::system(r"WindowsPowerShell\v1.0\powershell.exe").into()));
         c.args(args).arg(line).stdin(Stdio::piped()).creation_flags(CREATE_NO_WINDOW.0);
         if let Ok(mut p) = c.spawn() {
             if let Some(mut i) = p.stdin.take() {
@@ -307,10 +322,10 @@ pub fn claude_line() {
     }
     let v: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
     let ai = Config::load(&crate::app::file("config.toml")).ai;
-    let left = if ai.count == smooth_core::config::Count::Left { " left" } else { "" };
+    let what = if ai.count == smooth_core::config::Count::Left { "left" } else { "used" };
     let mut out = v.pointer("/model/display_name").and_then(|m| m.as_str()).unwrap_or("Claude").to_string();
     for w in plan.iter().flat_map(|p| &p.windows) {
-        out += &format!(" · {} {:.0}%{left}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
+        out += &format!(" · {} {:.0}% {what}", if w.length < 86400 { "5h" } else { "7d" }, ai.shown(w.used / 100.0) * 100.0);
     }
     println!("{out}");
 }
@@ -318,6 +333,7 @@ pub fn claude_line() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smooth_core::config::Week;
 
     /// Starts itself again as a trial, with folders of its own for everything that could be written.
     #[test]
@@ -367,7 +383,7 @@ mod tests {
         let said = |s: &[&str]| Ok(s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(adopt_into(&from, &to), said(&["Smooth has these in a form that cannot be read: events.", "These stay in Smooth: what was copied."]));
         let c = Config::load(&to.join("config.toml"));
-        assert_eq!((c.general.week_starts_monday, c.general.size, c.feeds.calendars.len()), (false, Config::default().general.size, 1));
+        assert_eq!((c.general.week, c.general.size, c.feeds.calendars.len()), (Week::Sunday, Config::default().general.size, 1));
         assert!(to.join("todos.json").exists() && !to.join("events.json").exists());
         assert_eq!(std::fs::read_to_string(from.join("config.toml")).unwrap(), theirs);
         assert_eq!(std::fs::read_dir(&from).unwrap().count(), 4, "nothing is moved or renamed there");
@@ -375,7 +391,9 @@ mod tests {
         std::fs::remove_file(from.join("stash.json")).unwrap();
         std::fs::remove_file(from.join("events.json")).unwrap();
         assert_eq!(adopt_into(&from, &to), said(&["Mantel had its own already and keeps them: settings, to-dos."]));
-        assert!(!Config::load(&to.join("config.toml")).general.week_starts_monday, "what is there stays");
+        assert_eq!(Config::load(&to.join("config.toml")).general.week, Week::Sunday, "what is there stays");
+        std::fs::write(from.join("stash.json"), b"Smooth sealed 1\nnot by us").unwrap();
+        assert_eq!(adopt_into(&from, &to), said(&["Mantel had its own already and keeps them: settings, to-dos.", "These stay in Smooth: what was copied."]));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -397,6 +415,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn notices_that_the_copy_to_start_is_gone() {
+        let here = std::env::current_exe().unwrap().display().to_string();
+        assert!(starts(&format!("\"{here}\"")) && starts(&here) && starts(&format!("\"{here}\" --later")));
+        for gone in [format!("\"{here}.gone.exe\""), String::new(), r#""C:\Nowhere\mantel.exe"#.into()] {
+            assert!(!starts(&gone), "{gone}");
+        }
+    }
     #[test]
     fn knows_which_copy_a_status_line_runs() {
         assert_eq!(copy("C:/Apps/mantel.exe --mantel-statusline"), Some(Path::new("C:/Apps/mantel.exe")));

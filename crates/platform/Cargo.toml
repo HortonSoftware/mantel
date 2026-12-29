@@ -14,6 +14,7 @@ windows-core.workspace = true
 windows-collections.workspace = true
 windows-numerics.workspace = true
 webview2-com.workspace = true
+windows-future.workspace = true
 
 [dev-dependencies]
 # Its hook for Win+Shift+S sits in the same chain as ours. Only to test the two together.

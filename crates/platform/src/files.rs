@@ -3,11 +3,47 @@
 //! It is asked in its own language, through its OLE DB provider. The classes for apps (`StorageFolder` with a query) ask the same index,
 //! but look for the letters anywhere in a name, in one folder, and make an object of every file: that took from half a second to five.
 //! Words that begin so are answered from a sorted list, within 5 to 100 ms, and letters in the middle of a word are looked for afterwards.
+//!
+//! Whoever has the program Everything can let it answer instead.
+mod everything;
+
 use smooth_core::looking::{self, Index as State};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Arc, Mutex};
 use windows::core::*;
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Search::*;
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
+
+/// Somebody watches a folder for as long as this is kept.
+pub struct Watch(Arc<OwnedHandle>);
+impl Drop for Watch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetEvent(HANDLE(self.0.as_raw_handle()));
+        }
+    }
+}
+/// Reports whenever something in a folder is written, renamed or deleted; sleeps in between.
+pub fn watch(dir: &std::path::Path, mut post: impl FnMut() + Send + 'static) -> Option<Watch> {
+    let end = Arc::new(unsafe { OwnedHandle::from_raw_handle(CreateEventW(None, true, false, None).ok()?.0) });
+    let (dir, kept) = (HSTRING::from(dir.as_os_str()), Watch(end.clone()));
+    crate::util::thread("files-watch", move || unsafe {
+        let Ok(h) = FindFirstChangeNotificationW(&dir, false, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE) else { return };
+        while WaitForMultipleObjects(&[HANDLE(end.as_raw_handle()), h], false, INFINITE).0 == WAIT_OBJECT_0.0 + 1 {
+            // Asked for again first, so that nothing is missed in between.
+            let more = FindNextChangeNotification(h).is_ok();
+            post();
+            if !more {
+                break;
+            }
+        }
+        let _ = FindCloseChangeNotification(h);
+    });
+    Some(kept)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
@@ -17,7 +53,15 @@ pub struct Hit {
 }
 
 /// What programs keep for themselves, and shortcuts to apps, which are found as apps.
-const OF_NO_USE: [&str; 2] = [r"\AppData\", r"\Start Menu\"];
+const OF_NO_USE: [&str; 5] = [r"\appdata\", r"\start menu\", r"\node_modules\", r"\.git\", r"\__pycache__\"];
+fn of_use(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    !path.is_empty() && !OF_NO_USE.iter().any(|p| path.contains(p))
+}
+/// What was typed, without the signs that mean something in a question.
+fn words(query: &str) -> impl Iterator<Item = String> + '_ {
+    query.split_whitespace().map(|w| w.replace(['"', '*', '(', ')', ':', '\0'], "")).filter(|w| !w.is_empty())
+}
 /// So many are looked at for the few that are shown. The next letter chooses among them while its own answer is on the way.
 /// Each takes the provider about half a millisecond.
 pub const NEAR: usize = 64;
@@ -96,7 +140,7 @@ impl Index {
         Ok(self.useful(self.ask(&newest(&what, ""), Some(stop))?))
     }
     fn useful(&self, mut v: Vec<Hit>) -> Vec<Hit> {
-        v.retain(|h| !OF_NO_USE.iter().any(|p| h.path.contains(p)));
+        v.retain(|h| of_use(&h.path));
         let own = |h: &Hit| !self.home.is_empty() && h.path.get(..self.home.len()).is_some_and(|p| p.eq_ignore_ascii_case(&self.home));
         v.sort_by_key(|h| !own(h));
         v
@@ -239,7 +283,7 @@ pub fn state() -> State {
 }
 
 /// Answers for every letter, on threads of its own that sleep in between and end with it.
-pub struct Finder(std::sync::mpsc::Sender<String>);
+pub struct Finder(std::sync::mpsc::Sender<(String, bool)>);
 /// What it has to say about `query`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
@@ -256,7 +300,7 @@ const PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl Finder {
     pub fn new(tell: impl Fn(Answer) + Send + Sync + 'static) -> Finder {
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let (tx, rx) = std::sync::mpsc::channel::<(String, bool)>();
         let tell = Arc::new(tell);
         crate::util::thread("files", move || {
             let (slow, asked) = std::sync::mpsc::channel::<(String, usize, Arc<Stop>)>();
@@ -284,15 +328,18 @@ impl Finder {
             let mut index = Index::open().ok();
             let mut next = rx.recv().ok();
             let mut stop: Option<Arc<Stop>> = None;
-            while let Some(mut query) = next.take() {
+            while let Some((mut query, mut everything)) = next.take() {
                 // Of several only the last still matters.
                 while let Ok(newer) = rx.try_recv() {
-                    query = newer;
+                    (query, everything) = newer;
                 }
                 if let Some(s) = stop.take() {
                     s.stop();
                 }
-                if !query.is_empty() {
+                let all = if everything && !query.is_empty() { everything::search(&query, NEAR) } else { None };
+                if let Some(hits) = all {
+                    tell(Answer { query, hits, within: false, last: true, index: State::Good });
+                } else if !query.is_empty() {
                     let mut found = index.as_ref().map(|i| i.begin(&query));
                     if !matches!(found, Some(Ok(_))) {
                         // The service may have been started anew since.
@@ -325,9 +372,9 @@ impl Finder {
         });
         Finder(tx)
     }
-    /// Forget what was asked before. An empty text asks nothing.
-    pub fn ask(&self, query: &str) {
-        let _ = self.0.send(query.into());
+    /// Forget what was asked before. An empty text asks nothing. `everything`: that program first, as long as it is running.
+    pub fn ask(&self, query: &str, everything: bool) {
+        let _ = self.0.send((query.into(), everything));
     }
 }
 
@@ -365,5 +412,31 @@ mod tests {
         let s = Stop::default();
         s.stop();
         assert!(s.stopped() && !s.running(None));
+    }
+    #[test]
+    fn watches_a_folder_until_nobody_wants_to_know() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        let dir = std::env::temp_dir().join(format!("mantel-watch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (tx, rx) = channel();
+        let watch = watch(&dir, move || tx.send(()).unwrap_or_default());
+        // It takes a moment until somebody looks.
+        let heard = (0..100).any(|i| {
+            std::fs::write(dir.join("a.json"), i.to_string()).unwrap();
+            rx.recv_timeout(std::time::Duration::from_millis(100)).is_ok()
+        });
+        assert!(heard);
+        drop(watch);
+        // The thread has gone, and what it had to tell with it.
+        let end = std::iter::repeat_with(|| rx.recv_timeout(std::time::Duration::from_secs(20))).find_map(|r| r.err());
+        assert_eq!(end, Some(RecvTimeoutError::Disconnected));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn leaves_out_what_programs_keep_for_themselves() {
+        for p in [r"D:\app\node_modules\.bin\tsc.cmd", r"C:\Users\me\AppData\Local\Temp\x.txt", r"C:\repo\.git\HEAD", r"C:\py\__pycache__\a.pyc", ""] {
+            assert!(!of_use(p), "{p}");
+        }
+        assert!([r"C:\Users\me\Desktop\.gitignore", r"C:\Users\me\Documents\node_modules.txt"].iter().all(|p| of_use(p)));
     }
 }

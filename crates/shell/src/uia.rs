@@ -74,7 +74,7 @@ fn snap(win: isize) -> Rc<Snap> {
     SNAPS.with_borrow(|s| s.get(&win).cloned().unwrap_or_default())
 }
 
-// Numbers for places: the surface, whether it is the scrolled part, and which one in it.
+// Numbers for places: the surface, whether it is in a scrolled part, and which one in it.
 const GROUP: usize = 0x7ffff;
 const CARDS: usize = 100;
 fn surface_no(s: Slot) -> usize {
@@ -91,7 +91,7 @@ fn encode(s: Slot, p: Place) -> usize {
         Place::Chrome(n) => (0, n),
         Place::Body(n) => (1, n),
     };
-    surface_no(s) << 20 | body << 19 | (n & 0x3ffff)
+    surface_no(s) << 20 | body << 19 | (n & 0x7ffff)
 }
 pub fn decode(id: usize) -> Option<(Slot, Place)> {
     let slot = match id >> 20 {
@@ -101,7 +101,7 @@ pub fn decode(id: usize) -> Option<(Slot, Place)> {
         n if n >= CARDS => Slot::Card((n - CARDS) as u64),
         n => Slot::Bar(*Island::ALL.get(n.checked_sub(4)?)?),
     };
-    let n = id & 0x3ffff;
+    let n = id & 0x7ffff;
     Some((slot, if id >> 19 & 1 == 1 { Place::Body(n) } else { Place::Chrome(n) }))
 }
 
@@ -180,7 +180,7 @@ pub fn announce(a: &App, text: &str) {
         }
     }
 }
-fn listening() -> bool {
+pub fn listening() -> bool {
     unsafe { UiaClientsAreListening().as_bool() }
 }
 /// The keyboard is somewhere else now.
@@ -324,7 +324,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             (UIA_InvokePatternId, Some(Role::Button | Role::Radio(_))) => IInvokeProvider::from(self.again()).cast(),
             (UIA_TogglePatternId, Some(Role::Toggle(_))) => IToggleProvider::from(self.again()).cast(),
             (UIA_SelectionItemPatternId, Some(Role::Radio(_))) => ISelectionItemProvider::from(self.again()).cast(),
-            (UIA_RangeValuePatternId, Some(Role::Slider)) => IRangeValueProvider::from(self.again()).cast(),
+            (UIA_RangeValuePatternId, Some(Role::Slider | Role::Progress)) => IRangeValueProvider::from(self.again()).cast(),
             (UIA_ValuePatternId, Some(Role::Field)) => IValueProvider::from(self.again()).cast(),
             _ => nothing(),
         }
@@ -340,6 +340,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
                     Some(Role::Toggle(_)) => UIA_CheckBoxControlTypeId,
                     Some(Role::Radio(_)) => UIA_RadioButtonControlTypeId,
                     Some(Role::Slider) => UIA_SliderControlTypeId,
+                    Some(Role::Progress) => UIA_ProgressBarControlTypeId,
                     Some(Role::Field) => UIA_EditControlTypeId,
                     Some(Role::Text) => UIA_TextControlTypeId,
                 }
@@ -440,7 +441,7 @@ impl IRangeValueProvider_Impl for Item_Impl {
         self.get(|n| (n.value as f64 * 100.0).round())
     }
     fn IsReadOnly(&self) -> Result<BOOL> {
-        Ok(false.into())
+        self.get(|n| BOOL::from(n.role == Some(Role::Progress)))
     }
     fn Maximum(&self) -> Result<f64> {
         Ok(100.0)
@@ -476,7 +477,7 @@ mod tests {
     fn numbers_lead_back_to_places() {
         let slots = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().chain(Island::ALL.iter().map(|i| Slot::Bar(*i))).chain([Slot::Card(1), Slot::Card(MOST_CARDS)]);
         for s in slots {
-            for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900), Place::body(3, 900)] {
+            for p in [Place::Chrome(0), Place::Chrome(7), Place::Body(0), Place::Body(900), Place::body(3, 900), Place::body(7, 1)] {
                 // Windows takes 32 bits of it.
                 assert!(i32::try_from(encode(s, p)).is_ok());
                 assert_eq!(decode(encode(s, p)), Some((s, p)));

@@ -5,7 +5,7 @@ use crate::surface::Place;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_compose::{Align, TextStyle};
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{pair, rtl, tr};
 use smooth_core::{rect, Rect};
 
 /// As wide as the panel of a module.
@@ -51,9 +51,24 @@ fn two_lines(sh: &Shared, words: &str) -> bool {
     sh.measure(words, BODY_SIZE, 400, Some(TEXT)).1 > sh.measure("x", BODY_SIZE, 400, None).1 * 1.5
 }
 
+/// Where all of it really is, also in a language that is read from right to left.
 pub fn face(sh: &Shared, c: &Card) -> Face {
+    let f = plan(sh, c);
+    if rtl() {
+        Face { close: f.close.mirror(W), buttons: f.buttons.iter().map(|r| r.mirror(W)).collect(), ..f }
+    } else {
+        f
+    }
+}
+/// The same, counted from the side where one begins to read.
+fn plan(sh: &Shared, c: &Card) -> Face {
     let text = H + if two_lines(sh, &words(c)) { LINE } else { 0.0 };
-    let buttons = c.notice.as_ref().map_or(vec![], |n| button_places(sh, n, buttons_at(text), W - LEFT - 14.0));
+    let extra = || {
+        let label = c.extra()?.0;
+        let at = buttons_at(text);
+        Some(vec![rect(at.x, at.y, (sh.measure(&label, BODY_SIZE, 600, None).0.ceil() + 26.0).min(at.w), at.h)])
+    };
+    let buttons = c.notice.as_ref().map(|n| button_places(sh, n, buttons_at(text), W - LEFT - 14.0)).or_else(extra).unwrap_or_default();
     Face { no: c.no, h: text + if buttons.is_empty() { 0.0 } else { MORE }, close: rect(W - 40.0, (H - 28.0) / 2.0, 28.0, 28.0), buttons }
 }
 fn buttons_at(text: f32) -> Rect {
@@ -63,16 +78,30 @@ pub fn size(st: &State, sh: &Shared, no: u64) -> (f32, f32) {
     (W, st.card(no).map_or(H, |c| face(sh, c).h))
 }
 
+/// A right click on it leads to a menu about whoever sent it, if that is not us.
+pub fn about(st: &State, n: &smooth_platform::notify::Note, flash: bool) -> Option<Act> {
+    (!n.aumid.is_empty()).then(|| Act::Open(What::Menu(Menu::Sender(st.sender(n), flash))))
+}
+/// The downloaded file it tells about, in the list of what was copied.
+fn offered(st: &State, c: &Card) -> Option<u64> {
+    let To::File(p) = &c.to else { return None };
+    st.stash.items.iter().find(|i| matches!(&i.kind, smooth_core::stash::StashKind::Files(f) if f[..] == [p.clone()])).map(|i| i.id)
+}
+
 pub fn draw(ui: &mut Ui, no: u64) {
     let (st, c, sh) = (ui.st, ui.c, ui.p.shared());
     let Some(card) = st.card(no) else { return };
-    let (n, f, words) = (&card.note, face(sh, card), words(card));
+    let (n, f, words) = (&card.note, plan(sh, card), words(card));
     let two = two_lines(sh, &words);
     let text = H + if two { LINE } else { 0.0 };
     let title = if n.title.is_empty() { &n.app } else { &n.title };
-    let all = [n.app.as_str(), title, &n.body].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(". ");
+    let from = n.whole_sender();
+    let all = [from.as_str(), title, &n.body].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(". ");
     let a = ui.p.area();
-    ui.spot(a, &all, super::radius(&What::Card(no), a.h), Act::Card(no, Tap::Open)).detail = match (&card.to, &card.notice) {
+    let s = ui.spot(a, &all, super::radius(st, &What::Card(no), (a.w, a.h)), Act::Card(no, Tap::Open));
+    s.alt = about(st, n, card.to == To::Flash).unwrap_or(Act::None);
+    s.take = offered(st, card);
+    s.detail = match (&card.to, &card.notice) {
         (To::Notice(at), Some(n)) => st.opens(at, n),
         _ => String::new(),
     };
@@ -81,6 +110,10 @@ pub fn draw(ui: &mut Ui, no: u64) {
     match (&card.notice, smooth_core::color::Color::parse(&n.body)) {
         (Some(_), _) if matches!(card.to, To::Meet(_)) => super::welcome::mark(ui, icon.center(26.0, 26.0)),
         (Some(n), _) => sender(ui, n, icon),
+        _ if matches!(card.to, To::File(_)) => {
+            let To::File(p) = &card.to else { return };
+            ui.picture(&IconRef::File(p.clone()), icon.center(32.0, 32.0))
+        }
         _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, icon),
         (_, Some(picked)) => ui.p.fill(icon.center(30.0, 30.0), 9.0, picked),
         _ if n.app == smooth_core::APP => super::welcome::mark(ui, icon.center(26.0, 26.0)),
@@ -91,7 +124,7 @@ pub fn draw(ui: &mut Ui, no: u64) {
     // A small sign says that a click opens something.
     let sign = if st.card_leads(card) { SIGN } else { 0.0 };
     let beside = from + sign;
-    ui.text(title, rect(LEFT, 11.0, if beside > 0.0 { TEXT - beside - 10.0 } else { TEXT }, 20.0), 13.5, 600, c.text);
+    ui.headline(title, n.source.as_deref(), rect(LEFT, 11.0, if beside > 0.0 { TEXT - beside - 10.0 } else { TEXT }, 20.0), 13.5);
     if sign > 0.0 {
         ui.p.icon(g::OPENS, rect(LEFT + TEXT - from - if from > 0.0 { 16.0 } else { 11.0 }, 15.5, 11.0, 11.0), 10.5, c.faint);
     }
@@ -105,6 +138,12 @@ pub fn draw(ui: &mut Ui, no: u64) {
         ui.text(&words, body, BODY_SIZE, 400, c.dim);
     }
     ui.icon_button(f.close, g::CLOSE, tr("Dismiss"), Act::Card(no, Tap::Dismiss));
+    if let (Some((label, name, _)), Some(r)) = (card.extra(), f.buttons.first()) {
+        ui.p.fill(*r, r.h / 2.0, c.track);
+        ui.center(&label, *r, BODY_SIZE, 600, c.text);
+        ui.spot(*r, &pair(name, title), r.h / 2.0, Act::Card(no, Tap::Button(0)));
+        return;
+    }
     let at = match &card.to {
         To::Notice(at) => at.clone(),
         To::Meet(module) => smooth_core::ext::at(module, ""),
@@ -137,6 +176,27 @@ mod tests {
     use serde_json::json;
     use smooth_core::ext::{at, read, News};
     use windows::Win32::System::WinRT::*;
+
+    #[test]
+    fn what_the_bar_itself_says_has_one_button_at_most() {
+        let easel = crate::ui::tests::Easel::new();
+        let mut st = crate::ui::tests::state();
+        let sh = smooth_compose::Gfx::fonts().unwrap();
+        let note = |body: &str| {
+            let app = smooth_core::APP.to_string();
+            smooth_platform::notify::Note { id: 0, app, aumid: String::new(), title: "Harbour".into(), body: body.into(), at: 5, face: None, click: None, source: None, tray: None, asks: false }
+        };
+        let all = [(To::Timer(false), 1), (To::Event(Some("https://meet.example/a".into())), 1), (To::Event(None), 0), (To::File(r"C:\Pier\plan.pdf".into()), 1), (To::Sender, 0)];
+        for (to, buttons) in all {
+            let no = st.show_card(note("Berth 4"), to.clone());
+            let f = face(&sh, st.card(no).unwrap());
+            assert_eq!((f.buttons.len(), st.card(no).unwrap().labels().len()), (buttons, buttons), "{to:?}");
+            let out = easel.draw(&st, Ctx { apps: 0, monitor: 0, w: 1000.0, h: 900.0 }, (W, f.h), |ui| draw(ui, no));
+            assert_eq!(out.spots.len(), 2 + buttons, "{to:?}");
+            assert!(out.spots[1].r == f.close && out.spots[2..].iter().map(|s| s.r).eq(f.buttons.iter().copied()));
+            assert!(f.buttons.iter().all(|r| r.bottom() < f.h && r.right() < W - 13.0));
+        }
+    }
 
     #[test]
     fn a_card_has_room_for_its_words_and_its_buttons() {

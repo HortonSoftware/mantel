@@ -97,7 +97,7 @@ pub fn picture<A>(gfx: &Gfx, t: &Tokens, st: &mut State, size: (f32, f32), scale
 
 fn glass(p: &Painter, r: Rect, radius: f32, c: &Palette) {
     p.fill_gradient(r, radius, &[(0.0, c.tint.0), (1.0, c.tint.1)], false);
-    p.stroke(r, radius, 1.0, c.rim.alpha(c.rim.a * 0.6));
+    p.stroke(r, radius, 1.0, c.rim.0.alpha(c.rim.0.a * 0.6));
 }
 
 /// Fades an end of the view out while there is more behind it.

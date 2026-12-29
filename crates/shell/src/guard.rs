@@ -1,10 +1,10 @@
 //! A second, tiny process that waits for the first one to end. However that happens, the
 //! Windows taskbar comes back.
-use smooth_platform::{banners, taskbar, util};
+use smooth_platform::{banners, indicator, taskbar, util, wins};
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::HSTRING;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Threading::*;
@@ -12,33 +12,71 @@ use windows::Win32::System::Threading::*;
 /// What a program that has panicked ends with.
 pub const PANIC: u32 = 101;
 
-fn spawn(how: &str, pid: u32) {
+/// Tells a copy that is started after a crash how many there were in a row.
+const CRASHES: &str = "MANTEL_CRASHES";
+
+fn spawn(how: &str, pid: u32, crashes: u32) {
     if let Ok(exe) = std::env::current_exe() {
         // Its own process group, so closing a console does not take it along.
-        let _ = Command::new(exe).args([how, &pid.to_string()]).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
+        let _ = Command::new(exe).args([how, &pid.to_string()]).env(CRASHES, crashes.to_string()).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
     }
 }
+fn crashes() -> u32 {
+    let n = std::env::var(CRASHES).ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    // Nothing that is started from here has to know.
+    std::env::remove_var(CRASHES);
+    n
+}
 pub fn start() {
-    spawn("--guard", std::process::id());
+    spawn("--guard", std::process::id(), crashes());
 }
 /// The guard is started by a process that ends at once. That way it belongs to nobody, and
 /// "End process tree" in Task Manager does not reach it.
 pub fn detach(pid: u32) {
-    spawn("--watch", pid);
+    spawn("--watch", pid, crashes());
 }
 
-/// Not while Smooth runs: then it is Smooth that keeps the taskbar hidden. Our next start gives it back.
-/// Everything that puts the taskbar back goes through here.
+/// Come back after a crash, but not in circles, not when somebody ended it on purpose, and not in a trial. Says how many crashes
+/// in a row that makes. After the third the taskbar stays with Windows.
+fn again(code: u32, lived: Duration, before: u32, trial: bool) -> Option<u32> {
+    let crashed = code == PANIC || code >= 0xC000_0000;
+    let row = if lived < Duration::from_secs(60 * 60) { before + 1 } else { 1 };
+    (crashed && !trial && lived > Duration::from_secs(60) && row < 3).then_some(row)
+}
+
+/// Everything we have changed about Explorer. Not while Smooth runs: then it is Smooth that keeps the taskbar hidden. Our next start
+/// gives it back. Everything that puts the taskbar back goes through here.
 pub fn restore() {
     banners::restore();
-    if !crate::win::smooth() {
-        taskbar::restore();
+    if crate::win::smooth() {
+        return;
+    }
+    wins::peek(None);
+    indicator::restore();
+    let rooms = taskbar::hidden().then(taskbar::Rooms::now);
+    taskbar::restore();
+    if let Some(rooms) = rooms {
+        rooms.follow_soon();
     }
 }
-/// The same without waiting for Explorer longer than that.
+/// The same for the taskbar without waiting for Explorer longer than that. With some time the window with the brightness comes back too;
+/// without, the bar goes on and still stands in for it.
 pub fn give_back(time: Duration) {
-    if !crate::win::smooth() {
-        taskbar::give_back(time);
+    if crate::win::smooth() {
+        return;
+    }
+    let since = Instant::now();
+    let shown = (!time.is_zero()).then(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        util::thread("indicator", move || {
+            indicator::restore();
+            let _ = tx.send(());
+        });
+        rx
+    });
+    taskbar::give_back(time);
+    if let Some(shown) = shown {
+        let _ = shown.recv_timeout(time.saturating_sub(since.elapsed()));
     }
 }
 
@@ -69,41 +107,44 @@ fn outlast(smooth: u32, free: HANDLE) -> bool {
 
 /// The guard itself.
 pub fn watch(pid: u32) {
+    let before = crashes();
     // Kept until this process ends. One left over from an update that has just happened may still be set.
     let free = unsafe { CreateEventW(None, true, false, &free()) }.unwrap_or_default();
     let _ = unsafe { ResetEvent(free) };
-    let code = unsafe {
-        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-            return restore();
-        };
-        // Holds almost nothing in memory while it waits.
-        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-        let started = util::now();
-        WaitForSingleObject(p, INFINITE);
-        let mut code = 0;
-        let _ = GetExitCodeProcess(p, &mut code);
-        let _ = CloseHandle(p);
-        (code, util::now() - started)
+    // It may have ended before we could look. Then nobody knows how, but the taskbar is still to be put back.
+    let end = unsafe {
+        OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok().map(|p| {
+            // Holds almost nothing in memory while it waits.
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+            let since = Instant::now();
+            WaitForSingleObject(p, INFINITE);
+            let mut code = 0;
+            let _ = GetExitCodeProcess(p, &mut code);
+            let _ = CloseHandle(p);
+            (code, since.elapsed())
+        })
     };
-    // The next copy may be there already. It looks after the taskbar itself.
-    if !running() {
-        restore();
-    }
     let second = Duration::from_secs(1);
-    std::thread::sleep(second * 2);
-    taskbar::settle();
-    // Come back after a crash, but not in circles, and not when somebody ended it on purpose.
-    let (code, lived) = code;
-    if comes_again(code, lived, tried()) && !crate::win::smooth() {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = Command::new(exe).spawn();
+    // The next copy may be there already, or come at any time. It looks after the taskbar itself.
+    let put_back = || {
+        if !running() {
+            restore();
         }
+        std::thread::sleep(second * 2);
+        if !running() && !crate::win::smooth() {
+            taskbar::settle();
+        }
+    };
+    put_back();
+    let row = end.and_then(|(code, lived)| again(code, lived, before, tried()));
+    if let (Some(row), false, false, Ok(exe)) = (row, running(), crate::win::smooth(), std::env::current_exe()) {
+        let _ = Command::new(exe).env(CRASHES, row.to_string()).spawn();
         return;
     }
     // Explorer itself may be down, or just starting. Wait until there is a taskbar to give back,
     // unless another copy has taken over.
     let mut tries = 0;
-    while tries < 600 && taskbar::hidden() && !running() {
+    while tries < 300 && taskbar::hidden() && !running() {
         if let Some(smooth) = taskbar::smooth() {
             // It puts back what it found, and that may be what we had made of the taskbar. Ours comes after that.
             if !outlast(smooth, free) {
@@ -113,18 +154,8 @@ pub fn watch(pid: u32) {
             continue;
         }
         tries += 1;
-        std::thread::sleep(second);
-        restore();
-        if !taskbar::hidden() {
-            std::thread::sleep(second * 2);
-            taskbar::settle();
-        }
+        put_back();
     }
-}
-
-/// `lived`: seconds.
-fn comes_again(code: u32, lived: i64, trial: bool) -> bool {
-    (code == PANIC || code >= 0xC000_0000) && lived > 60 && !trial
 }
 
 /// Each data folder has its own instance.
@@ -227,7 +258,8 @@ mod tests {
         assert_eq!(unsafe { WaitForSingleObject(e, 0) }, WAIT_OBJECT_0);
         let _ = unsafe { CloseHandle(e) };
         signal(&name);
-        assert_eq!([(PANIC, 61, false), (PANIC, 61, true), (PANIC, 5, false), (0, 61, false)].map(|(c, l, t)| comes_again(c, l, t)), [true, false, false, false]);
+        let late = Duration::from_secs(61);
+        assert_eq!([false, true].map(|trial| again(PANIC, late, 0, trial)), [Some(1), None]);
     }
 
     /// Reads the sources: whoever else puts the taskbar back may forget to look for Smooth.
@@ -241,5 +273,18 @@ mod tests {
             n += 1;
         }
         assert!(n > 10);
+    }
+    #[test]
+    fn only_a_crash_that_did_not_come_at_once_is_followed_by_a_new_start() {
+        let (soon, late) = (Duration::from_secs(5), Duration::from_secs(300));
+        assert!(again(PANIC, late, 0, false).is_some() && again(0xC000_0005, late, 0, false).is_some());
+        assert!(again(PANIC, soon, 0, false).is_none() && again(0xC000_0005, soon, 0, false).is_none());
+        assert!(again(0, late, 0, false).is_none() && again(1, late, 0, false).is_none(), "ended by somebody");
+    }
+    #[test]
+    fn whoever_keeps_crashing_leaves_the_taskbar_to_windows() {
+        let (late, day) = (Duration::from_secs(300), Duration::from_secs(86_400));
+        assert_eq!([0, 1, 2].map(|n| again(PANIC, late, n, false)), [Some(1), Some(2), None]);
+        assert_eq!(again(PANIC, day, 2, false), Some(1), "it went well for long");
     }
 }

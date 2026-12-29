@@ -93,10 +93,10 @@ if (-not $NoBuild) {
     foreach ($p in $packages) { $words += @('-p', $p) }
     # By name, because some packages have programs that are only for tests.
     foreach ($p in $programs + @($found | ForEach-Object { $_.Program })) { $words += @('--bin', ($p -replace '\.exe$', '')) }
-    # With names that say nothing about this computer.
+    # With names that say nothing about this computer. These take the place of the flags in .cargo\config.toml, so the C runtime is named here too.
     $was = $env:CARGO_ENCODED_RUSTFLAGS
     if ($was -or $env:RUSTFLAGS) { throw 'RUSTFLAGS are set, and a release is built without any.' }
-    $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$cargo=cargo", "--remap-path-prefix=$rustup=rustup", "--remap-path-prefix=$Root=mantel") -join [char] 0x1f
+    $env:CARGO_ENCODED_RUSTFLAGS = @('-Ctarget-feature=+crt-static', "--remap-path-prefix=$cargo=cargo", "--remap-path-prefix=$rustup=rustup", "--remap-path-prefix=$Root=mantel") -join [char] 0x1f
     try { & cargo $words } finally { $env:CARGO_ENCODED_RUSTFLAGS = $was }
     if ($LASTEXITCODE -ne 0) { throw 'It could not be built.' }
     $licences = Get-Licences

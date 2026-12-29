@@ -381,7 +381,7 @@ struct Desk {
     screen: Overlay,
     st: State,
     shown: Shown,
-    dirty: u32,
+    dirty: u64,
     host: isize,
 }
 const MOTION: Motion = Motion { style: Style::Calm, speed: Speed::Normal, reduced: true };
@@ -420,7 +420,7 @@ impl Desk {
         st.pal = Palette::new(dark, Color::parse("#7aa2f7").unwrap(), st.cfg.look.tint);
         let px = |v: f32| (v * scale) as i32;
         let m = Monitor { id: 7, name: "test".into(), x: 0, y: 0, w: px(1280.0), h: px(800.0), scale, primary: true };
-        let mut screen = Overlay::new(&gfx, &st, &m).unwrap();
+        let mut screen = Overlay::new(&gfx, &st, &m, false, false).unwrap();
         // Something behind it, or the picture has holes where the glass lets through.
         screen.restyle(&st, MOTION, true, None::<&Rc<Bitmap>>).unwrap();
         let web = Web::with(scratch(std::process::id()).join(format!("web{no}")), move || win::nudge(host), &format!("{NOBODY} --mute-audio"));
@@ -502,7 +502,7 @@ impl Desk {
     fn scroll(&mut self, by: f32) {
         self.screen.with(&self.st, MOTION, Slot::Pop, |cx, s| {
             let what = s.what.clone();
-            s.page.scroll(cx, &what, None, |_| by).unwrap()
+            s.page.leaf(cx, &what, None, |_| by).unwrap()
         });
         self.rest(300);
     }

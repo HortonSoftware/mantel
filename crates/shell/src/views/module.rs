@@ -243,7 +243,7 @@ struct Line<'a> {
 /// be read is left out, from the end, and last what can be clicked.
 fn fit<'p>(sh: &Shared, st: &State, parts: &'p [Part], l: &Line) -> (Vec<&'p Part>, f32) {
     let alone = |p: &Part| {
-        let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, y: 0.0, h: 0.0 };
+        let mut f = Flow::bare(sh, st, 0.0);
         one(&mut f, st, p, l, l.room);
         f.x
     };
@@ -390,7 +390,7 @@ fn gauge(ui: &Ui, r: Rect, v: Option<f32>) {
     }
 }
 fn width(sh: &Shared, st: &State, parts: &[Part], l: &Line) -> f32 {
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, y: 0.0, h: 0.0 };
+    let mut f = Flow::bare(sh, st, 0.0);
     inline(&mut f, st, parts, l);
     f.x
 }
@@ -398,6 +398,9 @@ fn width(sh: &Shared, st: &State, parts: &[Part], l: &Line) -> f32 {
 /// The islands of all modules share one piece of glass. Those that do not fit are left out, and Core does not hear that they are visible.
 pub fn islands<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, ctx: Ctx) {
     let now = now();
+    if f.down {
+        return upright(f, st, ctx, now);
+    }
     for (at, i) in st.ext.islands() {
         // Without the space around the islands and inside this one.
         let l = Line { module: &at.module, of: "", room: IN_ISLAND, most: ONE_ISLAND.min(ctx.w * SHARE - 12.0) - 18.0, now, big: false };
@@ -425,6 +428,79 @@ pub fn islands<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, ctx: Ctx) {
     }
     if f.x > 0.0 {
         f.gap(6.0);
+    }
+}
+
+/// The same on an upright bar, where each has room for a sign and a number below it.
+fn upright<'a>(f: &mut Flow<'_, 'a, '_>, st: &'a State, ctx: Ctx, now: u64) {
+    for (at, i) in st.ext.islands() {
+        let mut m = Flow { down: true, ..Flow::bare(f.sh, st, f.h) };
+        brief(&mut m, &i.label, &i.parts, now);
+        let long = m.x + 12.0;
+        if f.x == 0.0 {
+            f.gap(6.0);
+        } else if f.x + long + 6.0 > ctx.h * SHARE {
+            continue;
+        }
+        let r = rect(4.0, f.x, f.h - 8.0, long);
+        if let Some(ui) = &mut f.ui {
+            // Its buttons are not there, so the first of them is the island.
+            let first = || i.parts.iter().find_map(|p| if let Part::Button { label, press: does, .. } = p { Some(press(st, &at.module, label, does)) } else { None });
+            let act = match leads(st, &at.module, &i.label, &i.open, &i.action) {
+                Act::None => first().unwrap_or(Act::None),
+                act => act,
+            };
+            let s = ui.spot(r, &i.label, 16.0, act);
+            if matches!(s.act, Act::None) {
+                (s.role, s.glow) = (Role::Text, None);
+            }
+            s.alt = Act::Open(What::Menu(Menu::Bar));
+            s.detail = words(&i.parts, now);
+            s.tip = Some([i.label.as_str(), &s.detail].join(" \u{b7} ").trim_end_matches(" \u{b7} ").into());
+            ui.out.items.push(at.clone());
+        }
+        f.gap(6.0);
+        brief(f, &i.label, &i.parts, now);
+        f.x = r.bottom();
+    }
+    if f.x > 0.0 {
+        f.gap(6.0);
+    }
+}
+/// A sign and a number out of these parts, below each other. With neither the first letter of the name says whose it is.
+fn brief(f: &mut Flow, label: &str, parts: &[Part], now: u64) {
+    let (c, from) = (f.c, f.x);
+    if let Some(p) = parts.iter().find(|p| matches!(p, Part::Icon { .. } | Part::Ring { .. } | Part::Progress { .. })) {
+        f.add(24.0, |ui, r| match p {
+            Part::Icon { mark: m, .. } => mark(ui, m, r.center(22.0, 22.0), 16.0, c.text),
+            Part::Ring { level, .. } | Part::Progress { level, .. } => {
+                let v = share(*level, now);
+                ui.p.ring(r.cx(), r.cy(), 10.0, 2.8, v.unwrap_or(0.25), if v.is_some() { c.accent } else { c.dim }, c.track);
+            }
+            _ => {}
+        });
+    }
+    // What is longer cannot be read there.
+    let number = |p: &Part| match p {
+        Part::Time { running, .. } => Some(time(*running, now)),
+        Part::Text { text, .. } => Some(text.clone()),
+        _ => None,
+    };
+    if let Some(n) = parts.iter().filter_map(number).find(|t| !t.is_empty() && t.chars().count() <= 6) {
+        f.sized(&n, &widest(&n), 13.0, 600, c.text);
+    }
+    if f.x == from {
+        f.add(24.0, |ui, r| letter(ui.p, &c, label, r.center(24.0, 24.0)));
+    }
+}
+/// The pill of an upright bar while a module has something going on.
+pub fn pill_brief(f: &mut Flow, st: &State) {
+    let Some((at, a)) = st.ext.activity() else { return };
+    f.gap(9.0);
+    brief(f, &a.label, &a.parts, now());
+    f.gap(9.0);
+    if let Some(ui) = &mut f.ui {
+        ui.out.items.push(at);
     }
 }
 
@@ -569,7 +645,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
                 self.say(r, &words(&parts[..n], self.now));
                 let l = Line { module: self.module, of: "", room: self.w, most: self.w, now: self.now, big: true };
                 let (st, sh) = (self.st, self.sh);
-                self.draw(|ui| inline(&mut Flow { ui: Some(ui), sh, c, x: r.x, y: r.y, h: r.h }, st, &parts[..n], &l));
+                self.draw(|ui| inline(&mut Flow::along(ui, sh, r), st, &parts[..n], &l));
                 n
             }
             Part::Row(row) => {
@@ -717,7 +793,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
     /// Days and buttons in as many lines as they need, and the month that is open for one of them.
     fn chips(&mut self, parts: &[Part]) {
         let l = Line { module: self.module, of: "", room: self.w, most: self.w, now: self.now, big: true };
-        let (st, sh, c) = (self.st, self.sh, self.st.pal);
+        let (st, sh) = (self.st, self.sh);
         let mut x = 0.0;
         for p in parts {
             let p = std::slice::from_ref(p);
@@ -726,7 +802,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
                 (self.y, x) = (self.y + LINE, 0.0);
             }
             let (px, py) = (self.x + x, self.y);
-            self.draw(|ui| inline(&mut Flow { ui: Some(ui), sh, c, x: px, y: py, h: LINE }, st, p, &l));
+            self.draw(|ui| inline(&mut Flow::along(ui, sh, rect(px, py, 0.0, LINE)), st, p, &l));
             x += w + GAP;
         }
         self.y += LINE;
@@ -772,7 +848,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
             ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), turn(-1));
             head.cut_left(6.0);
             ui.text(&month_year(first), head, 13.0, 600, c.text);
-            let start = first.week_start(st.cfg.general.week_starts_monday);
+            let start = first.week_start(st.first_day());
             for (i, r) in a.cut_top(20.0).columns(7, 2.0).into_iter().enumerate() {
                 ui.center(weekday_short(start.add(i as i64).weekday()).trim_end_matches('.'), r, 11.0, 400, c.faint);
             }
@@ -964,7 +1040,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
         }
         self.draw(|ui| {
             for (i, parts) in lines.iter().enumerate() {
-                inline(&mut Flow { ui: Some(ui), sh, c, x: a.x, y: r.y + high - 4.0 + i as f32 * LINE, h: LINE }, st, parts, &l);
+                inline(&mut Flow::along(ui, sh, rect(a.x, r.y + high - 4.0 + i as f32 * LINE, 0.0, LINE)), st, parts, &l);
             }
             if row.strong {
                 ui.p.circle(r.x + EDGE + 3.5, middle, 3.5, c.accent);
@@ -987,7 +1063,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
                         ui.p.icon(g::EDIT, r, 15.0, c.dim);
                     }
                 }
-                inline(&mut Flow { ui: Some(ui), sh, c, x: e.x, y: e.y, h: e.h }, st, &row.parts, &l);
+                inline(&mut Flow::along(ui, sh, e), st, &row.parts, &l);
                 if !shown {
                     ui.p.unclip();
                     ui.out.spots[first..].iter_mut().for_each(|s| s.unseen = true);
@@ -1083,7 +1159,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
             }
             s.detail = [row.detail.clone().unwrap_or_default(), words(&row.parts, now)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
             for (i, parts) in below.iter().enumerate() {
-                inline(&mut Flow { ui: Some(ui), sh, c, x: r.x + left, y: r.y + high - 4.0 + i as f32 * LINE, h: LINE }, st, parts, &l);
+                inline(&mut Flow::along(ui, sh, rect(r.x + left, r.y + high - 4.0 + i as f32 * LINE, 0.0, LINE)), st, parts, &l);
             }
             let mut a = rect(r.x, r.y, r.w, high).inset(8.0, 1.0);
             if let Some(m) = &row.icon {
@@ -1093,7 +1169,7 @@ impl<'a, 'p> Tall<'_, 'a, 'p> {
             if end > 0.0 {
                 let e = a.cut_right(end);
                 a.cut_right(10.0);
-                inline(&mut Flow { ui: Some(ui), sh, c, x: e.x, y: e.y, h: e.h }, st, &row.parts, &l);
+                inline(&mut Flow::along(ui, sh, e), st, &row.parts, &l);
             }
             match &row.detail {
                 Some(d) => {
@@ -1324,7 +1400,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
             s.detail = words(&p.parts, now());
             let sh = ui.p.shared();
             let l = Line { module: &at.module, of: "", room: IN_PILL, most: r.w, now: now(), big: true };
-            inline(&mut Flow { ui: Some(ui), sh, c, x: r.x, y: r.y, h: r.h }, st, &p.parts, &l);
+            inline(&mut Flow::along(ui, sh, r), st, &p.parts, &l);
             (at, &p.more)
         }
         _ => return,
@@ -1356,10 +1432,13 @@ pub fn body(ui: &mut Ui, w: &What) {
     }
 }
 
+pub fn tab_height(ui: &Ui, at: &ItemRef, w: f32) -> f32 {
+    ui.st.ext.tab(at).map_or(0.0, |t| height(ui.st, ui.p.shared(), at, &t.parts, w))
+}
 /// The list of Home on the tab of a module.
 pub fn tab(ui: &mut Ui, at: &ItemRef, list: Rect) {
     let Some(t) = ui.st.ext.tab(at) else { return };
-    match height(ui.st, ui.p.shared(), at, &t.parts, list.w) {
+    match tab_height(ui, at, list.w) {
         h if h > 0.0 && !sections(&t.parts).is_empty() => ui.out.panes.push(piled(&t.parts, list, h)),
         h if h > 0.0 => ui.out.body = Some((list, h)),
         _ => {
@@ -1877,16 +1956,17 @@ mod tests {
             spots = ui.out.spots;
         })
         .unwrap();
-        // Three rows, each with a cross and its own buttons, and one to clear them all.
+        // Three rows, each with a cross and its own buttons. What clears them all is below the list.
         let ids: Vec<_> = spots.iter().filter_map(|s| if let Act::Notice(at, Some(a)) = &s.act { Some(format!("{}:{}", at.item, a.command)) } else { None }).collect();
         assert_eq!(ids, ["a:open", "a:do", "a:do", "a:do", "b:open", "b:do"]);
         assert_eq!(spots.iter().filter(|s| matches!(s.act, Act::NoticeDismiss(_))).count(), 3);
-        assert!(matches!(spots.last().unwrap().act, Act::NotesClear) && spots.last().unwrap().r.bottom() <= h);
+        let clear = |s: &[crate::ui::Spot]| s.iter().filter(|s| matches!(s.act, Act::NotesClear)).count();
+        assert_eq!((clear(&spots), clear(&out(&gfx, &st, &What::Home).spots)), (0, 1));
         assert!(spots.iter().any(|s| matches!(s.act, Act::None) && s.role == Role::Text), "one that leads nowhere is only to be read");
         let rows: Vec<Rect> = spots.iter().filter(|s| s.r.w > list.w - 1.0).map(|s| s.r).collect();
         assert_eq!(rows.len(), 3);
         for s in &spots {
-            assert!(matches!(s.act, Act::NotesClear) || rows.iter().any(|r| s.r.x >= r.x && s.r.right() <= r.right() && s.r.y >= r.y && s.r.bottom() <= r.bottom()), "{} {:?}", s.label, s.r);
+            assert!(rows.iter().any(|r| s.r.x >= r.x && s.r.right() <= r.right() && s.r.y >= r.y && s.r.bottom() <= r.bottom()), "{} {:?}", s.label, s.r);
         }
     }
 
@@ -2036,12 +2116,37 @@ mod tests {
         let timer = Timer { total: 60, ends: soon, paused: None, focus: false };
         for (urgency, over_a_timer) in [("high", true), ("normal", false), ("low", false)] {
             let mut st = a(urgency);
-            assert_eq!(st.pill(), Pill::Module(at("demo", "a")), "{urgency}");
+            assert_eq!(st.pill(0), Pill::Module(at("demo", "a")), "{urgency}");
             st.timer = Some(timer.clone());
-            assert_eq!(st.pill() == Pill::Module(at("demo", "a")), over_a_timer, "{urgency}");
+            assert_eq!(st.pill(0) == Pill::Module(at("demo", "a")), over_a_timer, "{urgency}");
             st.volume_until = Some(soon);
-            assert_eq!(st.pill(), Pill::Volume);
+            assert_eq!(st.pill(0), Pill::Volume);
         }
+    }
+
+    #[test]
+    fn on_an_upright_bar_each_island_has_a_sign_and_a_number() {
+        use smooth_core::config::{Edge, Island};
+        let sh = Gfx::fonts().unwrap();
+        let many = |n: usize| {
+            let one = |i| {
+                (
+                    format!("i{i}"),
+                    json!({ "item": "island", "label": "Mail", "parts": [{ "part": "icon", "glyph": "mail", "label": "Mail" }, { "part": "text", "text": "12", "role": "number" }, { "part": "text", "text": "Words that need far more room than there is" }] }),
+                )
+            };
+            state(serde_json::Value::Object((0..n).map(one).collect()))
+        };
+        let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
+        let long = |n: usize| {
+            let mut st = many(n);
+            st.cfg.bar.edge = Edge::Left;
+            let (w, h) = super::super::bar::size(&st, &sh, ctx, Island::Modules);
+            assert_eq!(w, super::super::bar::H);
+            h
+        };
+        assert_eq!(long(0), 0.0);
+        assert!(long(1) > 30.0 && long(2) > long(1) + 30.0 && long(80) <= ctx.h * SHARE + 1.0, "{} {} {}", long(1), long(2), long(80));
     }
 
     #[test]

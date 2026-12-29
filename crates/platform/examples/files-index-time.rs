@@ -19,7 +19,7 @@ fn main() {
             println!("{w:<10} begins {quick:>9.1?} ({n})   within {:>9.1?} ({m})", t.elapsed());
             let hits = index.begin(w).unwrap_or_default();
             let t = Instant::now();
-            let n = hits.iter().take(7).filter(|h| smooth_platform::apps::icon(&h.path, 64).is_some()).count();
+            let n = hits.iter().take(7).filter(|h| smooth_platform::apps::icon(&h.path, 64, false).is_some()).count();
             println!("{:<10} {n} icons {:.1?}", "", t.elapsed());
         }
         // Taken back after 100 ms.
@@ -38,7 +38,7 @@ fn main() {
         std::thread::sleep(Duration::from_millis(200));
         for w in &words {
             let t = Instant::now();
-            finder.ask(w);
+            finder.ask(w, false);
             while let Ok((at, a)) = rx.recv_timeout(Duration::from_secs(10)) {
                 if a.query == *w {
                     println!("{w:<10} {} after {:.1?} ({}) {:?}", if a.within { "within" } else { "begins" }, at - t, a.hits.len(), a.index);

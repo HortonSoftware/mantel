@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
 mod app;
+mod ask;
 mod cards;
 mod clips;
 mod companion;
@@ -20,6 +21,7 @@ mod photos;
 mod pick;
 mod render;
 mod search;
+mod start;
 mod state;
 mod surface;
 mod take;
@@ -114,12 +116,11 @@ fn run(trial: bool) {
     let _ = std::env::set_current_dir(util::neutral());
     let since = Instant::now();
     while !guard::alone() {
-        // The other copy may be about to end. Then this one takes its place.
-        match win::call(win::Call::Show) {
-            Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
-            _ if since.elapsed() > Duration::from_secs(5) => return,
-            _ => std::thread::sleep(Duration::from_millis(50)),
+        // One that is about to end no longer answers. Then this one takes its place.
+        if win::call(win::Call::Show).is_some() || since.elapsed() > Duration::from_secs(5) {
+            return;
         }
+        std::thread::sleep(Duration::from_millis(50));
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("MANTEL_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
@@ -135,8 +136,9 @@ fn run(trial: bool) {
         let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
         before(p);
     }));
-    // A trial copy has hidden nothing.
+    // What was handed over is still written, and Windows gets its taskbar back. A trial copy has hidden nothing.
     let give_back = || {
+        smooth_core::store::finish_writing();
         if !trial {
             guard::give_back(PATIENCE);
         }

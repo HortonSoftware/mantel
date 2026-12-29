@@ -11,9 +11,9 @@ use crate::surface::Place;
 use crate::views::cards::{self as view, Face};
 use crate::views::topic;
 use smooth_compose::painter::Shared;
-use smooth_core::config::Edge;
 use smooth_core::Rect;
 use smooth_motion::Motion;
+use smooth_platform::util::lock;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,6 +23,8 @@ use toast::layout::{px, Part, Pose, Rect as Pixels};
 pub const CLEAR: u64 = 0;
 /// Seconds for the card about a new module.
 const MEET: u32 = 30;
+/// The least for what somebody who has just left the desk should still find.
+const LONG: u32 = 20;
 
 /// How a card looks right now: the place under the pointer, and whether it lies behind another.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -55,7 +57,7 @@ impl Teller {
 }
 impl toast::Painter for Teller {
     fn measure(&mut self, look: &toast::Look) -> toast::Measured {
-        let (w, h) = *self.clear.lock().unwrap();
+        let (w, h) = *lock(&self.clear);
         measured(look.data.as_ref().and_then(|d| d.get::<Face>()), (w, h), look.scale)
     }
     fn draw(&mut self, look: &toast::Look) {
@@ -142,6 +144,25 @@ fn screen_for(to: &Pose, screens: &[(bool, Pixels)]) -> Option<usize> {
     (to.o > 0.0).then(|| there().or_else(|| screens.iter().position(|s| s.1.has(x, y)))).flatten()
 }
 
+/// The corner of the stack, in its own terms.
+pub fn corner(st: &State) -> &'static str {
+    match layout::card_side(st) {
+        (true, true) => toast::CORNER_TOP_LEFT,
+        (false, true) => toast::CORNER_TOP_RIGHT,
+        (true, false) => toast::CORNER_BOTTOM_LEFT,
+        (false, false) => toast::CORNER_BOTTOM_RIGHT,
+    }
+}
+/// How long a card stays, if that many seconds are usual.
+fn seconds(to: &To, usual: u32) -> u32 {
+    match to {
+        // Comes once and never again, so there is time to read it.
+        To::Meet(_) => usual.max(MEET),
+        To::Timer(_) | To::Event(_) => usual.max(LONG),
+        _ => usual,
+    }
+}
+
 /// How the stack moves. The springs are the bar's own; this says when a card that leaves is gone, and how far it goes.
 fn setup(motion: Motion) -> toast::Config {
     let feel = toast::Motion::default();
@@ -177,7 +198,7 @@ fn note(link: &Link, sh: &Shared, c: &Card, seconds: u32) -> toast::Note {
         body: c.note.body.clone(),
         silent: true,
         expire: Duration::from_secs(seconds as u64),
-        actions: c.buttons().iter().enumerate().map(|(i, b)| toast::Action::new(&b.label, press(Tap::Button(i)))).collect(),
+        actions: c.labels().iter().enumerate().map(|(i, l)| toast::Action::new(l, press(Tap::Button(i)))).collect(),
         on_click: Some(Arc::new(press(Tap::Open))),
         on_dismiss: Some(Arc::new(press(Tap::Dismiss))),
         data: Some(toast::Data::new(view::face(sh, c))),
@@ -206,15 +227,18 @@ impl App {
         // Those that ran out, or had to make room.
         let live = toast::live();
         let over: Vec<u64> = self.cards.posted.iter().map(|c| c.no).filter(|no| !live.contains(&no.to_string())).collect();
+        // Taken down together with the others, it has nothing to ring for any more.
+        if self.cards.posted.iter().any(|c| matches!(c.to, To::Timer(_)) && over.contains(&c.no)) {
+            smooth_platform::audio::ring(false);
+        }
         self.cards.posted.retain(|c| !over.contains(&c.no));
         self.st.cards_left(|no| !over.contains(&no));
 
         let again = std::mem::take(&mut self.cards.stale);
         if again {
-            *self.cards.clear.lock().unwrap() = view::clear_size(&self.gfx.shared);
+            *lock(&self.cards.clear) = view::clear_size(&self.gfx.shared);
             toast::configure(setup(self.motion));
-            let corner = if self.st.cfg.bar.edge == Edge::Bottom { toast::CORNER_BOTTOM_RIGHT } else { toast::CORNER_TOP_RIGHT };
-            toast::set_options(toast::Options { sound: false, corner: corner.into(), ..Default::default() });
+            toast::set_options(toast::Options { sound: false, corner: corner(&self.st).into(), ..Default::default() });
         }
         let area = self.card_area();
         if self.cards.area != Some(area) {
@@ -234,21 +258,20 @@ impl App {
         }
     }
     fn card_note(&self, no: u64) -> toast::Note {
-        // Comes once and never again, so there is time to read it.
-        let seconds = |c: &Card| if matches!(c.to, To::Meet(_)) { self.st.cfg.alerts.seconds.max(MEET) } else { self.st.cfg.alerts.seconds };
-        self.st.card(no).map_or_else(Default::default, |c| note(&self.link, &self.gfx.shared, c, seconds(c)))
+        self.st.card(no).map_or_else(Default::default, |c| note(&self.link, &self.gfx.shared, c, seconds(&c.to, self.st.cfg.alerts.seconds)))
     }
-    /// They stay on the screen where the first one came out, and leave it to what is full screen.
+    /// They stay on the screen where the first one came out, and leave it to what is full screen, unless they are wanted
+    /// there too.
     fn card_area(&mut self) -> toast::Area {
-        let free = |id: isize| self.screen(id).is_some() && !self.full(id);
+        let free = |id: isize| self.screen(id).is_some() && (self.st.cfg.alerts.over_full || !self.full(id));
         let up = !self.cards.posted.is_empty() && free(self.cards.screen);
-        let id = if up { Some(self.cards.screen) } else { Some(self.here()).filter(|id| free(*id)).or_else(|| self.screens.iter().map(|s| s.m.id).find(|id| free(*id))) };
+        let id =
+            if up { Some(self.cards.screen) } else { Some(self.st.told_on.unwrap_or_else(|| self.here())).filter(|id| free(*id)).or_else(|| self.screens.iter().map(|s| s.m.id).find(|id| free(*id))) };
         let Some(s) = id.and_then(|id| self.screen(id)) else { return toast::Area::Hidden };
-        let edge = self.st.cfg.bar.edge;
         let here = |g: &Rect| g.offset(-s.m.x as f32, -s.m.y as f32).scale(1.0 / s.scale);
-        let mut taken = layout::at_the_corner(edge, s.ctx, self.cards.guests.iter().map(here));
+        let mut taken = layout::at_the_corner(&self.st, s.ctx, self.cards.guests.iter().map(here));
         taken.extend(s.open());
-        let r = crate::surface::px(layout::cards(edge, s.ctx, &taken), s.scale);
+        let r = crate::surface::px(layout::cards(&self.st, s.ctx, &taken), s.scale);
         let (x, y) = (s.m.x + r.x as i32, s.m.y + r.y as i32);
         let area = toast::Area::At(Pixels { l: x, t: y, r: x + r.w as i32, b: y + r.h as i32 }, s.scale as f64);
         self.cards.screen = s.m.id;
@@ -296,7 +319,7 @@ impl App {
     pub fn card_place(&self, no: u64) -> crate::acts::At {
         let slot = crate::overlay::Slot::Card(no);
         let there = self.screens.iter().find_map(|s| Some((s.m.id, s.card_spot(no)?)));
-        let corner = || self.screen(self.cards.screen).or(self.screens.first()).map(|s| (s.m.id, layout::card_corner(self.st.cfg.bar.edge, s.ctx)));
+        let corner = || self.screen(self.cards.screen).or(self.screens.first()).map(|s| (s.m.id, layout::card_corner(&self.st, s.ctx)));
         let (monitor, r) = there.or_else(corner).unwrap_or_default();
         crate::acts::At { monitor, slot, from: r, x: r.cx(), y: r.y }
     }
@@ -306,7 +329,19 @@ impl App {
 mod tests {
     use super::*;
     fn card(no: u64, title: &str) -> Card {
-        let note = smooth_platform::notify::Note { id: no as u32, app: "Mail".into(), aumid: String::new(), title: title.into(), body: String::new(), at: 0, face: None, link: None };
+        let note = smooth_platform::notify::Note {
+            id: no as u32,
+            app: "Mail".into(),
+            aumid: String::new(),
+            title: title.into(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            asks: false,
+        };
         Card { no, note, to: To::Sender, notice: None }
     }
     #[test]
@@ -369,6 +404,20 @@ mod tests {
         (out.on_click.as_ref().unwrap())();
         let said: Vec<_> = rx.try_iter().filter_map(|m| if let Msg::Pressed(c, p) = m { st.pressed(&c, p) } else { None }).collect();
         assert!(matches!(&said[..], [Act::Notice(_, Some(a)), Act::Notice(_, Some(b))] if a.command == "decline" && b.command == "calendar"));
+    }
+    #[test]
+    fn the_button_of_a_timer_can_be_pressed() {
+        let c = Card { to: To::Timer(false), ..card(1, "Time is up") };
+        let (link, rx) = Link::new(0);
+        let out = note(&link, &smooth_compose::Gfx::fonts().unwrap(), &c, 20);
+        assert_eq!(out.actions.len(), 1);
+        (out.actions[0].run.as_ref().unwrap())();
+        assert!(matches!(rx.try_recv(), Ok(Msg::Pressed(c, Tap::Button(0))) if c.no == 1));
+    }
+    #[test]
+    fn what_begins_or_ends_stays_long_enough_to_be_found() {
+        let of = |to| [seconds(&to, 6), seconds(&to, 45)];
+        assert_eq!([of(To::Sender), of(To::Timer(true)), of(To::Event(None)), of(To::Meet("mail".into()))], [[6, 45], [20, 45], [20, 45], [30, 45]]);
     }
     #[test]
     fn the_stack_is_only_ours_and_makes_no_sound() {
@@ -440,14 +489,14 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let (mut st, motion) = (State::new(Default::default(), look), Motion::default());
         let m = smooth_platform::util::Monitor { id: 1, name: String::new(), x: -30000, y: -30000, w: 1920, h: 1080, scale: 1.25, primary: false };
-        let mut screen = Overlay::new(&gfx, &st, &m).unwrap();
+        let mut screen = Overlay::new(&gfx, &st, &m, false, false).unwrap();
         let (link, rx) = Link::new(0);
         let clear = view::clear_size(&gfx.shared);
         let mut stack = Mouse(Teller { link: link.clone(), clear: Arc::new(Mutex::new(clear)), keys: HashMap::new() });
         let (engine, mut now) = (toast::Engine::new(), std::time::Instant::now());
         engine.configure(setup(motion));
         engine.set_options(toast::Options { corner: toast::CORNER_BOTTOM_RIGHT.into(), ..Default::default() });
-        let area = crate::surface::px(layout::cards(Edge::Bottom, screen.ctx, &screen.open()), screen.scale);
+        let area = crate::surface::px(layout::cards(&st, screen.ctx, &screen.open()), screen.scale);
         engine.set_area(toast::Area::At(Pixels { l: m.x, t: m.y, r: m.x + area.right() as i32, b: m.y + area.bottom() as i32 }, screen.scale as f64));
 
         let mut said = vec![];
@@ -469,7 +518,19 @@ mod tests {
                 }
             }
         };
-        let words = |id, title: &str| smooth_platform::notify::Note { id, app: "Mail".into(), aumid: String::new(), title: title.into(), body: String::new(), at: 0, face: None, link: None };
+        let words = |id, title: &str| smooth_platform::notify::Note {
+            id,
+            app: "Mail".into(),
+            aumid: String::new(),
+            title: title.into(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            asks: false,
+        };
         for i in 0..5 {
             let no = st.show_card(words(0, &format!("Harbour {i}")), To::Sender);
             engine.post(note(&link, &gfx.shared, st.card(no).unwrap(), 6), now);

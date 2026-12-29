@@ -133,7 +133,7 @@ impl Tokens {
         (p.card, p.track, p.well, p.solid) = (c.window, c.window, c.window, c.window);
         p.tint = (c.window, c.window);
         (p.raised, p.accent, p.on_accent) = (c.highlight, c.highlight, c.on_highlight);
-        (p.line, p.rim, p.glow) = (c.text, c.text, Color::WHITE.alpha(0.0));
+        (p.line, p.rim, p.glow) = (c.text, (c.text, c.text), Color::WHITE.alpha(0.0));
         (p.good, p.warn, p.bad) = (c.text, c.text, c.text);
         Self { palette: p, contrast: Some(c), ..self }
     }

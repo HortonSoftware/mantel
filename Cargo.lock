@@ -1135,6 +1135,7 @@ name = "smooth-core"
 version = "0.11.0"
 dependencies = [
  "mantel-protocol",
+ "miniz_oxide",
  "serde",
  "serde_json",
  "smooth-shapes",
@@ -1156,6 +1157,7 @@ dependencies = [
  "windows",
  "windows-collections",
  "windows-core",
+ "windows-future",
  "windows-numerics",
 ]
 
