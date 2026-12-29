@@ -456,10 +456,16 @@ mod tests {
         assert_eq!(find("no such thing"), (0.0, vec![]));
         assert_eq!(find("  ").1, list(&State::new(Default::default(), look), Page::General).1, "nothing to look for is the page itself");
         // Whatever stands on a page is found by its own words.
-        for words in all.iter().filter(|w| !w.contains(['#', '×'])) {
+        // What a page says below its reset is left out there: it is the same on each, and would find all of them.
+        let all = all.iter().map(|w| w.replace(", What you pinned, hid or named stays", ""));
+        let mut lost = vec![];
+        for words in all.filter(|w| !w.contains(['#', '×'])) {
             let q = words.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
-            assert!(find(&q).1.contains(words), "{words}");
+            if !find(&q).1.contains(&words) {
+                lost.push(words);
+            }
         }
+        assert_eq!(lost, [""; 0]);
     }
 
     #[test]

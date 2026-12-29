@@ -280,7 +280,9 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         if let Some(s) = s {
             // Something already open or pinned is more likely to be meant.
             let known = st.tasks.iter().any(|t| t.id == a.id) as i32 * 25;
-            v.push(app_hit(st, a, s + known + habit(&a.id)));
+            // A slip may be the beginning of a file, which comes later and was typed right: "docu" is no "dock".
+            let s = if s < 100 && search::score_exact(q, &a.name).is_none() { (s + known).min(WITHIN - 1) } else { s + known };
+            v.push(app_hit(st, a, s + habit(&a.id)));
         }
     }
     let commands: [(&'static str, char, Act); 18] = [

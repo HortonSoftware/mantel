@@ -1181,6 +1181,9 @@ fn quick(l: &mut List) {
 fn tile(l: &mut List, t: Tile, places: Option<(bool, bool)>) {
     let name = super::quick::tile(t).1;
     let detail = if t == Tile::DarkMode { tr("Of Windows and the apps") } else { "" };
+    if places.is_some() {
+        l.also = format!("{} {}", tr("Move up"), tr("Move down"));
+    }
     let Some(r) = l.card(name, detail, 120.0) else { return };
     l.ui.toggle(r, ROW_PAD, ROW_RADIUS, places.is_some(), name, Act::Set(Rc::new(move |c| c.quick.toggle(t))));
     let Some((before, after)) = places else { return };

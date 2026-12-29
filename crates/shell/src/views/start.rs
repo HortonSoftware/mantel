@@ -129,7 +129,7 @@ fn shown_height(st: &State) -> f32 {
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if searching(st) {
         // Always the same, so that nothing hops while results come and go.
-        return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + LIST + 12.0 + 20.0 + PAD);
+        return (800.0f32.min(ctx.w - 24.0), (PAD + 48.0 + 12.0 + LIST + 12.0 + 20.0 + PAD).min(ctx.h - 24.0));
     }
     rest(st, ctx)
 }
