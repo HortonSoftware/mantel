@@ -289,6 +289,8 @@ pub struct Adding {
     ask: Option<Ask>,
     why: Option<String>,
 }
+/// The module that knows what the browser fetches.
+const DOWNLOADS: &str = "downloads";
 /// One line of a day in the calendar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Planned {
@@ -1929,6 +1931,30 @@ impl State {
         events.chain(own).chain(theirs).filter(|e| soon.contains(&e.0)).min_by_key(|e| e.0)
     }
 
+    /// What begins so many seconds from now, and was not told yet: `told` is the time up to which that was asked. While others see the screen
+    /// it waits, and is told afterwards if it has not begun by then, or only just.
+    pub fn reminders(&self, told: &mut i64, before: i64, shared: impl Fn() -> bool) -> Vec<Planned> {
+        let mut due: Vec<Planned> = vec![];
+        if before > 0 {
+            // The other days have nothing that could count.
+            let (first, last) = (Date::of((*told + before + 1).max(self.now - 300)), Date::of(self.now + before));
+            for day in (first.days()..=last.days()).map(|d| first.add(d - first.days())) {
+                // One that began the day before is there as well.
+                let new = |e: &Planned| !e.all_day && e.start >= day.at(0) && smooth_core::date::soon(e.start, before, *told, self.now);
+                for e in self.agenda(day).into_iter().filter(new) {
+                    if !due.iter().any(|d| (d.start, &d.title) == (e.start, &e.title)) {
+                        due.push(e);
+                    }
+                }
+            }
+            if !due.is_empty() && shared() {
+                return vec![];
+            }
+        }
+        *told = self.now;
+        due
+    }
+
     // --- the calendar ---
 
     /// The weeks with the month on show: their first day, and how many there are.
@@ -2077,6 +2103,19 @@ impl State {
         self.last_card = self.last_card % MOST_CARDS + 1;
         self.cards.push(Card { no: self.last_card, note, to, notice });
         self.last_card
+    }
+    /// Whether the module for downloads has just told that this file is there.
+    pub fn told_of_file(&self, name: &str, now: u64) -> bool {
+        self.ext.notices().any(|(at, n)| at.module == DOWNLOADS && n.title == name && n.action.is_some() && n.time + 15_000 > now)
+    }
+    /// The same the other way round: the card of the module can do more, so ours goes.
+    pub fn takes_over_file(&mut self, at: &ItemRef) {
+        let Some(name) = self.notice(at).filter(|_| at.module == DOWNLOADS).map(|n| n.title.clone()) else { return };
+        self.cards.retain(|c| !matches!(&c.to, To::File(p) if p.rsplit(['\\', '/']).next() == Some(&name)));
+    }
+    /// Whether the person has the recorder of ours record now. Not for what it does by itself in the background.
+    pub fn recorded(&self) -> bool {
+        self.ext.pages().any(|(at, _)| at.module == "recording" && at.item == "recording")
     }
     /// Tell that this module is there, with the button that switches it on. `None` if there is nothing to switch.
     pub fn meet(&mut self, module: &str) -> Option<u64> {
@@ -3094,6 +3133,72 @@ pub mod tests {
     }
     fn plain() -> State {
         State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None })
+    }
+    #[test]
+    fn what_begins_is_told_once_wherever_it_comes_from() {
+        use mantel_protocol::json;
+        let mut st = plain();
+        let d = Date::new(2026, 12, 24);
+        st.day = d;
+        let ev = |title: &str, start, end| Event { title: title.into(), place: "Pier 4".into(), start, end, all_day: false, link: Some("https://meet.example/a".into()) };
+        st.events = vec![ev("Both", d.at(840), d.at(900)), ev("Address", d.at(900), d.at(960))];
+        st.own = vec![OwnEvent { title: "Own".into(), start: d.at(960) }, OwnEvent { title: "No time".into(), start: d.at(0) }];
+        let both = json!({ "id": "1", "title": "Both", "start": "2026-12-24T14:00", "end": "2026-12-24T15:00" });
+        let module = json!({ "id": "2", "title": "Module", "start": "2026-12-24T17:00", "end": "2026-12-25T02:00" });
+        let night = json!({ "id": "3", "title": "Night", "start": "2026-12-25T00:05", "end": "2026-12-25T01:00" });
+        let whole = json!({ "id": "4", "title": "Whole", "start": "2026-12-24", "end": "2026-12-25" });
+        told(&mut st, "demo", d, d.add(2), json!([both, module, night, whole]));
+        // All of the day, minute by minute.
+        let mut last = d.at(0);
+        let mut all = vec![];
+        for m in 1..1440 {
+            st.now = d.at(m);
+            all.extend(st.reminders(&mut last, 600, || false).into_iter().map(|e| (m, e.title, e.link.is_some())));
+        }
+        let want = [(830, "Both", true), (890, "Address", true), (950, "Own", false), (1010, "Module", false), (1435, "Night", false)];
+        assert_eq!(all, want.map(|(m, t, l)| (m, t.to_string(), l)));
+        // Switched off, time goes on all the same.
+        assert!(st.reminders(&mut last, 0, || panic!()).is_empty() && last == st.now);
+    }
+    #[test]
+    fn what_begins_while_others_see_the_screen_is_told_afterwards() {
+        let mut st = plain();
+        let d = Date::new(2026, 12, 24);
+        st.own = vec![OwnEvent { title: "Meeting".into(), start: d.at(840) }];
+        // Shared from 1:45 PM on, until then.
+        let told = |st: &mut State, until: i64| {
+            let mut last = d.at(820);
+            (821..860).find(|m| {
+                st.now = d.at(*m);
+                !st.reminders(&mut last, 600, || *m >= 825 && *m < until).is_empty()
+            })
+        };
+        assert_eq!([0, 835, 843, 850].map(|until| told(&mut st, until)), [Some(830), Some(835), Some(843), None]);
+    }
+    #[test]
+    fn a_download_comes_out_once_and_a_recording_of_ours_counts() {
+        use mantel_protocol::json;
+        use smooth_core::ext::{at, read, News};
+        let mut st = plain();
+        st.ext.hear(News::On(["downloads", "recording", "mail"].map(|m| (m.to_string(), m.to_string())).into()));
+        let notice = |title: &str| json!({ "item": "notice", "source": "Downloads", "title": title, "time": 50_000, "action": { "command": "open" }, "dismiss": { "command": "hide" } });
+        for m in ["downloads", "mail"] {
+            st.ext.hear(News::Items(m.into(), read(&json!({ "n": notice("plan.pdf") }))));
+        }
+        assert!(st.told_of_file("plan.pdf", 51_000) && !st.told_of_file("plan.pdf", 90_000) && !st.told_of_file("other.pdf", 51_000));
+        let note = || os::notify::Note { id: 0, ..as_note(st.notice(&at("downloads", "n")).unwrap()) };
+        let (a, b) = (note(), note());
+        st.show_card(a, To::File(r"C:\Pier\plan.pdf".into()));
+        st.show_card(b, To::File(r"C:\Pier\my plan.pdf".into()));
+        st.takes_over_file(&at("mail", "n"));
+        assert_eq!(st.cards.len(), 2);
+        st.takes_over_file(&at("downloads", "n"));
+        assert_eq!(st.cards.iter().map(|c| c.to.clone()).collect::<Vec<_>>(), [To::File(r"C:\Pier\my plan.pdf".into())]);
+        // In the background it shows an island and a panel, and no more.
+        st.ext.hear(News::Items("recording".into(), read(&json!({ "panel": { "item": "panel", "title": "Recording", "parts": [] } }))));
+        assert!(!st.recorded());
+        st.ext.hear(News::Items("recording".into(), read(&json!({ "recording": { "item": "activity", "label": "Recording", "parts": [{ "part": "text", "text": "0:01" }] } }))));
+        assert!(st.recorded());
     }
     #[test]
     fn a_day_has_what_modules_know_and_nothing_twice() {

@@ -1,6 +1,6 @@
 //! Tells when a download is complete, from what happens to the names in the folder for them.
 use crate::Post;
-use smooth_core::downloads::complete;
+use smooth_core::downloads::{complete, ours};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use windows::core::*;
@@ -12,6 +12,8 @@ use windows::Win32::UI::Shell::FOLDERID_Downloads;
 pub struct Download {
     pub path: String,
     pub bytes: u64,
+    /// A module of ours has fetched it, and tells.
+    pub ours: bool,
 }
 
 /// Names that changed: what happened, and to which.
@@ -54,10 +56,11 @@ pub fn watch(post: Post<Download>) {
             for (action, name) in changes(&bytes) {
                 match action {
                     FILE_ACTION_RENAMED_OLD_NAME => from = name,
-                    FILE_ACTION_RENAMED_NEW_NAME if complete(&std::mem::take(&mut from), &name) => {
-                        let path = dir.join(name);
-                        if let Ok(m) = path.metadata() {
-                            post(Download { path: path.to_string_lossy().into_owned(), bytes: m.len() });
+                    FILE_ACTION_RENAMED_NEW_NAME => {
+                        let from = std::mem::take(&mut from);
+                        let path = dir.join(&name);
+                        if let Some(m) = complete(&from, &name).then(|| path.metadata().ok()).flatten() {
+                            post(Download { path: path.to_string_lossy().into_owned(), bytes: m.len(), ours: ours(&from) });
                         }
                     }
                     _ => {}

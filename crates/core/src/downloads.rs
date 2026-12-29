@@ -19,6 +19,11 @@ pub fn complete(from: &str, to: &str) -> bool {
     unfinished(from) && !unfinished(to)
 }
 
+/// Whether a module of ours was writing it, which tells about it by itself. The phone calls a file this until it is whole.
+pub fn ours(from: &str) -> bool {
+    from.starts_with(".mantel-")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -34,5 +39,6 @@ mod tests {
         assert!(!complete("Unconfirmed 482913.crdownload", "report.pdf.crdownload"), "still on its way");
         assert!(!complete("report.pdf", "report (old).pdf"), "somebody tidies up");
         assert!(!complete("~WRL0001.tmp", "~WRL0002.tmp"));
+        assert!(complete(".mantel-0a1b2c3d.part", "photo.jpg") && ours(".mantel-0a1b2c3d.part") && !ours("setup.x7Kd.exe.part"));
     }
 }

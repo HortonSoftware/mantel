@@ -424,7 +424,9 @@ lie behind another, the way there, how long, swiping, opening the stack under th
 - A small arrow says that a click opens something. Without one the click dismisses nothing: the list opens with all of the text.
 - What the bar itself has to say comes out as the same cards: a timer that has run out, an event that begins, a finished download (off at first). The first two stay for
   20 seconds at least, one with a call to join for 30.
-- While others see the screen, no card comes out (`alerts.quiet_shared`, `platform/privacy.rs`). Whether they do is only asked when there is something to tell.
+- While others see the screen, no card comes out (`alerts.quiet_shared`, `platform/privacy.rs`). Whether they do is only asked when there is something to tell. A recording that the person started
+  with Mantel counts, background recording and instant replay do not. A reminder waits until nobody sees the screen any more.
+- A finished download has one card: where the module for downloads or the phone tells of the file, that of the bar stays away or goes.
 - The pill keeps what is not a notification: a code, a call, music, a timer, activities.
 
 **Pages.** A text can have a page, such as a mail as its sender made it (`page` in [PROTOCOL.md](PROTOCOL.md#pages)). It stands in the place of the text and of the texts right after it.

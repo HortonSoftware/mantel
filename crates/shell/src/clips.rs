@@ -136,6 +136,10 @@ impl App {
             self.keep(StashKind::Files(vec![d.path.clone()]));
         }
         let name = std::path::Path::new(&d.path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // Once is enough.
+        if d.ours || self.st.told_of_file(&name, crate::views::module::now()) {
+            return;
+        }
         self.say_as(&name, &format!("{} · {}", tr("Downloaded"), crate::ui::bytes(d.bytes)), To::File(d.path));
     }
     pub fn keep(&mut self, k: StashKind) {

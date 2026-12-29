@@ -337,6 +337,8 @@ pub struct App {
     /// The files with limits of one's own.
     sources: Vec<(String, Option<os::files::Watch>)>,
     agents: [AgentsOf; Maker::ALL.len()],
+    /// Up to when it was asked what will begin.
+    reminded: i64,
     /// The app whose message was clicked, and the window that was in front then.
     pub unanswered: Option<(String, isize)>,
     blinks: Blinks<(isize, u32)>,
@@ -616,6 +618,7 @@ impl App {
             agents: Default::default(),
             unanswered: None,
             blinks: Default::default(),
+            reminded: util::local_now(),
             hover: None,
             edge: None,
             dropping: false,
@@ -1070,7 +1073,7 @@ impl App {
             Tick::Minute => {
                 let was = std::mem::replace(&mut self.st.now, util::local_now());
                 let was_day = was.div_euclid(86_400);
-                self.remind(was);
+                self.remind();
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 if self.st.now.div_euclid(86_400) != was_day {
                     self.dirty |= topic::GITHUB;
@@ -3609,7 +3612,8 @@ impl App {
             let Some(n) = self.st.notice(&at).map(as_note) else { continue };
             let words = format!("{}: {}. {}", n.app, n.title, n.body);
             // Windows reads out its own, but knows nothing of these.
-            if self.toast(n, To::Notice(at)) {
+            if self.toast(n, To::Notice(at.clone())) {
+                self.st.takes_over_file(&at);
                 crate::uia::announce(self, &words);
             }
         }
@@ -3642,7 +3646,7 @@ impl App {
     }
     /// Do others see the screen? Asked when there is something to tell, so nobody has to watch for it.
     fn shared(&self) -> bool {
-        self.st.cfg.alerts.quiet_shared && os::privacy::shared()
+        self.st.cfg.alerts.quiet_shared && (self.st.recorded() || os::privacy::shared())
     }
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none()) || self.shared()
@@ -4040,9 +4044,11 @@ impl App {
     }
 
     /// Tell about what will begin, for whoever wants that.
-    fn remind(&mut self, last: i64) {
-        let (st, before) = (&self.st, self.st.cfg.home.remind_minutes * 60);
-        if before == 0 || self.shared() {
+    fn remind(&mut self) {
+        let mut told = self.reminded;
+        let due = self.st.reminders(&mut told, self.st.cfg.home.remind_minutes * 60, || self.shared());
+        self.reminded = told;
+        if due.is_empty() {
             return;
         }
         let events = st.events.iter().filter(|e| !e.all_day).map(|e| (e.start, &e.title, e.place.as_str(), &e.link));

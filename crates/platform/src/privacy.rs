@@ -1,6 +1,7 @@
 //! Which programs are using the microphone or the camera right now, and whether others see the screen.
 use crate::audio::Ears;
 use crate::Post;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -61,7 +62,14 @@ fn using(what: &str) -> Vec<String> {
 /// Can others see the screen? Windows knows when a presentation goes on, when a second screen shows the same, and which
 /// programs take the picture of the screen through it. Those that take it from the graphics card go unnoticed.
 pub fn shared() -> bool {
-    crate::wins::presenting() || crate::power::duplicated() || !using("graphicsCaptureProgrammatic").is_empty()
+    let own = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf())).unwrap_or_default();
+    crate::wins::presenting() || crate::power::duplicated() || using("graphicsCaptureProgrammatic").iter().any(|p| !within(p, &own))
+}
+/// One of our own programs. Background recording and instant replay take the picture of the screen all day, and nobody sees it.
+fn within(program: &str, folder: &Path) -> bool {
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    let folder = parts(folder);
+    !folder.is_empty() && parts(Path::new(program)).starts_with(&folder)
 }
 
 /// The processes that get pictures from a camera.
@@ -173,6 +181,16 @@ pub fn watch(post: Post<InUse>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn our_own_programs_do_not_share_the_screen() {
+        let own = Path::new(r"C:\Users\a\AppData\Local\Programs\Mantel");
+        assert!(within(r"c:\users\a\appdata\local\programs\mantel\modules\recording\mantel-recording.exe", own));
+        assert!(within(r"C:\Users\a\AppData\Local\Programs\Mantel\mantel.exe", own));
+        for other in [r"C:\Users\a\AppData\Local\Programs\Mantel Setup\a.exe", r"C:\Program Files\Meet\meet.exe", "Microsoft.ScreenSketch_8wekyb3d8bbwe"] {
+            assert!(!within(other, own), "{other}");
+        }
+        assert!(!within("a.exe", Path::new("")));
+    }
     #[test]
     fn what_was_open_before_the_start_is_not_in_use() {
         assert!(open(Some(200), Some(0), 100));
