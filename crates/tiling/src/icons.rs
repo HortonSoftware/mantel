@@ -1,15 +1,17 @@
 //! The icon of a window, for the preview: what the window itself has, else its class, else its program. An app of the Store has it in the
-//! folder of all apps. Everything here may take a moment, so it belongs on the thread that draws and never on the one that arranges.
+//! folder of all apps. Everything here may take a moment, or as long as a disk needs to wake up, so a [`Finder`] does it on a thread of its own.
 use crate::engine::Id;
 use mantel_kit::compose::Bitmap;
 use std::ffi::c_void;
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::*;
@@ -21,6 +23,41 @@ const PATIENCE: u32 = 40;
 const E_PENDING: HRESULT = HRESULT(0x8000_000a_u32 as i32);
 /// Nobody has a larger icon.
 const LARGEST: u32 = 1024;
+
+type Found = (Id, Option<(u32, u32, Vec<u8>)>);
+/// Looks for icons while others draw. One that takes long only keeps the next ones waiting.
+pub struct Finder {
+    to: Sender<(Id, u32)>,
+    from: Receiver<Found>,
+}
+impl Finder {
+    /// This thread gets a `WM_APP` for each.
+    pub fn start(thread: u32) -> Finder {
+        let ((to, asks), (tell, from)) = (channel::<(Id, u32)>(), channel::<Found>());
+        // Without it there are no icons, and all else goes on. It ends once nobody asks any more, and nobody waits for that.
+        let _ = std::thread::Builder::new().name("mantel icons".into()).spawn(move || {
+            // SAFETY: no pointers. The thread uses the shell, and ends with it.
+            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            for (id, size) in asks {
+                // Only the pixels go over to the other thread.
+                let b = find(id, size).and_then(|b| Rc::try_unwrap(b).ok()).map(|b| (b.w, b.h, b.bgra));
+                if tell.send((id, b)).is_err() {
+                    return;
+                }
+                // SAFETY: no pointers.
+                let _ = unsafe { PostThreadMessageW(thread, WM_APP, WPARAM(0), LPARAM(0)) };
+            }
+        });
+        Finder { to, from }
+    }
+    pub fn ask(&self, id: Id, size: u32) {
+        let _ = self.to.send((id, size));
+    }
+    /// Those that were looked for, also in vain.
+    pub fn found(&self) -> impl Iterator<Item = (Id, Option<Rc<Bitmap>>)> + '_ {
+        self.from.try_iter().map(|(id, b)| (id, b.map(|(w, h, px)| Bitmap::new(w, h, px))))
+    }
+}
 
 /// In about this size, in pixels. None: it has none, or its program hangs.
 pub fn find(id: Id, size: u32) -> Option<Rc<Bitmap>> {

@@ -83,6 +83,8 @@ const LOOK: usize = 1;
 const AGAIN: usize = 2;
 /// Whether a window that is in hand and does not move is still in hand.
 const HAND: usize = 3;
+/// So long after one that could not draw no new one is tried, unless somebody drags.
+const DRAW: u64 = 5_000;
 /// Several things happen at once when a window opens.
 const SOON: u64 = 60;
 
@@ -125,6 +127,7 @@ pub struct Desk {
     /// It was taken with the mouse. Once the button is up, Shift does not matter any more.
     by_mouse: bool,
     bubble: Option<Bubble>,
+    bubble_at: u64,
     keys: Option<Keys>,
     /// How the bar looks.
     pub look: Option<Look>,
@@ -169,6 +172,7 @@ impl Desk {
                 follows: false,
                 by_mouse: false,
                 bubble: None,
+                bubble_at: 0,
                 keys: None,
                 look: None,
                 open: false,
@@ -263,14 +267,18 @@ impl Desk {
             self.follows = true;
             self.listen();
             keys::drag(true);
-            if self.bubble.as_ref().is_some_and(Bubble::over) {
-                self.bubble = Some(Bubble::start());
-            }
+            self.draw(0);
             if let Some(b) = &self.bubble {
                 b.look(self.look);
             }
             // It may have moved already, and be held still now.
             self.in_hand(None);
+        }
+    }
+    /// There is a bubble. One that could not draw, such as right after Windows was started, is replaced after so long.
+    fn draw(&mut self, after: u64) {
+        if self.bubble.as_ref().is_none_or(|b| b.over() && now() >= self.bubble_at + after) {
+            (self.bubble, self.bubble_at) = (Some(Bubble::start()), now());
         }
     }
     /// Shift went down or up while a window is in hand.
@@ -365,6 +373,10 @@ impl Desk {
         self.engine.shaken &= self.engine.held() || self.engine.grabbed().is_some();
         self.finish();
         self.follow();
+        if self.scene.is_some() {
+            // One that was opened meanwhile may be in the picture now.
+            self.in_hand(None);
+        }
     }
     /// Something the person or another module wants, on the desktop as it is now.
     pub fn change<T>(&mut self, f: impl FnOnce(&mut Engine) -> T) -> T {
@@ -412,7 +424,7 @@ impl Desk {
             return self.deaf();
         }
         // Not only when there is something to show: until it can draw, the first new window would long be in its place.
-        self.bubble.get_or_insert_with(Bubble::start);
+        self.draw(DRAW);
         if self.world.keys() {
             let keyed = self.engine.keyed();
             keys::arranged(&keyed);

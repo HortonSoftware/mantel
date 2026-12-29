@@ -1,15 +1,16 @@
 //! Shows the [`Scene`] of a drag. Each screen has a window for it right below the one in hand, so that nothing of it lies over what the
 //! person holds. Only the spot to let go of a window so that it floats lies above all, or the one in hand would hide it. A new window
 //! that gets its place has a window for its shape as well, for half a second. They all let every click through, never become active, and
-//! are on no picture of the screen. They have a thread of their own, so that drawing never holds up the desk, and neither does looking for icons.
+//! are on no picture of the screen. They have a thread of their own, so that drawing never holds up the desk, and looking for icons has another one.
 use crate::engine::Id;
 use crate::geom::Rect;
-use crate::icons;
+use crate::icons::Finder;
 use crate::scene::{Arrival, On, Out, Scene};
 use crate::stage::{Pill, Skin, Stage, ARRIVAL, ICON, MARGIN};
 use mantel_kit::compose::{Bitmap, Gfx};
 use mantel_kit::system::{prepare_thread, System};
 use mantel_protocol::look::Look;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
@@ -87,7 +88,7 @@ impl Drop for Bubble {
 
 fn run(asks: &Receiver<Ask>, thread: &AtomicU32) -> Option<()> {
     let _drawing = prepare_thread().ok()?;
-    let mut all = All { gfx: Gfx::new().ok()?, system: System::new().ok()?, bar: None, sheets: vec![], pill: None, coming: vec![], icons: HashMap::new() };
+    let mut all = All { gfx: Gfx::new().ok()?, system: System::new().ok()?, bar: None, sheets: vec![], pill: None, coming: vec![], icons: HashMap::new(), finder: None };
     let mut m = MSG::default();
     // SAFETY: the message lives through every call.
     unsafe {
@@ -111,14 +112,9 @@ fn run(asks: &Receiver<Ask>, thread: &AtomicU32) -> Option<()> {
             if let Some(s) = scene {
                 all.scene(s);
             }
-            // One at a time, so that a drag that goes on meanwhile is followed.
-            let more = all.icon();
+            all.look();
             loop {
-                if more {
-                    if !PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                        break;
-                    }
-                } else if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
+                if GetMessageW(&mut m, None, 0, 0).0 <= 0 {
                     return Some(());
                 }
                 if m.message == WM_TIMER && all.over(m.hwnd) {
@@ -150,8 +146,9 @@ struct All {
     /// With the place it is for. It fades if the last one is false.
     pill: Option<(View, Pill, Rect, bool)>,
     coming: Vec<(View, Stage)>,
-    /// Those that were looked for, also in vain.
+    /// Those that were looked for, also in vain or not to the end.
     icons: HashMap<Id, Option<Rc<Bitmap>>>,
+    finder: Option<Finder>,
 }
 impl All {
     /// Colours are asked for whenever something new is drawn.
@@ -272,15 +269,22 @@ impl All {
         }
         self.icons = icons;
     }
-    /// Looks for the next icon. False: there is none to look for.
-    fn icon(&mut self) -> bool {
+    /// Takes the icons that were found, and has those looked for that are missing.
+    fn look(&mut self) {
+        let found: Vec<_> = self.finder.iter().flat_map(Finder::found).collect();
+        if !found.is_empty() {
+            self.icons.extend(found);
+            self.known();
+        }
         let wanted: Vec<Id> = self.stages().flat_map(|s| s.wants()).collect();
-        let Some(id) = wanted.into_iter().find(|id| !self.icons.contains_key(id)) else { return false };
         let scale = self.stages().map(|s| s.scale()).fold(1.0, f32::max);
-        let b = icons::find(id, (ICON * scale).round() as u32);
-        self.icons.insert(id, b);
-        self.known();
-        true
+        for id in wanted {
+            if let Entry::Vacant(e) = self.icons.entry(id) {
+                e.insert(None);
+                // SAFETY: no pointers.
+                self.finder.get_or_insert_with(|| Finder::start(unsafe { GetCurrentThreadId() })).ask(id, (ICON * scale).round() as u32);
+            }
+        }
     }
     /// The time of a window has come. False: it is none of ours.
     fn over(&mut self, w: HWND) -> bool {

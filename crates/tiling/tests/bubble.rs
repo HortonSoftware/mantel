@@ -118,3 +118,28 @@ fn hidden_the_icon_of_a_window_is_found_unless_it_hangs() {
     let _ = icons::find(w.0, 56);
     assert!(since.elapsed() < Duration::from_millis(300), "{:?}", since.elapsed());
 }
+
+#[test]
+fn hidden_icons_are_looked_for_while_others_draw() {
+    if !hidden("hidden_icons_are_looked_for_while_others_draw") {
+        return;
+    }
+    let mut p = Program::start();
+    let (none, w) = (p.window("plain", 60, 90, 500, 400), p.window("plain", 90, 120, 500, 400));
+    // SAFETY: an icon of Windows, which stays for good, and numbers only.
+    unsafe {
+        let i = LoadIconW(None, IDI_INFORMATION).unwrap();
+        SendMessageW(w.h(), WM_SETICON, Some(windows::Win32::Foundation::WPARAM(ICON_BIG as usize)), Some(windows::Win32::Foundation::LPARAM(i.0 as isize)));
+    }
+    // SAFETY: no pointers.
+    let f = icons::Finder::start(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() });
+    let since = Instant::now();
+    [none, w].iter().for_each(|w| f.ask(w.0, 56));
+    assert!(since.elapsed() < Duration::from_millis(20), "nobody waits for it");
+    let mut all = vec![];
+    wait("both were looked for", || {
+        all.extend(f.found().map(|(id, b)| (id, b.is_some_and(|b| b.w >= 32))));
+        all.len() == 2
+    });
+    assert_eq!(all, [(none.0, false), (w.0, true)]);
+}
