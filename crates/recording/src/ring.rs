@@ -11,6 +11,13 @@ pub struct Limits {
     pub seconds: u32,
     pub bytes: usize,
 }
+impl Limits {
+    /// At most 75 Mbit/s at the encoder's peak, plus four AAC tracks and packet overhead.
+    /// Allow a key up to five seconds earlier and two seconds while a save drains. No reservation.
+    pub fn automatic(seconds: u32) -> Self {
+        Self { seconds, bytes: ((seconds as usize + 7) * 10).clamp(256, 4096) << 20 }
+    }
+}
 pub struct Ring {
     pub limits: Limits,
     video: VecDeque<Arc<Packet>>,

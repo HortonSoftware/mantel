@@ -9,6 +9,7 @@
 | `miniz_oxide` with `adler2`, dependencies of the bar | MIT, or Zlib or 0BSD, or Apache-2.0 | Unpacks the texts of the languages, which are packed into the program |
 | The symbols of AI services in `crates/shell/src/views/marks.rs` | CC0 | Outlines from Simple Icons |
 | `crates/tiling/apps.txt`, in part | MIT | Which windows are better not arranged by themselves, from the list that the users of komorebi keep. Only the list, no code |
+| Game detection and sound in `crates/recording` | GPL-3.0-only | [Clippy](https://github.com/santiremedi/clippy) (GPL-3.0-or-later) was read for its use of Windows process loopback, microphone enumeration and game windows. Mantel implements these independently. No code or assets were copied. |
 | Jetpack Compose, the other parts of AndroidX and the Kotlin libraries, in the phone app | Apache-2.0 | The screens of the app. What only its tests use (Robolectric, Roborazzi, JUnit) is not in it |
 | Everything else: Core, the modules, `mantel-setup`, the phone app, scripts and docs | GPL-3.0-only | One licence for all of Mantel. The text is in [LICENSE](../LICENSE) |
 

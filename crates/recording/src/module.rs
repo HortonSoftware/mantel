@@ -38,6 +38,32 @@ fn of(command: &str, id: u64) -> Action {
 fn save_replay(role: ButtonRole) -> Part {
     button("Save replay", "history", role, Action::new("replay.save"))
 }
+
+fn microphone(face: &Face, parts: &mut Vec<Part>) {
+    let mut options = vec![ChoiceOption { id: String::new(), label: "Windows default".into() }];
+    for (i, (id, name)) in face.devices.iter().enumerate() {
+        let n = face.devices[..i].iter().filter(|d| d.1 == *name).count() + 1;
+        let label = if n == 1 { name.clone() } else { format!("{name} ({n})") };
+        options.push(ChoiceOption { id: id.clone(), label });
+    }
+    if !options.iter().any(|o| o.id == face.device) {
+        options.insert(1, ChoiceOption { id: face.device.clone(), label: "Disconnected microphone".into() });
+    }
+    // Allow a choice before the switch is turned on, including when replay is already running.
+    if options.len() > 1 {
+        parts.push(Part::Choice { label: "Microphone input".into(), options, chosen: face.device.clone(), action: Action::new("microphone_device") });
+    }
+    if face.settings.hear.microphone || face.background.microphone || face.going.as_ref().is_some_and(|g| g.hear.microphone) {
+        let volume = face.settings.volume;
+        let mut levels = [25, 50, 75, 100, 150];
+        // A precise percentage from Settings replaces the closest preset.
+        if let Some(near) = levels.iter_mut().min_by_key(|n| volume.abs_diff(**n)) {
+            *near = volume;
+        }
+        let options = levels.map(|n| ChoiceOption { id: n.to_string(), label: format!("{n}%") }).into();
+        parts.push(Part::Choice { label: "Microphone volume".into(), options, chosen: volume.to_string(), action: Action::new("microphone_volume") });
+    }
+}
 /// The running time, or the time at which it stands.
 fn time(g: &Going) -> Part {
     match g.paused {
@@ -184,10 +210,18 @@ pub fn items(face: &Face, store: &Store, phone: bool) -> Items {
             out.insert("saved".into(), Item::Activity(Activity { label: "Recording saved".into(), parts, more, urgency: Urgency::Normal, open: None, action: None }));
         }
     }
+    microphone(face, &mut parts);
     if let Some(t) = &face.trouble {
         parts.insert(0, Part::Note { text: t.clone(), role: Tone::Bad });
     }
+    if face.combined {
+        parts.push(Part::Note { text: "Windows couldn’t separate the game. Its sound stays with the computer’s sound.".into(), role: Tone::Warning });
+    }
     parts.push(Part::Switch { label: "Instant replay".into(), on: s.replay, action: Action::new("replay") });
+    if s.replay {
+        let options = ["60", "120", "144"].map(|n| ChoiceOption { id: n.into(), label: n.into() }).into();
+        parts.push(Part::Choice { label: "Replay pictures a second".into(), options, chosen: s.replay_fps.to_string(), action: Action::new("replay_fps") });
+    }
     if face.no_card {
         parts.push(Part::Note { text: "Instant replay needs a graphics card that encodes video.".into(), role: Tone::Warning });
     }
@@ -307,8 +341,8 @@ impl Side {
         }
     }
     /// Settings are kept by Core, which tells us when they have changed.
-    fn set(&self, conn: &Connection, key: &str, call: &Call, reply: Reply) {
-        let input = json!({ "module": self.module, "key": key, "value": call.input["value"] });
+    fn set(&self, conn: &Connection, key: &str, value: &Value, reply: Reply) {
+        let input = json!({ "module": self.module, "key": key, "value": value });
         let mut reply = Some(reply);
         conn.call_then(Call::new(names::CORE, names::SETTINGS_SET, input), move |u| {
             if let (Update::Done(o), true) = (u, reply.is_some()) {
@@ -358,7 +392,12 @@ impl Handler for Side {
             "pause" => self.ask(Ask::Pause(true, answer(reply))),
             "resume" => self.ask(Ask::Pause(false, answer(reply))),
             "replay.save" => self.ask(Ask::Save(answer(reply))),
-            key @ ("source" | "sound" | "microphone" | "replay" | "background") => self.set(conn, key, &call, reply),
+            key @ ("source" | "sound" | "microphone" | "replay" | "replay_fps" | "background") => self.set(conn, key, &call.input["value"], reply),
+            "microphone_device" => self.ask(Ask::Device(call.input["value"].as_str().unwrap_or_default().into(), answer(reply))),
+            "microphone_volume" => match call.input["value"].as_str().and_then(|v| v.parse::<u32>().ok()).filter(|v| *v <= 200) {
+                Some(n) => self.set(conn, "microphone_volume", &json!(n), reply),
+                None => answer(reply)(Err("Choose a volume from 0 to 200 percent.".into())),
+            },
             "background.pause" => self.ask(Ask::Hold(true, answer(reply))),
             "background.resume" => self.ask(Ask::Hold(false, answer(reply))),
             "mark" => self.ask(Ask::Mark(Moment::new(Kind::Marker, now(), None), answer(reply))),
@@ -415,7 +454,11 @@ impl Handler for Side {
     fn unsubscribe(&self, conn: &Connection, topic: &str) {
         self.shown.hub.unsubscribe(topic, conn);
     }
-    fn visible(&self, _: &Connection, _: Vec<ItemRef>) {}
+    fn visible(&self, _: &Connection, items: Vec<ItemRef>) {
+        if items.iter().any(|i| i.item == "panel") {
+            self.ask(Ask::Devices);
+        }
+    }
     /// The connection stays until all is written: once it is closed, Core waits less long.
     fn stop(&self, _: &Connection, _: Stop) {
         self.ask(Ask::Quit);
@@ -476,6 +519,42 @@ mod tests {
     use crate::store::tests::video;
     use crate::tape::Hear;
 
+    #[test]
+    fn recording_panel_offers_devices_volume_and_replay_rate() {
+        let (manifest, _) = Manifest::read(include_str!("../module.json")).unwrap();
+        let dir = Folder::new("inputs");
+        let store = Store::open(&dir.0).unwrap();
+        let mut f = Face {
+            devices: vec![("a".into(), "Desk microphone".into()), ("b".into(), "USB headset".into())],
+            device: "b".into(),
+            settings: Settings::read(&json!({"replay":true, "replay_fps":"144", "microphone":true, "microphone_volume":75})),
+            replay: true,
+            ..Face::default()
+        };
+        let all = items(&f, &store, false);
+        assert!(check(&all, &manifest).is_empty());
+        let chosen = |items: &Items, key: &str| {
+            let Item::Panel(p) = &items["panel"] else { panic!() };
+            p.parts
+                .iter()
+                .find_map(|part| match part {
+                    Part::Choice { action, options, chosen, .. } if action.command == key => options.iter().find(|o| o.id == *chosen).map(|o| o.label.clone()),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(chosen(&all, "microphone_device"), "USB headset");
+        assert_eq!(chosen(&all, "microphone_volume"), "75%");
+        assert_eq!(chosen(&all, "replay_fps"), "144");
+        f.devices.pop();
+        f.settings.volume = 83;
+        let missing = items(&f, &store, false);
+        assert!(check(&missing, &manifest).is_empty());
+        assert_eq!(chosen(&missing, "microphone_device"), "Disconnected microphone");
+        assert_eq!(chosen(&missing, "microphone_volume"), "83%");
+        f.device.clear();
+        assert_eq!(chosen(&items(&f, &store, false), "microphone_device"), "Windows default");
+    }
     #[test]
     fn the_items_fit_the_manifest() {
         let (manifest, found) = Manifest::read(include_str!("../module.json")).unwrap();
@@ -577,7 +656,7 @@ mod tests {
     fn the_settings_of_the_manifest_are_the_ones_that_are_read() {
         let (m, _) = Manifest::read(include_str!("../module.json")).unwrap();
         let all: serde_json::Map<String, Value> = m.settings.iter().map(|s| (s.key.clone(), s.default.clone())).collect();
-        assert_eq!(all.len(), 13);
+        assert_eq!(all.len(), 15);
         let all = Value::Object(all);
         assert_eq!(Settings::read(&all), Settings::default());
         assert_eq!(Background::read(&all), Background::default());

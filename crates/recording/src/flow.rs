@@ -54,7 +54,7 @@ pub struct Plan {
 
 pub enum Msg {
     Seen,
-    /// From the system (0) or the microphone (1), and when its first sample was heard.
+    /// From the system (0), microphone (1) or game (2), and when its first sample was heard.
     Sound(usize, i64, Vec<f32>),
     Encoder(u32, Said),
     Do(Do),
@@ -62,6 +62,8 @@ pub enum Msg {
 pub enum Do {
     /// How the next file is called.
     Record(Names),
+    /// Replace just the capture session. The encoder, its clock and the replay survive the move.
+    Follow(Box<dyn Eyes>),
     Pause,
     Resume,
     Stop,
@@ -195,7 +197,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(plan: Plan, eyes: Box<dyn Eyes>, tell: Sender<Msg>, news: Hears, now: i64) -> Engine {
-        let lanes = [plan.hear.system, plan.hear.microphone].into_iter().enumerate().filter(|l| l.1).map(|l| (l.0, Lane::default())).collect();
+        let lanes = [plan.hear.system, plan.hear.microphone, plan.hear.system].into_iter().enumerate().filter(|l| l.1).map(|l| (l.0, Lane::default())).collect();
         let aacs = plan.hear.names().iter().filter_map(|_| Aac::new().ok()).collect();
         let mut e = Engine {
             plan,
@@ -364,6 +366,20 @@ impl Engine {
                 self.want = true;
             }
             Do::Record(_) => {}
+            Do::Follow(eyes) => {
+                self.eyes = eyes;
+                (self.fresh, self.want, self.retry) = (None, true, now);
+                if let Some(r) = &mut self.rig {
+                    let seen = self.tell.clone();
+                    match self.eyes.open(&r.gpu, Arc::new(move || drop(seen.send(Msg::Seen)))) {
+                        Ok(look) => {
+                            r.look = look;
+                            self.seen(now);
+                        }
+                        Err(_) => self.fail(now),
+                    }
+                }
+            }
             Do::Pause => {
                 if let Some(f) = self.file.as_mut().filter(|f| f.state == State::Runs) {
                     f.state = State::Paused;
@@ -557,8 +573,11 @@ impl Engine {
         if self.lanes.is_empty() || until <= self.heard {
             return;
         }
-        let each: Vec<Vec<f32>> = self.lanes.iter_mut().map(|l| l.1.pull(until * PACKET)).collect();
-        let tracks = if let [a, b] = &each[..] { vec![step::mix(a, b), a.clone(), b.clone()] } else { each };
+        let mut tracks: Vec<Vec<f32>> = self.lanes.iter_mut().map(|l| l.1.pull(until * PACKET)).collect();
+        if tracks.len() > 1 {
+            tracks.insert(0, step::mix(&tracks));
+        }
+        debug_assert_eq!(tracks.len(), self.plan.hear.names().len());
         for (t, sound) in tracks.iter().enumerate().take(self.aacs.len()) {
             let packets = self.aacs[t].put(sound).unwrap_or_default();
             self.give(t, packets);
@@ -909,7 +928,7 @@ pub(crate) mod tests {
         }
         let path = s.stop();
         let m = movie(&path);
-        assert_eq!(m.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Screen", "All sound", "System", "Microphone"]);
+        assert_eq!(m.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Screen", "All sound", "System", "Microphone", "Game"]);
         assert!((m.seconds() - 5.0).abs() < 0.05, "{}", m.seconds());
         let f = frames(&path);
         assert!(f.iter().all(|f| f.1 != 35));
@@ -974,6 +993,52 @@ pub(crate) mod tests {
         s.pass(1.0);
         let m = s.made();
         assert!((movie(&m.path.unwrap()).seconds() - 2.0).abs() < 0.05);
+    }
+    #[test]
+    fn a_game_joining_replay_has_its_own_sound_before_and_after_trimming() {
+        use crate::store::Room;
+        use crate::trim::{trim, Cut};
+        let mut s = Set::new("game-sound", ALL);
+        // Supply independent bursts instead of the usual click duplicated on both inputs.
+        s.given = 10 * 48_000;
+        s.act(Do::Replay(Some(Limits { seconds: 5, bytes: 10 << 20 })));
+        s.record();
+        s.pass(0.3);
+        let burst = |s: &mut Set, lane| {
+            let pcm = (0..4800).flat_map(|i| [(i as f32 * 0.12).sin() * 0.4; 2]).collect();
+            s.e.take(Msg::Sound(lane, s.now, pcm), s.now);
+            s.pass(0.5);
+        };
+        burst(&mut s, 0);
+        // The game opens on a second screen. Record an unmistakably different picture.
+        s.act(Do::Follow(Box::new(Made(Arc::new(Mutex::new(Shows { at: s.now, number: 17, ..Shows::default() }))))));
+        burst(&mut s, crate::sound::GAME);
+        burst(&mut s, 1);
+        burst(&mut s, 0);
+        s.act(Do::Save(s.names("late")));
+        s.pass(0.5);
+        let replay = s.made().path.unwrap();
+        let recording = s.stop();
+        let pictures = frames(&replay);
+        assert_eq!((pictures.first().unwrap().1, pictures.last().unwrap().1), (0, 17));
+        let room = Room::new(&s.dir.0, "cut").unwrap();
+        let cut = room.to.clone();
+        trim(&replay, room, Cut::near(0.0, 2.1, movie(&replay).seconds())).unwrap();
+        for path in [&recording, &replay, &cut] {
+            let m = movie(path);
+            assert_eq!(m.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Screen", "All sound", "System", "Microphone", "Game"]);
+            for (i, expected) in [[true; 4], [true, false, false, true], [false, false, true, false], [false, true, false, false]].into_iter().enumerate() {
+                assert_eq!(m.tracks[i + 1].main, i == 0);
+                assert_eq!(m.len(i + 1), m.len(1));
+                let pcm = sound(path, i as u32).unwrap();
+                let heard = [0, 1, 2, 3].map(|n| {
+                    let at = 96_000 * n / 2 + 30_000;
+                    pcm[at..at + 6000].iter().any(|x| x.abs() > 0.1)
+                });
+                assert_eq!(heard, expected, "track {i}");
+            }
+        }
+        println!("Decoded recording, replay and trim. Each has a mix, two desktop bursts, one microphone burst and one separate game burst. Replay contains both screens.");
     }
     #[test]
     fn a_replay_is_saved_while_it_goes_on_and_while_a_recording_runs() {

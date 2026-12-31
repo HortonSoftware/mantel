@@ -3,6 +3,7 @@ pub mod app;
 pub mod clips;
 pub mod flow;
 pub mod footage;
+pub mod game;
 pub mod gpu;
 pub mod grab;
 pub mod live;

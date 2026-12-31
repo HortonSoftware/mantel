@@ -526,6 +526,23 @@ pub(crate) mod tests {
         check(&p, &c);
     }
     #[test]
+    #[ignore = "requires a hardware H.264 encoder with high frame rate support"]
+    fn hardware_encodes_each_replay_rate_with_its_own_timestamps() {
+        let gpu = Gpu::new(D3D_DRIVER_TYPE_HARDWARE).unwrap();
+        let pictures: Vec<_> = (0..8).map(|n| bar(&gpu, 320, 180, n)).collect();
+        for fps in [60, 120, 144] {
+            let mut line = Line::new(|t| Encoder::card(&gpu, Shape { w: 320, h: 180, fps }, t)).unwrap();
+            let time = |i: usize| i as i64 * SECOND / fps as i64;
+            for i in 0..fps as usize {
+                line.put(&gpu, Input::Draws(&whole(&pictures[i % pictures.len()])), time(i), i == 0).unwrap();
+            }
+            let (packets, _) = line.end().unwrap();
+            assert_eq!(packets.len(), fps as usize);
+            assert!(packets.iter().enumerate().all(|(i, p)| p.time == time(i)));
+            println!("Hardware H.264 at {fps} fps returned {fps} timestamped frames for one second of synthetic 320 x 180 input.");
+        }
+    }
+    #[test]
     fn the_card_encodes_pictures_in_order_with_keys_where_asked() {
         let Ok(gpu) = Gpu::new(D3D_DRIVER_TYPE_HARDWARE) else { return eprintln!("no graphics card") };
         let line = match Line::new(|t| Encoder::card(&gpu, Shape { w: 320, h: 180, fps: 30 }, t)) {

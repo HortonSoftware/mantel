@@ -122,8 +122,8 @@ impl Lane {
     }
 }
 
-/// Two sources as one. Only what would be too loud together is pressed down, without a hard edge.
-pub fn mix(a: &[f32], b: &[f32]) -> Vec<f32> {
+/// Add all inputs before limiting, so their order makes no difference to the mix.
+pub fn mix(inputs: &[Vec<f32>]) -> Vec<f32> {
     let soft = |v: f32| {
         let l = v.abs();
         if l <= 0.8 {
@@ -132,7 +132,14 @@ pub fn mix(a: &[f32], b: &[f32]) -> Vec<f32> {
             v.signum() * (0.8 + 0.2 * (1.0 - (-(l - 0.8) / 0.2).exp()))
         }
     };
-    a.iter().zip(b).map(|(a, b)| soft(a + b)).collect()
+    let mut out = vec![0.0; inputs.first().map_or(0, Vec::len)];
+    for track in inputs {
+        for (sum, x) in out.iter_mut().zip(track) {
+            *sum += x;
+        }
+    }
+    out.iter_mut().for_each(|x| *x = soft(*x));
+    out
 }
 
 #[cfg(test)]
@@ -217,7 +224,7 @@ mod tests {
     }
     #[test]
     fn a_mix_is_never_too_loud() {
-        let v = mix(&[0.3, 0.9, -1.0, 0.0], &[0.4, 0.9, -1.0, 0.0]);
+        let v = mix(&[vec![0.3, 0.9, -1.0, 0.0], vec![0.4, 0.9, -1.0, 0.0]]);
         assert!((v[0] - 0.7).abs() < 1e-6 && v[3] == 0.0);
         assert!(v[1] < 1.0 && v[1] > 0.95 && v[2] > -1.0);
     }

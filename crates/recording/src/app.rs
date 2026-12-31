@@ -308,8 +308,7 @@ pub fn here() -> Option<Source> {
     unsafe { GetCursorPos(&mut p).ok()? };
     let all = freeze::monitors();
     let at = all.iter().position(|m| m.screen.area.contains(p.x, p.y)).unwrap_or(0);
-    // The first one is the main one, which the replay looks at.
-    all.get(at).map(|m| if at == 0 { Source::Main } else { Source::Area(m.screen.area) })
+    all.get(at).map(|m| Source::display(m.screen.area))
 }
 
 unsafe extern "system" fn knocked(w: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {

@@ -521,7 +521,9 @@ mod tests {
         fn hear(&mut self, from: i64, to: i64, least: i64) {
             let n = |t: i64| (place(t) / 1024.0).ceil() as i64;
             for i in n(from).max(n(least)).max(0)..n(to) {
-                self.r.take(Roll::Sound((0, i, Arc::from(i.to_be_bytes().as_slice())))).unwrap();
+                for lane in 0..self.r.hear.names().len() {
+                    self.r.take(Roll::Sound((lane, i, Arc::from(i.to_be_bytes().as_slice())))).unwrap();
+                }
             }
         }
     }

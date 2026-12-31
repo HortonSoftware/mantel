@@ -3,9 +3,10 @@
 use crate::clips::{self, Start};
 use crate::flow::{self, Do, Engine, Eyes, Footing, Msg, Names, News, Plan};
 use crate::footage::{Change, Footage, Kind, Limits as Bounds, Mark, Watch, FLOOR, RATE};
+use crate::game::Game;
 use crate::grab::{Sight, Source};
 use crate::ring::Limits;
-use crate::sound::{Heard, Listen, There, Which};
+use crate::sound::{Heard, Input, Listen, State, There, Which};
 use crate::store::{name, place, Read, Store};
 use crate::tape::{Hear, Made, Why};
 use crate::video::Shape;
@@ -13,6 +14,7 @@ use mantel_capture::store::now;
 use mantel_protocol::Value;
 use std::any::Any;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -48,12 +50,14 @@ impl Pick {
 pub struct Settings {
     pub pick: Pick,
     pub hear: Hear,
+    pub volume: u32,
     pub replay: bool,
+    pub replay_fps: u32,
     pub limits: Limits,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { pick: Pick::Screen, hear: Hear { system: true, microphone: false }, replay: false, limits: Limits { seconds: 60, bytes: 256 << 20 } }
+        Settings { pick: Pick::Screen, hear: Hear { system: true, microphone: false }, volume: 100, replay: false, replay_fps: 60, limits: Limits::automatic(60) }
     }
 }
 impl Settings {
@@ -62,11 +66,18 @@ impl Settings {
         let d = Settings::default();
         let yes = |k: &str, or: bool| v[k].as_bool().unwrap_or(or);
         let one = |k: &str| v[k].as_str().and_then(|s| s.parse::<u32>().ok());
+        let seconds = one("replay_seconds").unwrap_or(d.limits.seconds).clamp(10, 1200);
+        let mut limits = Limits::automatic(seconds);
+        if let Some(mb) = one("replay_memory") {
+            limits.bytes = (mb.clamp(32, 4096) as usize) << 20;
+        }
         Settings {
             pick: v["source"].as_str().and_then(Pick::read).unwrap_or(d.pick),
             hear: Hear { system: yes("sound", d.hear.system), microphone: yes("microphone", d.hear.microphone) },
+            volume: v["microphone_volume"].as_u64().filter(|n| *n <= 200).map_or(d.volume, |n| n as u32),
             replay: yes("replay", d.replay),
-            limits: Limits { seconds: one("replay_seconds").unwrap_or(d.limits.seconds).clamp(10, 1200), bytes: one("replay_memory").map_or(d.limits.bytes, |m| (m.clamp(32, 4096) as usize) << 20) },
+            replay_fps: one("replay_fps").filter(|f| matches!(f, 60 | 120 | 144)).unwrap_or(d.replay_fps),
+            limits,
         }
     }
 }
@@ -140,6 +151,8 @@ pub struct Going {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Face {
     pub settings: Settings,
+    pub devices: Vec<(String, String)>,
+    pub device: String,
     pub going: Option<Going>,
     pub background: Background,
     pub back: Back,
@@ -148,6 +161,7 @@ pub struct Face {
     /// The replay is running. It can be switched on and not be running.
     pub replay: bool,
     pub no_card: bool,
+    pub combined: bool,
     /// What went wrong last, until something works again.
     pub trouble: Option<String>,
     /// The one that has just been saved.
@@ -161,8 +175,10 @@ pub enum Ask {
     Pause(bool, Answer),
     Save(Answer),
     Set(Settings),
+    Devices,
+    Device(String, Answer),
     News(u32, News),
-    There(u32, Which, bool),
+    There(u32, Input, State),
     /// A file is in the store now, or it could not be read again.
     Stored(Result<u64, String>),
     /// A file came into the store in another way.
@@ -203,7 +219,13 @@ pub type Shelf = Arc<Mutex<Option<Footage>>>;
 pub trait World: Send {
     fn size(&self, s: &Source) -> Option<(u32, u32)>;
     fn eyes(&self, s: &Source, fps: u32) -> Box<dyn Eyes>;
-    fn listen(&self, which: Which, heard: Heard, there: There) -> Option<Box<dyn Any + Send>>;
+    fn listen(&self, input: Input, heard: Heard, there: There) -> Option<Box<dyn Any + Send>>;
+    fn game(&self, _: Option<Game>) -> Option<Game> {
+        None
+    }
+    fn devices(&self) -> Vec<(String, String)> {
+        vec![]
+    }
     fn kind(&self) -> D3D_DRIVER_TYPE;
     /// Says whether the screens are off, now and whenever that changes, until what it gives back is dropped.
     fn dark(&self, _: Box<dyn Fn(bool) + Send + Sync>) -> Option<Box<dyn Any + Send>> {
@@ -226,8 +248,14 @@ impl World for Real {
     fn eyes(&self, s: &Source, fps: u32) -> Box<dyn Eyes> {
         Box::new(Sight { source: *s, fps })
     }
-    fn listen(&self, which: Which, heard: Heard, there: There) -> Option<Box<dyn Any + Send>> {
-        Listen::new(which, heard, there).ok().map(|l| Box::new(l) as Box<dyn Any + Send>)
+    fn listen(&self, input: Input, heard: Heard, there: There) -> Option<Box<dyn Any + Send>> {
+        Listen::new(input, heard, there).ok().map(|l| Box::new(l) as Box<dyn Any + Send>)
+    }
+    fn game(&self, previous: Option<Game>) -> Option<Game> {
+        crate::game::detect(previous)
+    }
+    fn devices(&self) -> Vec<(String, String)> {
+        crate::sound::microphones().unwrap_or_default()
     }
     fn kind(&self) -> D3D_DRIVER_TYPE {
         D3D_DRIVER_TYPE_HARDWARE
@@ -320,8 +348,9 @@ struct Run {
     recording: bool,
     /// What is listened to. It can be less than there are tracks for.
     on: Hear,
-    /// By [`Which`], like the ones below: devices that are not there.
-    absent: [bool; 2],
+    /// By [`Which`]. A single listener owns both halves of computer sound.
+    inputs: [Option<Input>; 2],
+    state: [State; 2],
     ears: [Option<Box<dyn Any + Send>>; 2],
     /// The source cannot be seen.
     lost: bool,
@@ -329,7 +358,7 @@ struct Run {
 impl Run {
     fn silent(&self) -> Option<Which> {
         // Somebody speaks into it, so that is the one to know about first.
-        [(self.on.microphone, Which::Microphone), (self.on.system, Which::System)].into_iter().find(|(on, w)| *on && self.absent[*w as usize]).map(|w| w.1)
+        [Which::Microphone, Which::System].into_iter().find(|w| self.state[*w as usize] == State::Missing)
     }
 }
 
@@ -341,6 +370,8 @@ impl Run {
 }
 /// It is there while background recording is paused by the person.
 const HOLD: &str = "background.paused";
+/// Dynamic choices live in the module. Core's manifest only offers fixed choices.
+const DEVICE: &str = "microphone.id";
 /// After this long it is tried again to write footage. Windows tells nobody when there is room on a disk.
 const AGAIN: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(30) };
 
@@ -352,6 +383,9 @@ const SAID: Duration = Duration::from_secs(8);
 
 pub struct Live {
     world: Box<dyn World>,
+    game: Option<Game>,
+    scan: Option<Instant>,
+    volume: Arc<AtomicU32>,
     store: Arc<Mutex<Store>>,
     folder: PathBuf,
     show: Box<dyn Fn(&Face) + Send>,
@@ -390,6 +424,9 @@ impl Live {
         let folder = lock(&store).folder().to_path_buf();
         let l = Live {
             world,
+            game: None,
+            scan: None,
+            volume: Arc::new(AtomicU32::new(Settings::default().volume)),
             store,
             folder,
             show,
@@ -419,6 +456,7 @@ impl Live {
     /// With this folder for its data it can record in the background too.
     pub fn with(mut self, data: &Path) -> Live {
         self.paused = data.join(HOLD).exists();
+        self.face.device = std::fs::read_to_string(data.join(DEVICE)).unwrap_or_default();
         self.data = Some(data.to_path_buf());
         self
     }
@@ -429,13 +467,17 @@ impl Live {
     /// Until it is told to end and all is written.
     pub fn run(mut self) {
         loop {
-            let ask = match self.said.into_iter().chain(self.held.as_ref().map(|h| h.1)).min() {
+            let ask = match self.said.into_iter().chain(self.held.as_ref().map(|h| h.1)).chain(self.scan).min() {
                 Some(t) => self.asks.recv_timeout(t.saturating_duration_since(Instant::now())),
                 None => self.asks.recv().map_err(RecvTimeoutError::from),
             };
             match ask {
                 Ok(a) => self.take(a),
                 Err(RecvTimeoutError::Timeout) => {
+                    if self.scan.is_some_and(|t| t <= Instant::now()) && !self.detect() {
+                        // No need to publish the same panel again on every poll.
+                        continue;
+                    }
                     if self.said.is_some_and(|t| t <= Instant::now()) {
                         (self.said, self.face.saved) = (None, None);
                     }
@@ -458,6 +500,13 @@ impl Live {
         }
     }
 
+    fn detect(&mut self) -> bool {
+        let old = self.game;
+        self.game = self.world.game(old);
+        self.scan = Some(Instant::now() + Duration::from_millis(500));
+        self.game != old
+    }
+
     fn take(&mut self, a: Ask) {
         match a {
             Ask::Start(source, hear, answer) => {
@@ -469,7 +518,7 @@ impl Live {
             }
             Ask::Stop(answer) => answer(self.stop()),
             Ask::Pause(pause, answer) => answer(self.pause(pause)),
-            Ask::Save(answer) if self.runs.iter().any(|r| r.footage.is_some()) => {
+            Ask::Save(answer) if !self.face.replay && self.runs.iter().any(|r| r.footage.is_some()) => {
                 let mut end = End(self.to.clone(), 0);
                 self.cut(Box::new(move |at| end.is(at)));
                 self.storing += 1;
@@ -550,8 +599,11 @@ impl Live {
                     None => Err("Instant replay is off.".into()),
                 });
             }
+            Ask::Devices => self.face.devices = self.world.devices(),
+            Ask::Device(id, answer) => answer(self.microphone(id)),
             Ask::Set(s) => {
-                self.face.no_card &= s.replay;
+                self.volume.store(s.volume, std::sync::atomic::Ordering::Relaxed);
+                self.face.no_card &= s.replay && self.face.settings.replay_fps == s.replay_fps;
                 let was = std::mem::replace(&mut self.face.settings, s).hear;
                 // Whoever switches the microphone off means now, not after the recording. What was chosen for this one alone stays.
                 for (from, to, which) in [(was.system, s.hear.system, Which::System), (was.microphone, s.hear.microphone, Which::Microphone)] {
@@ -561,9 +613,10 @@ impl Live {
                 }
             }
             Ask::News(id, n) => self.news(id, n),
-            Ask::There(id, which, on) => {
-                if let Some(r) = self.runs.iter_mut().find(|r| r.id == id) {
-                    r.absent[which as usize] = !on;
+            Ask::There(id, input, state) => {
+                let slot = input.which() as usize;
+                if let Some(r) = self.runs.iter_mut().find(|r| r.id == id && r.inputs[slot].as_ref() == Some(&input)) {
+                    r.state[slot] = state;
                 }
             }
             Ask::Stored(r) => {
@@ -589,6 +642,16 @@ impl Live {
     }
     fn saved(&mut self, id: u64) {
         (self.face.saved, self.said) = (Some(id), Some(Instant::now() + SAID));
+    }
+    fn microphone(&mut self, id: String) -> Result<(), String> {
+        if !id.is_empty() && !self.face.devices.iter().any(|d| d.0 == id) {
+            return Err("That microphone is not connected.".into());
+        }
+        let data = self.data.as_ref().ok_or("There is no settings folder.")?;
+        let new = data.join("microphone.new");
+        std::fs::write(&new, &id).and_then(|()| std::fs::rename(&new, data.join(DEVICE))).map_err(|e| format!("The microphone choice could not be saved. {e}"))?;
+        self.face.device = id;
+        Ok(())
     }
     fn names(&self, what: &'static str) -> Names {
         let folder = self.folder.clone();
@@ -700,11 +763,14 @@ impl Live {
         if self.face.going.is_some() {
             return Err("Something is being recorded already.".into());
         }
+        if hear.system && self.scan.is_none() {
+            self.detect();
+        }
         // The replay looks at the same thing already, so it is only encoded once.
         let at = match self.runs.iter().position(|r| !r.recording && r.source == source && r.hear == hear && r.fits()) {
             Some(i) => i,
             None => {
-                self.open(source, hear, false, None)?;
+                self.open(source, hear, false, 60, None)?;
                 self.runs.len() - 1
             }
         };
@@ -744,10 +810,9 @@ impl Live {
         Ok(())
     }
 
-    fn open(&mut self, source: Source, hear: Hear, card: bool, like: Option<Like>) -> Result<(), String> {
+    fn open(&mut self, source: Source, hear: Hear, card: bool, fps: u32, bits: Option<u32>) -> Result<(), String> {
         let main = self.world.main().filter(|_| source == Source::Main);
         let (w, h) = self.world.size(&source).ok_or("It is not there any more.")?;
-        let (fps, bits) = (like.map_or(60, |l| l.fps), like.map(|l| l.bits));
         let plan = Plan { shape: Shape::fit(w, h, fps), bits, hear, kind: self.world.kind(), card };
         let id = self.next;
         self.next += 1;
@@ -771,7 +836,8 @@ impl Live {
             main,
             recording: false,
             on: Hear::default(),
-            absent: [false; 2],
+            inputs: [None, None],
+            state: [State::On; 2],
             ears: [None, None],
             lost: false,
         });
@@ -787,17 +853,32 @@ impl Live {
             Which::System => (r.hear.system, &mut r.on.system),
             Which::Microphone => (r.hear.microphone, &mut r.on.microphone),
         };
-        if !has || *is == on {
+        let slot = which as usize;
+        let input = (has && on).then(|| match which {
+            Which::System => Input::Computer(self.game.map(|g| g.pid)),
+            Which::Microphone => Input::Microphone(self.face.device.clone()),
+        });
+        if r.inputs[slot] == input {
             return;
         }
-        *is = on;
-        r.absent[which as usize] = false;
+        *is = input.is_some();
+        r.inputs[slot] = input.clone();
+        r.state[slot] = State::On;
         // Waits until nobody listens any more, which is at once.
-        r.ears[which as usize] = None;
-        if on {
+        r.ears[slot] = None;
+        if let Some(input) = input {
             let (id, to, back) = (r.id, r.to.clone(), self.to.clone());
-            let heard: Heard = Box::new(move |at, v| drop(to.send(Msg::Sound(which as usize, at, v))));
-            r.ears[which as usize] = self.world.listen(which, heard, Box::new(move |on| drop(back.send(Ask::There(id, which, on)))));
+            let volume = self.volume.clone();
+            let heard: Heard = Box::new(move |lane, at, mut v| {
+                if which == Which::Microphone {
+                    crate::sound::gain(&mut v, volume.load(std::sync::atomic::Ordering::Relaxed));
+                }
+                let _ = to.send(Msg::Sound(lane, at, v));
+            });
+            r.ears[slot] = self.world.listen(input.clone(), heard, Box::new(move |state| drop(back.send(Ask::There(id, input.clone(), state)))));
+            if r.ears[slot].is_none() {
+                r.state[slot] = State::Missing;
+            }
         }
     }
 
@@ -908,14 +989,26 @@ impl Live {
             }
         }
         let keeps = (on && self.held.is_none()).then_some(like);
-        // The footage has the last seconds too. What the person has paused is not kept in another way either.
-        let want = s.replay && !self.face.no_card && !self.quitting && !(background && (self.paused || self.held.is_none()));
+        let replay = s.replay && !self.face.no_card && !self.quitting && !(background && (self.paused || self.dark));
+        let watch = replay || keeps.is_some_and(|l| l.hear.system) || self.runs.iter().any(|r| r.recording && r.on.system);
+        if !watch {
+            (self.game, self.scan) = (None, None);
+        } else if self.scan.is_none_or(|t| t <= Instant::now()) {
+            self.detect();
+        }
+        let source = self.game.map_or(Source::Main, |g| Source::display(g.area));
+        // Background footage still covers the main display. A game elsewhere needs its own replay.
+        let want = replay && (keeps.is_none_or(|l| l.fps != s.replay_fps) || source != Source::Main);
         for i in (0..self.runs.len()).rev() {
             let r = &mut self.runs[i];
-            let keep = want && r.replay.is_some();
-            if r.replay.is_some() && !want {
+            let keep = want && r.replay.is_some() && r.fps == s.replay_fps && (!r.recording || r.source == source);
+            if r.replay.is_some() && !keep {
                 r.replay = None;
                 let _ = r.to.send(Msg::Do(Do::Replay(None)));
+            }
+            if keep && r.source != source {
+                r.source = source;
+                let _ = r.to.send(Msg::Do(Do::Follow(self.world.eyes(&source, r.fps))));
             }
             if r.footage.is_some() && r.footage != keeps {
                 stop_footage(r);
@@ -940,7 +1033,7 @@ impl Live {
                 Some(_) => {}
                 None => {
                     let footage = lock(&self.shelf).clone();
-                    if let (Some(footage), Ok(())) = (footage, self.open(Source::Main, l.hear, true, Some(l))) {
+                    if let (Some(footage), Ok(())) = (footage, self.open(Source::Main, l.hear, true, l.fps, Some(l.bits))) {
                         if let Some(r) = self.runs.last_mut() {
                             r.footage = Some(l);
                             let wall = Box::new(|t: i64| (now() as i64 - (flow::now() - t) / 10_000).max(0) as u64);
@@ -951,12 +1044,19 @@ impl Live {
             }
         }
         // Without a screen it is tried again with the next thing that happens.
-        if want && self.runs.iter().all(|r| r.replay.is_none()) && self.open(Source::Main, s.hear, true, None).is_ok() {
+        if want && self.runs.iter().all(|r| r.replay.is_none()) && self.open(source, s.hear, true, s.replay_fps, None).is_ok() {
             if let Some(r) = self.runs.last_mut() {
                 r.replay = Some(s.limits);
                 let _ = r.to.send(Msg::Do(Do::Replay(r.replay)));
             }
         }
+        // A new game or microphone changes only its own listener. All tracks and clocks stay in place.
+        for i in 0..self.runs.len() {
+            let on = self.runs[i].on;
+            self.listen(i, Which::System, on.system);
+            self.listen(i, Which::Microphone, on.microphone);
+        }
+        self.face.combined = self.runs.iter().any(|r| r.state[Which::System as usize] == State::Combined);
         // It may have joined the replay, which has known this for long.
         if let (Some(i), Some(g)) = (self.running(), &mut self.face.going) {
             let r = &self.runs[i];
@@ -996,7 +1096,10 @@ mod tests {
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
 
     /// A made-up screen, and devices that only say whether they are there.
+    #[derive(Default)]
     struct Stage {
+        game: Arc<Mutex<Option<Game>>>,
+        rates: Arc<Mutex<Vec<u32>>>,
         shows: Arc<Mutex<Shows>>,
         opened: Arc<Mutex<Vec<Source>>>,
         microphone: bool,
@@ -1015,6 +1118,9 @@ mod tests {
         }
     }
     impl World for Stage {
+        fn game(&self, _: Option<Game>) -> Option<Game> {
+            *lock(&self.game)
+        }
         fn size(&self, _: &Source) -> Option<(u32, u32)> {
             let m = *lock(&self.main);
             Some((m.1, m.2))
@@ -1022,12 +1128,14 @@ mod tests {
         fn main(&self) -> Option<(isize, u32, u32)> {
             Some(*lock(&self.main))
         }
-        fn eyes(&self, s: &Source, _: u32) -> Box<dyn Eyes> {
+        fn eyes(&self, s: &Source, fps: u32) -> Box<dyn Eyes> {
             lock(&self.opened).push(*s);
+            lock(&self.rates).push(fps);
             Box::new(Screen(self.shows.clone()))
         }
-        fn listen(&self, which: Which, _: Heard, there: There) -> Option<Box<dyn Any + Send>> {
-            there(which == Which::System || self.microphone);
+        fn listen(&self, input: Input, _: Heard, there: There) -> Option<Box<dyn Any + Send>> {
+            let which = input.which();
+            there(if which == Which::System || self.microphone { State::On } else { State::Missing });
             lock(&self.ears)[which as usize] = true;
             Some(Box::new(Ear(self.ears.clone(), which)))
         }
@@ -1076,7 +1184,7 @@ mod tests {
             let opened = Arc::new(Mutex::new(vec![]));
             let ears = Arc::new(Mutex::new([false; 2]));
             let (card, main) = (Arc::new(AtomicBool::new(card)), Arc::new(Mutex::new((1, 320, 180))));
-            let world = Stage { shows: shows.clone(), opened: opened.clone(), microphone: false, card: card.clone(), main: main.clone(), ears: ears.clone(), free: free.clone(), dark: dark.clone() };
+            let world = Stage { shows: shows.clone(), opened: opened.clone(), card: card.clone(), main: main.clone(), ears: ears.clone(), free: free.clone(), dark: dark.clone(), ..Stage::default() };
             let (l, to) = Live::new(Box::new(world), store.clone(), Box::new(move |f| drop(say.send(f.clone()))));
             let l = l.with(&dir.0);
             let shelf = l.shelf();
@@ -1473,6 +1581,42 @@ mod tests {
         s.end();
     }
     #[test]
+    fn replay_follows_only_the_game_and_retargets_both_sound_streams() {
+        use mantel_capture::geom::area;
+        let dir = Folder::new("follow");
+        let stage = Stage::default();
+        *lock(&stage.main) = (1, 320, 180);
+        let game = stage.game.clone();
+        let store = Arc::new(Mutex::new(Store::open(&dir.0).unwrap()));
+        let (mut live, _) = Live::new(Box::new(stage), store, Box::new(|_| {}));
+        live.take(Ask::Set(Settings { replay: true, ..Settings::default() }));
+        live.tidy();
+        let first = live.runs[0].id;
+        let update = |live: &mut Live, new: Option<Game>, source| {
+            *lock(&game) = new;
+            live.detect();
+            live.tidy();
+            let r = live.runs.iter().find(|r| r.replay.is_some()).unwrap();
+            assert_eq!(r.source, source);
+            assert_eq!(r.inputs, [Some(Input::Computer(new.map(|g| g.pid))), None]);
+            r.id
+        };
+        let other = area(-320, 0, 320, 180);
+        let playing = Game { pid: 9, window: 5, area: other };
+        assert_eq!(update(&mut live, Some(playing), Source::Display(other)), first);
+        assert_eq!(update(&mut live, Some(Game { area: area(0, 0, 320, 180), ..playing }), Source::Main), first);
+        assert_eq!(update(&mut live, None, Source::Main), first);
+        // A shared recording must stay where the person put it.
+        live.start(Source::Main, Settings::default().hear).unwrap();
+        assert_ne!(update(&mut live, Some(playing), Source::Display(other)), first);
+        let manual = &live.runs[live.running().unwrap()];
+        assert_eq!((manual.id, manual.source, manual.replay), (first, Source::Main, None));
+        assert_eq!(manual.inputs[0], Some(Input::Computer(Some(9))));
+        live.take(Ask::Quit);
+        live.run();
+        println!("Simulated game opened on the left, moved to main and exited. Replay kept its encoder until a manual recording needed to stay on main.");
+    }
+    #[test]
     fn the_replay_runs_beside_a_recording_and_shares_with_it() {
         let mut s = Set::new("live-replay", true);
         let on = Settings { replay: true, hear: QUIET, ..Settings::default() };
@@ -1511,10 +1655,88 @@ mod tests {
         s.end();
     }
     #[test]
+    fn microphone_choice_survives_restart_and_never_substitutes_a_missing_input() {
+        use mantel_protocol::json;
+        let dir = Folder::new("mic-choice");
+        let start = || {
+            let stage = Stage::default();
+            *lock(&stage.main) = (1, 320, 180);
+            let store = Arc::new(Mutex::new(Store::open(&dir.0).unwrap()));
+            Live::new(Box::new(stage), store, Box::new(|_| {})).0.with(&dir.0)
+        };
+        let mut live = start();
+        assert!(live.face.device.is_empty());
+        live.face.devices.push(("pinned".into(), "Headset".into()));
+        assert!(live.microphone("unknown".into()).is_err());
+        live.microphone("pinned".into()).unwrap();
+        drop(live);
+        let mut live = start();
+        live.take(Ask::Devices);
+        assert!(live.face.devices.is_empty());
+        let settings = Settings::read(&json!({"sound":false, "microphone":true, "replay":true, "microphone_volume":64}));
+        live.take(Ask::Set(settings));
+        live.tidy();
+        assert_eq!(live.volume.load(Ordering::Relaxed), 64);
+        assert_eq!(live.runs[0].inputs, [None, Some(Input::Microphone("pinned".into()))]);
+        let id = live.runs[0].id;
+        live.take(Ask::There(id, Input::Microphone("pinned".into()), State::Missing));
+        assert_eq!(live.runs[0].silent(), Some(Which::Microphone));
+        live.microphone(String::new()).unwrap();
+        live.tidy();
+        assert_eq!(live.runs[0].id, id, "no new replay when changing input");
+        assert_eq!(live.runs[0].inputs, [None, Some(Input::Microphone(String::new()))]);
+        live.take(Ask::Quit);
+        live.tidy();
+        live.threads.drain(..).for_each(|t| t.join().unwrap());
+        assert!(start().face.device.is_empty());
+        println!("A pinned device survived restart and a disconnect. Returning to Windows default kept the same replay.");
+    }
+    #[test]
+    fn replay_rates_reach_capture_and_the_budget_covers_five_minutes() {
+        use mantel_protocol::json;
+        let dir = Folder::new("rates");
+        let stage = Stage::default();
+        *lock(&stage.main) = (1, 320, 180);
+        let rates = stage.rates.clone();
+        let store = Arc::new(Mutex::new(Store::open(&dir.0).unwrap()));
+        let (mut live, _) = Live::new(Box::new(stage), store, Box::new(|_| {}));
+        let manifest: Value = serde_json::from_str(include_str!("../module.json")).unwrap();
+        let choices = |key: &str| manifest["settings"].as_array().unwrap().iter().find(|s| s["key"] == key).unwrap()["value"]["enum"].clone();
+        assert_eq!(choices("replay_fps"), json!(["60", "120", "144"]));
+        for fps in [60u32, 120, 144] {
+            for seconds in [30u32, 60, 120, 300] {
+                let v = json!({"sound":false, "replay":true, "replay_fps":fps.to_string(), "replay_seconds":seconds.to_string(), "replay_memory":"Auto"});
+                let s = Settings::read(&v);
+                live.take(Ask::Set(s));
+                live.tidy();
+                assert_eq!(live.runs.len(), 1);
+                assert_eq!((live.runs[0].fps, live.runs[0].replay), (fps, Some(s.limits)));
+                let peak = Shape::fit(3840, 2160, fps).bits() as usize * 3 / 2 / 8;
+                let audio = 4 * 24_000;
+                let packets = (fps as usize + 4 * 47) * 96;
+                let need = (peak + audio + packets) * (seconds as usize + 7);
+                assert!(s.limits.bytes >= need);
+                if seconds == 300 {
+                    println!("{fps} fps for {seconds}s with four audio tracks and keyframe margin needs {} MiB at peak, Auto allows {} MiB.", need.div_ceil(1 << 20), s.limits.bytes >> 20);
+                }
+            }
+        }
+        assert_eq!(*lock(&rates), [60, 120, 144], "only a frame rate change restarts capture");
+        assert_eq!(Settings::read(&json!({"replay_fps":"90"})).replay_fps, 60);
+        for mb in [128, 256, 512, 1024, 2048, 4096] {
+            let value = mb.to_string();
+            assert!(choices("replay_memory").as_array().unwrap().contains(&json!(value)));
+            assert_eq!(Settings::read(&json!({"replay_memory":value})).limits.bytes, (mb as usize) << 20);
+        }
+        live.take(Ask::Quit);
+        live.tidy();
+        live.threads.drain(..).for_each(|t| t.join().unwrap());
+    }
+    #[test]
     fn settings_are_read_as_core_has_them() {
         let v = mantel_protocol::json!({ "source": "window", "sound": false, "microphone": true, "replay": true, "replay_seconds": "120", "replay_memory": "512" });
         let s = Settings::read(&v);
-        assert_eq!(s, Settings { pick: Pick::Window, hear: Hear { system: false, microphone: true }, replay: true, limits: Limits { seconds: 120, bytes: 512 << 20 } });
+        assert_eq!(s, Settings { pick: Pick::Window, hear: Hear { system: false, microphone: true }, replay: true, limits: Limits { seconds: 120, bytes: 512 << 20 }, ..Settings::default() });
         assert_eq!(Settings::read(&Value::Null), Settings::default());
         assert!(!Settings::default().replay);
         assert!(Pick::ALL.iter().all(|p| p.0.id() == p.1));

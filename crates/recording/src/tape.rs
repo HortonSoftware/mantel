@@ -23,11 +23,12 @@ pub struct Hear {
     pub microphone: bool,
 }
 impl Hear {
-    /// Both together come first, because most players take the first one. Each alone is there for editing.
+    /// Reserve the game track even before a game opens. Keep the existing microphone number.
+    /// Players take the mix first. The remaining tracks are the individual inputs, in lane order.
     pub fn names(self) -> &'static [&'static str] {
         match (self.system, self.microphone) {
-            (true, true) => &["All sound", "System", "Microphone"],
-            (true, false) => &["System"],
+            (true, true) => &["All sound", "System", "Microphone", "Game"],
+            (true, false) => &["All sound", "System", "Game"],
             (false, true) => &["Microphone"],
             _ => &[],
         }

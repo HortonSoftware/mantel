@@ -22,17 +22,26 @@ use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 pub enum Source {
     /// The one that has the taskbar.
     Main,
+    /// One other display. Unlike an area, it fits into the existing replay without stretching.
+    Display(Area),
     /// Part of the desktop, or a whole screen. It can lie on several.
     Area(Area),
     /// By its handle.
     Window(isize),
 }
 impl Source {
+    pub fn display(area: Area) -> Self {
+        if (area.x, area.y) == (0, 0) {
+            Self::Main
+        } else {
+            Self::Display(area)
+        }
+    }
     /// How large it is now.
     pub fn size(&self) -> Option<(u32, u32)> {
         let a = match self {
             Source::Main => monitors().first()?.screen.area,
-            Source::Area(a) => *a,
+            Source::Area(a) | Source::Display(a) => *a,
             Source::Window(w) => handles().into_iter().find(|h| h.0 == *w)?.1,
         };
         Some((a.w as u32, a.h as u32))
@@ -61,6 +70,10 @@ impl Eyes for Sight {
         let eyes: Vec<(Watch, Place)> = match &self.source {
             Source::Main => {
                 let m = all.first().ok_or_else(Error::empty)?;
+                vec![(watch(m, tell)?, Place::Whole)]
+            }
+            Source::Display(area) => {
+                let m = all.iter().find(|m| m.screen.area == *area).ok_or_else(Error::empty)?;
                 vec![(watch(m, tell)?, Place::Whole)]
             }
             Source::Area(a) => {

@@ -12,10 +12,15 @@ When a recording or a clip was saved, the pill says so for a few seconds, with *
 
 **`mantel-check` changes every setting of a module.** With the real manifest it therefore turns on instant replay and the microphone, on the real screen. The test in `tests/program.rs` leaves these settings out, and those of background recording.
 
+Quiet checks for the recording changes use made-up pictures and audio. The optional Windows checks initialise the two loopback streams without starting them, list inputs without opening them and send synthetic pictures to the hardware encoder. On a new worktree put `hearth run --` before the first command.
+
+    cargo test -p mantel-recording --lib -- a_game_joining_replay_has_its_own_sound_before_and_after_trimming replay_follows_only_the_game_and_retargets_both_sound_streams replay_rates_reach_capture_and_the_budget_covers_five_minutes microphone_choice_survives_restart_and_never_substitutes_a_missing_input recording_panel_offers_devices_volume_and_replay_rate
+    cargo test -p mantel-recording --lib -- --ignored windows_accepts_both_loopback_formats windows_lists_microphones_without_recording hardware_encodes_each_replay_rate_with_its_own_timestamps
+
 ## What is in a file
 
-- H.264 and AAC in an MP4, up to 60 pictures a second. A picture is there only when something has changed, and at least once a second. Very large areas are made smaller to fit the encoder.
-- With system sound and microphone there are three tracks: both together, which players take, and each alone for editing. With one of them there is one track.
+- H.264 and AAC in an MP4. A recording on its own asks for 60 pictures a second. Replay and background recording can go up to 144. A picture is there only when something has changed, and at least once a second. Very large areas are made smaller to fit the encoder.
+- With *Sound* on, the first track is *All sound* for players. There are also *System* for the rest of the computer, *Microphone* if enabled, and *Game*. To keep just the game in an editor, use *Game* alone. To leave it out, use *System* and any microphone you want. With *Sound* off only the microphone can be recorded. Earlier files keep their original tracks, also when trimmed.
 - The pointer is recorded. HDR screens are brought to ordinary colours as in a capture.
 - A window keeps the size it had at the start. If it is resized, it is fitted in with black beside it.
 
@@ -30,7 +35,17 @@ When a recording or a clip was saved, the pill says so for a few seconds, with *
 
 ## Instant replay
 
-Off by default. While background recording is on, that has the last seconds, and nothing is kept in memory. Otherwise it keeps encoded pictures and sound of the main screen in memory, up to a number of seconds and of megabytes, whichever comes first, and needs an encoder on the graphics card. A recording of the same screen with the same sound shares its encoder; any other recording has one of its own. If it is switched off right after a replay was saved, that one is still written.
+Off by default. Starting a game does not turn it on. Replay follows the game's monitor and otherwise uses the main screen. It needs an encoder on the graphics card. Set *Replay pictures a second* in the Recording panel or settings to 60 (the default), 120 or 144. The display, game and encoder all have to keep up. Changing the rate starts a new buffer.
+
+*Replay memory* in settings limits encoded pictures and sound. *Auto* allows 10 MiB per second plus seven seconds for the preceding key picture and a save in progress. That covers the peak of 75 Mbit/s, four AAC tracks and packet overhead. It sets a ceiling and allocates only as data arrives. One minute allows 670 MiB and five minutes 3070 MiB. Fixed limits from 128 to 4096 MiB include all previous choices. At a smaller limit the oldest pictures go first, even if that shortens a clip.
+
+Background footage supplies the last seconds when its screen and rate match. A different display or rate needs a separate replay in memory. Pausing background recording also pauses replay. A normal recording of the same screen with the same sound can share replay's encoder. If the game moves during a shared recording, the recording stays put and replay starts a new buffer on the other display. Otherwise a move keeps the earlier pictures and fits the next screen into the same frame. A save already requested finishes even if replay is switched off.
+
+### Games and sound
+
+While replay or computer sound needs it, `game.rs` checks the foreground twice a second. It recognises game engine windows, common game installations and some executables, and considers a full-screen game after excluding common browsers, players, overlays and ordinary maximised windows. A visible game already in the background can be found by its engine or installation. Alt+Tab and minimising keep the last game and display. Another game in front takes over. Detection can miss unfamiliar windowed games or mistake a borderless full-screen app for a game.
+
+The *Game* track starts silent so even a replay begun before the game can carry it. With a game, Windows process loopback captures the process and its children on one stream and excludes that tree on the other. Before detection and after the game closes, *System* takes the Windows default output. Detection and switching can take a moment. Windows must support process loopback (build 20348 or later). If either stream cannot open, the panel warns and the default output goes to *System* instead. A virtual mixer may play sound under its own process, so the game track can still be silent or sound may be routed to *System*.
 
 ## Background recording
 
@@ -40,7 +55,7 @@ Off by default. The main screen is recorded all the time, and the oldest footage
 - **Little room on the disk.** Under 10 GB free the oldest footage goes, but never the last minute. If that is not enough, it stops, the bar says so, and it is tried again every 30 seconds until 11 GB are free. Nothing looks again and again while all is well.
 - **Gaps** are where nothing was recorded: a pause, sleep, screens that are off, a crash, a disk that is too slow, other settings, another main screen or another size of it, which is followed within about ten seconds. Footage has places of its own that only go up, so a clock that is put back changes no order.
 - **Markers** are put with the command `mark`. New pictures of any module that has the topic `files`, and saved clips, get a mark by themselves. Marks go with their footage.
-- **`replay.save`** takes the last seconds from the footage, also when instant replay is off. It goes back over gaps of up to a minute, begins at the key before, and encodes nothing.
+- **`replay.save`** takes a separate replay if one is running. Otherwise it takes the last seconds from the footage, also when instant replay is off. It goes back over gaps of up to a minute, begins at the key before, and encodes nothing.
 - **A clip over a gap** is one video without the gap, like a recording with a pause. **Over a change** of the size, the picture rate or the tracks it is several videos, one for each side.
 - **A recording of the same screen** shares the encoder only if the sound is the same and the footage has at least 60 pictures a second and at least the bits that a recording has. For a screen of 3440 x 1440 these are more than 20 Mbit/s, so a recording usually has an encoder of its own.
 - **Another folder** begins anew. What is in the old one stays there, and *Delete all footage* means only the folder in use, there also what is just being finished. It has to be on a drive of this PC. One that is copied to a cloud would copy all of the footage.
@@ -98,6 +113,10 @@ Places count 90000 in a second. Whoever has a part of it open can read it to the
 
 ## The microphone
 
+Open the Recording panel to choose a connected input. *Windows default* follows changes to the default recording device. A particular input is remembered by endpoint id in `microphone.id` in the module's data folder. Unplugging it leaves silence until it returns or another input is chosen. Reopen the panel to refresh the list. The picker can be used before enabling the microphone.
+
+The panel offers volume presets. For an exact value use *Microphone volume, in %* in settings, from 0 to 200, with 100 unchanged. It affects only the recorded microphone and its contribution to the mix. Boosting a loud input can clip. Changing the device or volume works during capture, including replay and background recording. Background recording keeps its own on/off switch.
+
 While it is heard, the pill and the panel show it. Switching it, or the sound, off in the settings during a recording ends that at once, and its track goes on in silence. A track that was not there at the start cannot be added.
 
 ## Where a cut falls
@@ -120,7 +139,7 @@ An MP4 that lies in the folder is listed when the module starts, and can be play
 - `live.rs` decides what runs, `store.rs` has the files, `module.rs` the bar and the commands, `app.rs` and `trimmer.rs` the windows.
 - `examples/recording-pics.rs` makes pictures of every state without a window, with `timeline` after the folder only those of the timeline. `examples/measure.rs` measures with made-up pictures and sound.
 
-Measured on an RTX 5080 with `--profile fast`, scrolling text and three tracks of sound, without the capturing itself, 10 seconds each:
+Earlier measurements, before the separate game track, on an RTX 5080 with `--profile fast`, scrolling text and three tracks of sound, without the capturing itself, 10 seconds each:
 
 | | of one core | private memory | on the card | in the file |
 |---|---|---|---|---|

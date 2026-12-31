@@ -216,10 +216,44 @@ impl Reader {
 pub fn sound(path: &Path, track: u32) -> Result<Vec<f32>> {
     sound_of(From::Path(path), track)
 }
+
+/// Media Foundation can enumerate the last (disabled) audio track first. Give it just the requested
+/// AAC packets in MP4 order. The timeline already feeds us one track for most playback requests.
+fn isolate(file: &mut (impl std::io::Read + std::io::Seek), track: u32) -> std::io::Result<Option<Vec<u8>>> {
+    use crate::mp4::{Kind, Movie, Part, Track, Writer};
+    use std::io::{Cursor, Error, SeekFrom};
+    let Ok(m) = Movie::read(file) else { return Ok(None) };
+    let sounds: Vec<_> = m.tracks.iter().enumerate().filter(|(_, t)| t.kind == Kind::Sound).collect();
+    if sounds.len() < 2 {
+        return Ok(None);
+    }
+    let &(index, audio) = sounds.get(track as usize).ok_or_else(|| Error::other("There is no such audio track."))?;
+    let mut out = Writer::new(Cursor::new(vec![]), vec![Track { main: true, ..audio.clone() }])?;
+    let mut data = vec![];
+    for chunk in m.samples[index].chunks(256) {
+        let mut part = Part::new(0);
+        for s in chunk {
+            file.seek(SeekFrom::Start(s.at))?;
+            data.resize(s.size as usize, 0);
+            file.read_exact(&mut data)?;
+            part.add(&data, s.len, s.key);
+        }
+        out.add(&[part])?;
+    }
+    Ok(Some(out.finish()?.into_inner()))
+}
 pub fn sound_of(from: From, track: u32) -> Result<Vec<f32>> {
+    let one = match from {
+        From::Path(p) => std::fs::File::open(p).and_then(|mut f| isolate(&mut f, track)),
+        From::Bytes(b) => isolate(&mut std::io::Cursor::new(b), track),
+    }
+    .map_err(|_| Error::empty())?;
+    let (from, track) = match &one {
+        Some(b) => (From::Bytes(b), 0),
+        None => (from, track),
+    };
     unsafe {
         let r = open(from, By::Nobody)?;
-        // Windows counts the tracks in an order of its own, but those with sound among themselves as in the file.
         let is = |i: u32| r.GetNativeMediaType(i, 0).and_then(|t| t.GetGUID(&MF_MT_MAJOR_TYPE)).is_ok_and(|g| g == MFMediaType_Audio);
         let i = (0..16).filter(|i| is(*i)).nth(track as usize).ok_or_else(Error::empty)?;
         r.SetStreamSelection(i, true)?;
