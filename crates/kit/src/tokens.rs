@@ -120,11 +120,13 @@ pub struct Tokens {
     /// "Text size" in the settings of Windows, 1 to 2.25. The scale of the screen comes on top and is not known here.
     pub text_scale: f32,
     pub motion: Motion,
+    /// How round corners are, from 0 to 100. At 0 they are square.
+    pub corners: u8,
 }
 
 impl Tokens {
     pub fn new(dark: bool, accent: Color) -> Self {
-        Self { palette: Palette::new(dark, accent, 0.72), contrast: None, text_scale: 1.0, motion: Motion::default() }
+        Self { palette: Palette::new(dark, accent, 0.72), contrast: None, text_scale: 1.0, motion: Motion::default(), corners: 100 }
     }
     pub fn with_contrast(self, c: Contrast) -> Self {
         let mut p = self.palette;
@@ -227,12 +229,17 @@ impl Tokens {
     }
     pub fn corner(&self, c: Corner) -> f32 {
         match c {
-            Corner::Popup => 16.0,
-            Corner::Card => 14.0,
-            Corner::Control => 12.0,
-            Corner::Inner => 9.0,
+            Corner::Popup => self.round(16.0),
+            Corner::Card => self.round(14.0),
+            Corner::Control => self.round(12.0),
+            Corner::Inner => self.round(9.0),
+            // Switches and tracks are round by what they are.
             Corner::Full => 1e4,
         }
+    }
+    /// A radius that is no role, as round as the person wants it.
+    pub fn round(&self, radius: f32) -> f32 {
+        radius * self.corners as f32 / 100.0
     }
     /// Never less than what the text in it needs.
     pub fn height(&self, h: Height) -> f32 {
@@ -317,6 +324,13 @@ mod tests {
             assert!(own.contains(&t.fill(f)), "{f:?}");
             assert!(t.fill(f) != c.window || t.edge(f).is_some(), "{f:?} could not be told from the window");
         }
+    }
+    #[test]
+    fn corners_are_as_round_as_the_person_wants_them() {
+        let t = Tokens::new(true, rgb(0x8b7cff));
+        let all = |corners| [Corner::Popup, Corner::Card, Corner::Control, Corner::Inner].map(|c| Tokens { corners, ..t }.corner(c));
+        assert_eq!((all(100), all(50), all(0)), ([16.0, 14.0, 12.0, 9.0], [8.0, 7.0, 6.0, 4.5], [0.0; 4]));
+        assert_eq!(Tokens { corners: 0, ..t }.corner(Corner::Full), t.corner(Corner::Full), "a switch stays one");
     }
     #[test]
     fn tokens_make_room_for_larger_text() {

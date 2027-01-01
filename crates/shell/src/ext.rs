@@ -693,7 +693,7 @@ mod tests {
         use mantel_protocol::look::{Accent, Theme};
         let name = PipeName::for_test("bar-look");
         let (bar, told) = client(&name);
-        let light = Look { theme: Theme::Light, accent: Accent([1, 2, 3]), reduced_motion: false, transparency: true };
+        let light = Look { theme: Theme::Light, accent: Accent([1, 2, 3]), reduced_motion: false, transparency: true, corners: 100 };
         let dark = Look { theme: Theme::Dark, ..light };
         // Said before there is anybody to hear it.
         bar.look(light);
@@ -702,6 +702,10 @@ mod tests {
         bar.look(light);
         bar.look(dark);
         assert_eq!(looks.recv_timeout(SOON).unwrap(), json!(dark), "the same again is not said");
+        // Only the corners are others.
+        let dark = Look { corners: 0, ..dark };
+        bar.look(dark);
+        assert_eq!(looks.recv_timeout(SOON).unwrap(), json!(dark));
 
         drop(server);
         c.conn.lock().unwrap().take().unwrap().close();

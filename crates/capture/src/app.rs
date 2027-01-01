@@ -238,7 +238,10 @@ impl App {
                 let copied = made.and_then(|(p, made)| clip::picture(self.window(), &p, made.file()).map(|()| made).map_err(|e| e.message()));
                 self.copied(copied);
             }
-            Ask::Look(l) => self.look = l,
+            Ask::Look(l) => {
+                self.look = l;
+                pin::round(self.looks().corners);
+            }
             Ask::Quit => {
                 self.quitting = true;
                 pin::close_all();
@@ -287,7 +290,8 @@ impl App {
                 store::write(&path, &file).map(|()| path)
             }),
             End::Pin(p, at, scale) => {
-                let r = self.gfx().and_then(|g| pin::show(&g, &p, at, scale)).map_err(|e| format!("The picture could not be pinned: {}", e.message()));
+                let corners = self.looks().corners;
+                let r = self.gfx().and_then(|g| pin::show(&g, &p, at, scale, corners)).map_err(|e| format!("The picture could not be pinned: {}", e.message()));
                 if let Err(why) = &r {
                     self.ear.failed(why);
                 }

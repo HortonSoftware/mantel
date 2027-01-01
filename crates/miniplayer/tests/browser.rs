@@ -243,7 +243,7 @@ fn a_title_bar_never_stays() {
     // Dressed by a module that died together with its extension. The next one gives it back.
     let whole = main[0].area();
     main[0].raise();
-    main[0].place(&Rect { x: 200, y: 200, w: 480, h: 270 }, &Edges::guess(1.0), 1.0, true);
+    main[0].place(&Rect { x: 200, y: 200, w: 480, h: 270 }, &Edges::guess(1.0), 1.0, 100, true);
     assert_eq!((left_over().len(), l.styles(main[0]) & WS_EX_TOOLWINDOW.0), (1, WS_EX_TOOLWINDOW.0));
     let (player, hand) = l.player();
     wait("the frame of the one before is back", || left_over().is_empty());

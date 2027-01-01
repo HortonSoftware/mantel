@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Mantel",
   "description": "For the mini player of Mantel, and for downloads in its bar.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "minimum_chrome_version": "120",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxUz4FLqDxLoNbFYmW/lfg4umq7OOpFexb93c6XtMaG4GeKUHOFk0/Q/LhyxrH0mVMxYFVH/E2JIhcdxQiUX4lBedyAuLibG8rrLcaSfhT6s9t5SQqdo/HXLsIsea0SLZfVvn5fH9gOOB4M/sdPyWGOjtq/U1gsYhgJgCgnJwQc9u1nUf9yCYWmV69Yvqex34fjMWRGvSiXNtFdQZEygmhJDJ07I8n8wy0fVlPeHvfD7U5nOlqfwmt7dtvZmE1WQYMF6kkm95CfnyUwCVtieXNe9+GH3VA6wurx7svNFMumFeO0L7ZG2QUEDAGEGO5esNGEXP1CXe93PKgTYwTIR2EQIDAQAB",
   "permissions": ["alarms", "nativeMessaging", "scripting", "storage", "tabGroups"],

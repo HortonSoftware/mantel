@@ -1,6 +1,6 @@
 //! How the bar looks, so that the windows of the modules can look the same.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 /// The data of [`crate::names::LOOK`], and the input of [`crate::names::LOOK_SET`]. It says what is really shown, after the settings of the
@@ -13,6 +13,16 @@ pub struct Look {
     pub reduced_motion: bool,
     /// Without it surfaces are solid.
     pub transparency: bool,
+    /// How round corners are, in per cent: 0 is square. An older bar does not say it, and has them all round.
+    #[serde(default = "round", deserialize_with = "per_cent")]
+    pub corners: u8,
+}
+
+fn round() -> u8 {
+    100
+}
+fn per_cent<'a, D: Deserializer<'a>>(d: D) -> Result<u8, D::Error> {
+    Ok(i64::deserialize(d)?.clamp(0, 100) as u8)
 }
 
 impl Look {
@@ -58,10 +68,24 @@ mod tests {
 
     #[test]
     fn a_look_keeps_its_shape_on_the_line() {
-        let line = json!({ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true });
+        let line = json!({ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true, "corners": 40 });
         let look = Look::read(&line).unwrap();
-        assert_eq!(look, Look { theme: Theme::Dark, accent: Accent([0x4c, 0xc2, 0xff]), reduced_motion: false, transparency: true });
+        assert_eq!(look, Look { theme: Theme::Dark, accent: Accent([0x4c, 0xc2, 0xff]), reduced_motion: false, transparency: true, corners: 40 });
         assert_eq!(serde_json::to_value(look).unwrap(), line);
+    }
+
+    #[test]
+    fn corners_are_round_if_nobody_says_it_and_never_out_of_range() {
+        let corners = |v: Option<Value>| {
+            let mut line = json!({ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true });
+            v.into_iter().for_each(|v| line["corners"] = v);
+            Look::read(&line).map(|l| l.corners)
+        };
+        assert_eq!(corners(None), Some(100), "an older bar");
+        for (said, want) in [(0, 0), (100, 100), (250, 100), (100_000, 100), (-5, 0)] {
+            assert_eq!(corners(Some(json!(said))), Some(want), "{said}");
+        }
+        assert_eq!(corners(Some(json!("round"))), None);
     }
 
     #[test]

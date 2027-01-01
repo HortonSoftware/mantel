@@ -144,6 +144,7 @@ struct Mini {
     ratio: f32,
     page: Rect,
     edges: Edges,
+    corners: u8,
     motion: Option<Motion>,
     cared: Instant,
     /// Something has happened to the window since.
@@ -253,7 +254,16 @@ impl Stage {
                 }
             }
             Say::Heard(Heard::Said(id, v)) => self.said(id, &v),
-            Say::Look(l) => self.look = l,
+            Say::Look(l) => {
+                let (was, new) = (self.look.map(for_page), l.map(for_page));
+                self.look = l;
+                if let Some(m) = self.mini.as_mut().filter(|m| m.leaves.is_none() && was != new) {
+                    m.round(round(l));
+                    if let Some(j) = self.all.iter_mut().find(|j| j.id == m.of) {
+                        j.voice.say(json!({ "do": "look", "look": new }));
+                    }
+                }
+            }
             Say::Changed(w) => {
                 if let Some(m) = self.mini.as_mut().filter(|m| m.window == Some(Small(w))) {
                     m.heard = true;
@@ -305,7 +315,7 @@ impl Stage {
 
     fn take(&mut self, answer: Answer) {
         let screen = screen_at(self.hand.at());
-        let look = self.look.map(|l| json!({ "accent": String::from(l.accent) }));
+        let (look, corners) = (self.look.map(for_page), round(self.look));
         // Of several browsers or profiles, the last that came with a video.
         let Some(j) = self.all.iter_mut().rev().find(|j| j.can) else {
             return answer(Err(if self.all.is_empty() { "The browser is not connected." } else { "No video is playing that could be taken." }.into()));
@@ -332,6 +342,7 @@ impl Stage {
             ratio,
             page,
             edges,
+            corners,
             motion: None,
             cared: now,
             heard: false,
@@ -407,6 +418,14 @@ impl Stage {
     }
 }
 
+/// What the page has to know of it for its ring and its controls.
+fn for_page(l: Look) -> Value {
+    json!({ "accent": String::from(l.accent), "corners": l.corners })
+}
+/// Without a bar as round as ever, as in all our windows.
+fn round(l: Option<Look>) -> u8 {
+    l.map_or(100, |l| l.corners)
+}
 fn leave(m: &mut Mini, within: Duration, answer: Option<Answer>) {
     let until = Instant::now() + within;
     m.motion = None;
@@ -436,14 +455,22 @@ impl Mini {
             // First, because all else waits until the browser has made it and shown it.
             w.bare();
             w.raise();
-            w.place(&self.page, &self.edges, self.screen.scale, true);
+            w.place(&self.page, &self.edges, self.screen.scale, self.corners, true);
             self.window = Some(w);
         }
     }
     fn show(&mut self, w: Small, to: Rect) {
         let new_size = (to.w, to.h) != (self.page.w, self.page.h);
         self.page = to;
-        w.place(&to, &self.edges, self.screen.scale, new_size);
+        w.place(&to, &self.edges, self.screen.scale, self.corners, new_size);
+    }
+    /// The same place with other corners.
+    fn round(&mut self, corners: u8) {
+        if std::mem::replace(&mut self.corners, corners) != corners {
+            if let Some(w) = self.window {
+                w.place(&self.page, &self.edges, self.screen.scale, corners, true);
+            }
+        }
     }
     fn go(&mut self, to: Rect, at_once: bool) {
         match self.window {
@@ -492,6 +519,6 @@ impl Mini {
             self.refused = 0;
             self.page = Rect { x: area.x + edges.left, y: area.y + edges.top, w: area.w - edges.left - edges.right, h: area.h - edges.top - edges.bottom };
         }
-        w.place(&self.page, &self.edges, self.screen.scale, true);
+        w.place(&self.page, &self.edges, self.screen.scale, self.corners, true);
     }
 }

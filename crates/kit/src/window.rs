@@ -3,6 +3,7 @@
 //! The window procedure only writes down what happened and posts one message. Its handling comes later, in one place, so nothing
 //! re-enters the program halfway through a change. That message is also delivered while Windows runs a loop of its own, as it does
 //! as long as somebody resizes the window.
+use crate::corners;
 use crate::dropped::{self, Answer, Held};
 use crate::record::*;
 use crate::stage::Stage;
@@ -217,18 +218,20 @@ const WM_LOOKS: u32 = WM_APP + 4;
 const WM_BAR: u32 = WM_APP + 5;
 const TIMER: usize = 1;
 
-/// A look fits into a message, so a handle needs nothing that it shares with the window.
+/// A look fits into a message, so a handle needs nothing that it shares with the window. It takes more than 32 bits, and there is no
+/// Mantel for a Windows that has no more.
+const _: () = assert!(usize::BITS == 64);
 fn pack(look: Option<Look>) -> usize {
     look.map_or(0, |l| {
         let Accent([r, g, b]) = l.accent;
         let flags = 1 | ((l.theme == Theme::Dark) as u8) << 1 | (l.reduced_motion as u8) << 2 | (l.transparency as u8) << 3;
-        u32::from_be_bytes([flags, r, g, b]) as usize
+        (l.corners as usize) << 32 | u32::from_be_bytes([flags, r, g, b]) as usize
     })
 }
 fn unpack(w: usize) -> Option<Look> {
     let [flags, r, g, b] = (w as u32).to_be_bytes();
-    let on = |bit: u8| flags & bit != 0;
-    on(1).then(|| Look { theme: if on(2) { Theme::Dark } else { Theme::Light }, accent: Accent([r, g, b]), reduced_motion: on(4), transparency: on(8) })
+    let (on, corners) = (|bit: u8| flags & bit != 0, (w >> 32) as u8);
+    on(1).then(|| Look { theme: if on(2) { Theme::Dark } else { Theme::Light }, accent: Accent([r, g, b]), reduced_motion: on(4), transparency: on(8), corners })
 }
 
 /// What Windows says with WM_DEVICECHANGE: DBT_DEVICEARRIVAL and DBT_DEVICEREMOVECOMPLETE.
@@ -375,8 +378,7 @@ impl<P: App> Window<P> {
             let window = Window { handle, shell: shell.clone() };
             let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
             let set = |a: DWMWINDOWATTRIBUTE, v: i32| DwmSetWindowAttribute(hwnd, a, &v as *const i32 as _, 4);
-            // Older versions of Windows know neither; they show square corners and an opaque window.
-            let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+            // Older versions of Windows do not know it and show an opaque window.
             let live = set(DWMWA_USE_HOSTBACKDROPBRUSH, 1).is_ok();
             let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cyTopHeight: 1, ..Default::default() });
             let target = gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, false)?;
@@ -386,6 +388,7 @@ impl<P: App> Window<P> {
             system.on_change(move || handle.post(WM_LOOKS))?;
             let looks = system.looks_with(options.look.as_ref());
             let tokens = app.tokens(looks.tokens());
+            corners::give(hwnd, tokens.corners);
             let mut state = State::default();
             state.away = true;
             let host = Host {
@@ -593,10 +596,15 @@ impl<P: App> Host<P> {
                     self.options.look = look;
                 }
                 let looks = self.system.looks_with(self.options.look.as_ref());
-                self.tokens = self.app.tokens(looks.tokens());
+                let was = std::mem::replace(&mut self.tokens, self.app.tokens(looks.tokens())).corners;
                 self.live = looks.glass;
                 self.stage.reset();
                 self.dirty = true;
+                if was != self.tokens.corners {
+                    corners::give(self.hwnd(), self.tokens.corners);
+                    // What is drawn goes along with the frame.
+                    self.measure()?;
+                }
                 return Ok(());
             }
             Event::Devices => {
@@ -757,7 +765,7 @@ impl<P: App> Host<P> {
         }
         if r.right > 0 && r.bottom > 0 {
             self.size = (r.right as f32 / self.scale, r.bottom as f32 / self.scale);
-            let corner = if self.maximised() { 0.0 } else { 8.0 };
+            let corner = if self.maximised() { 0.0 } else { corners::shape(self.tokens.corners).1 };
             self.stage.resize(self.size, self.scale, corner)?;
         }
         Ok(())
@@ -1260,7 +1268,7 @@ mod tests {
     fn a_look_arrives_as_it_was_sent() {
         for n in 0..8u8 {
             let theme = if n & 1 == 0 { Theme::Light } else { Theme::Dark };
-            let look = Look { theme, accent: Accent([0, 0xc2, 0xff - n]), reduced_motion: n & 2 != 0, transparency: n & 4 != 0 };
+            let look = Look { theme, accent: Accent([0, 0xc2, 0xff - n]), reduced_motion: n & 2 != 0, transparency: n & 4 != 0, corners: [0, 1, 50, 100][n as usize % 4] };
             assert_eq!(unpack(pack(Some(look))), Some(look));
         }
         assert_eq!(unpack(pack(None)), None);

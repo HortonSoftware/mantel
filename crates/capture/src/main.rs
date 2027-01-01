@@ -42,7 +42,7 @@ fn options(args: &[String]) -> Option<(PathBuf, Option<Look>)> {
             "--to" => to = args.next()?.into(),
             "--light" | "--dark" => {
                 let theme = if a == "--dark" { Theme::Dark } else { Theme::Light };
-                look = Some(Look { theme, accent: Accent([0x4c, 0x7d, 0xff]), reduced_motion: false, transparency: true });
+                look = Some(Look { theme, accent: Accent([0x4c, 0x7d, 0xff]), reduced_motion: false, transparency: true, corners: 100 });
             }
             _ => return None,
         }

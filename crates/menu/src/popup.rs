@@ -6,7 +6,7 @@ use mantel_kit::compose::glass::{fade, scale};
 use mantel_kit::compose::Gfx;
 use mantel_kit::stage::Stage;
 use mantel_kit::uia::{Shared, Tree};
-use mantel_kit::{offscreen, Key, Mods, Move, Record, State, Tokens};
+use mantel_kit::{corners, offscreen, Key, Mods, Move, Record, State, Tokens};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -27,8 +27,6 @@ use windows_numerics::Vector3;
 
 /// A screen reader wants something.
 const WM_ASKED: u32 = WM_APP + 7;
-/// The rounding that Windows gives such a window.
-const ROUND: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
@@ -154,7 +152,7 @@ impl Popup {
             )?;
             let made: Result<_> = (|| {
                 let set = |a: DWMWINDOWATTRIBUTE, v: i32| DwmSetWindowAttribute(w, a, (&raw const v).cast(), 4);
-                let _ = set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
+                corners::give(w, tokens.corners);
                 let live = set(DWMWA_USE_HOSTBACKDROPBRUSH, 1).is_ok();
                 // It is there or it is not; the movement is ours.
                 let _ = set(DWMWA_TRANSITIONS_FORCEDISABLED, 1);
@@ -163,7 +161,7 @@ impl Popup {
                 let mut stage = Stage::new(gfx)?;
                 target.SetRoot(&stage.root)?;
                 let size = (area.w as f32 / k, area.h as f32 / k);
-                stage.resize(size, k, ROUND)?;
+                stage.resize(size, k, corners::shape(tokens.corners).1)?;
                 Ok((target, stage, live && glass, size))
             })();
             let (target, stage, live, size) = made.inspect_err(|_| drop(DestroyWindow(w)))?;

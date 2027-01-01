@@ -481,7 +481,7 @@ pub fn seen(class: &str) -> Vec<Win> {
 }
 /// So that what is shown does not depend on the settings of this PC.
 pub fn look(moves: bool) -> Look {
-    Look { theme: Theme::Dark, accent: Accent([0x4c, 0x8d, 0xff]), reduced_motion: !moves, transparency: true }
+    Look { theme: Theme::Dark, accent: Accent([0x4c, 0x8d, 0xff]), reduced_motion: !moves, transparency: true, corners: 100 }
 }
 pub fn folder(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("mantel-tiling-{name}-{}", std::process::id()))

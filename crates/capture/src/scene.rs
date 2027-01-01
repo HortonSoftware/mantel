@@ -307,7 +307,7 @@ fn loupe(p: &Painter, shots: &Shots, at: (i32, i32), scale: f32, t: &Tokens, cop
     let side = LOUPE * z;
     let pad = (5.0 * scale).round();
     let all = p.area();
-    let corner = 14.0 * scale;
+    let corner = t.round(14.0 * scale);
     p.fill(all, corner, t.palette.solid);
     p.stroke(all, corner, scale.round().max(1.0), t.palette.text.alpha(0.16));
     let cells: Vec<[u8; 4]> = (0..LOUPE * LOUPE)
@@ -318,7 +318,7 @@ fn loupe(p: &Painter, shots: &Shots, at: (i32, i32), scale: f32, t: &Tokens, cop
         .collect();
     let bgra = (0..side).flat_map(|y| (0..side).map(move |x| (y / z * LOUPE + x / z) as usize)).flat_map(|i| cells[i]).collect();
     let r = rect(pad, pad, side as f32, side as f32);
-    p.image(&Bitmap::new(side as u32, side as u32, bgra), r, corner - pad, 1.0);
+    p.image(&Bitmap::new(side as u32, side as u32, bgra), r, (corner - pad).max(0.0), 1.0);
     let m = rect(r.x + (LOUPE / 2 * z) as f32, r.y + (LOUPE / 2 * z) as f32, z as f32, z as f32);
     let line = scale.round().max(1.0);
     p.stroke(m.inset(-2.0 * line, -2.0 * line), 0.0, line, Color::BLACK.alpha(0.55));
@@ -330,7 +330,7 @@ fn loupe(p: &Painter, shots: &Shots, at: (i32, i32), scale: f32, t: &Tokens, cop
     let w = p.measure(&text, size, weight).ceil();
     let d = 12.0 * scale;
     let x = foot.cx() - (d + 7.0 * scale + w) / 2.0;
-    p.fill(rect(x, foot.cy() - d / 2.0, d, d), 3.5 * scale, Color { r: red as f32 / 255.0, g: green as f32 / 255.0, b: blue as f32 / 255.0, a: 1.0 });
-    p.stroke(rect(x, foot.cy() - d / 2.0, d, d), 3.5 * scale, line, t.palette.text.alpha(0.25));
+    p.fill(rect(x, foot.cy() - d / 2.0, d, d), t.round(3.5 * scale), Color { r: red as f32 / 255.0, g: green as f32 / 255.0, b: blue as f32 / 255.0, a: 1.0 });
+    p.stroke(rect(x, foot.cy() - d / 2.0, d, d), t.round(3.5 * scale), line, t.palette.text.alpha(0.25));
     p.text(&text, rect(x + d + 7.0 * scale, foot.y, w + 2.0, foot.h), TextStyle { size, weight, align: Align::Left, color: t.ink(Ink::Text), wrap: false });
 }

@@ -321,7 +321,7 @@ impl State {
         if let Some(s) = lit.filter(|s| matches!(s.role, Role::Button | Role::Row | Role::MenuLine | Role::Switch) || (s.role == Role::Option && s.on != Some(true))) {
             // An outline in the colour of the highlight needs some distance from what is filled with it.
             let by = if t.contrast.is_some() && matches!(s.role, Role::Button | Role::Switch) { 4.0 } else { 0.0 };
-            out.glow = rec.seen(s, self).map(|r| (r.inset(-by, -by), s.radius + by));
+            out.glow = rec.seen(s, self).map(|r| (r.inset(-by, -by), s.radius + t.round(by)));
             out.pressed = held.is_some();
         }
         // A field says that it takes the keyboard no matter how it got it.
@@ -329,7 +329,13 @@ impl State {
             let out_by = if matches!(s.role, Role::Row | Role::MenuLine | Role::Option | Role::Field) { 0.0 } else { 4.0 };
             // Of a grip the way is not what has the focus.
             let on = if s.role == Role::Slider && s.reach.w < s.area.w { Some(s.reach) } else { rec.seen(s, self) };
-            out.ring = on.map(|r| (r.inset(-out_by, -out_by), s.radius.min(r.h / 2.0).min(t.corner(Corner::Full)) + out_by));
+            out.ring = on.map(|r| {
+                (r.inset(-out_by, -out_by), {
+                    // What is round at any setting keeps a ring that runs along it.
+                    let radius = s.radius.min(r.h / 2.0).min(t.corner(Corner::Full));
+                    radius + if s.radius >= r.h / 2.0 { out_by } else { t.round(out_by) }
+                })
+            });
         }
         out
     }

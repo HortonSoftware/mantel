@@ -92,6 +92,14 @@ async function fill(tabId, look) {
   return r[0]?.result;
 }
 
+/** Mantel looks different now. It is kept as well, for when the page loads again. */
+async function dress(look) {
+  const home = await saved();
+  if (!home) return;
+  await keep({ ...home, look });
+  await run(home.tab, look => self.__mantel?.dress?.(look), [look ?? null]);
+}
+
 // --- home ---
 
 /** After a restart of Chrome all numbers are new. The tab is known by its page then, among the small windows. */
@@ -167,6 +175,7 @@ function connect() {
   p.onMessage.addListener(m => {
     if (m.do === 'hello') { chrome.alarms.clear('dial'); tell(); inTurn(renew); }
     if (m.do === 'take') inTurn(() => take(m));
+    if (m.do === 'look') inTurn(() => dress(m.look));
     if (m.do === 'back') inTurn(() => back());
   });
   p.onDisconnect.addListener(() => {
@@ -197,14 +206,35 @@ const stream = wish => {
     return { from: s.seekableStart, to: s.seekableEnd, at: s.current, can: s.allowSeeking === true, head: s.isAtLiveHead === true };
   } catch { return null; }
 };
+/**
+ * Runs in the page itself too: the player of YouTube keeps how loud it is, and writes that into its video again whenever it loads
+ * something. `id`: of that player. `wish`: `volume` from 0 to 1, `muted`, or both. Null only asks.
+ */
+const sound = (wish, id) => {
+  try {
+    const p = document.getElementById(id);
+    if (wish && 'volume' in wish) p.setVolume(Math.round(wish.volume * 100));
+    if (wish && 'muted' in wish) wish.muted ? p.mute() : p.unMute();
+    return { volume: p.getVolume() / 100, muted: p.isMuted() };
+  } catch { return null; }
+};
 chrome.runtime.onMessage.addListener((m, from, answer) => {
   if (from.id !== chrome.runtime.id || !from.tab) return;
-  if ('live' in m) {
-    const w = m.live, wish = w?.head ? { head: true } : Number.isFinite(w?.at) ? { at: w.at } : Number.isFinite(w?.by) ? { by: w.by } : null;
-    chrome.scripting.executeScript({ target: { tabId: from.tab.id, frameIds: [from.frameId] }, world: 'MAIN', func: stream, args: [wish] })
+  const ask = (func, ...args) => {
+    chrome.scripting.executeScript({ target: { tabId: from.tab.id, frameIds: [from.frameId] }, world: 'MAIN', func, args })
       .then(r => answer(r[0]?.result ?? null), () => answer(null));
     // The answer comes later.
     return true;
+  };
+  if ('live' in m) {
+    const w = m.live, wish = w?.head ? { head: true } : Number.isFinite(w?.at) ? { at: w.at } : Number.isFinite(w?.by) ? { by: w.by } : null;
+    return ask(stream, wish);
+  }
+  if ('sound' in m) {
+    const w = m.sound, wish = {};
+    if (Number.isFinite(w?.volume)) wish.volume = Math.min(1, Math.max(0, w.volume));
+    if (typeof w?.muted === 'boolean') wish.muted = w.muted;
+    return ask(sound, Object.keys(wish).length ? wish : null, String(m.of));
   }
   if ('playing' in m) return plays(from.tab.id, from.frameId, m.playing);
   inTurn(async () => {

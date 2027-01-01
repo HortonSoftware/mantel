@@ -21,6 +21,8 @@ pub trait World {
     /// Only the screens, while nobody wants to know about windows.
     fn screens(&self) -> Vec<Screen>;
     fn run(&mut self, steps: &[Step]);
+    /// How round windows become from now on, from 0 to 100.
+    fn corners(&mut self, _: u8) {}
     /// What one sees of a window.
     fn place(&self, id: Id) -> Option<Rect>;
     /// How a dragged window is just now. Cheap enough for every movement.
@@ -116,11 +118,12 @@ pub struct Real {
     known: HashMap<Id, Known>,
     /// How many rights we have, and nobody with more can be moved.
     level: u32,
+    corners: u8,
 }
 impl Default for Real {
     fn default() -> Self {
         // SAFETY: the pseudo handle needs no closing.
-        Real { known: HashMap::new(), level: unsafe { level(GetCurrentProcess()) }.unwrap_or(0) }
+        Real { known: HashMap::new(), level: unsafe { level(GetCurrentProcess()) }.unwrap_or(0), corners: 100 }
     }
 }
 
@@ -453,6 +456,9 @@ fn back(h: HWND, b: Before) {
 }
 
 impl World for Real {
+    fn corners(&mut self, corners: u8) {
+        self.corners = corners;
+    }
     fn view(&mut self, floats: &[String], known: &HashSet<Id>) -> View {
         let screens = screens();
         let mut all: Vec<HWND> = vec![];
@@ -501,8 +507,10 @@ impl World for Real {
                         places.push((h, rect(r.x - b[0], r.y - b[1], r.w + b[0] + b[2], r.h + b[1] + b[3])));
                     }
                     Step::Back(id, b) => back(hwnd(id), b),
-                    Step::Round(id, on) => {
-                        let how = if on { DWMWCP_ROUND } else { DWMWCP_DEFAULT };
+                    Step::Round(id, true) => mantel_kit::corners::give(hwnd(id), self.corners),
+                    // As its program or Windows wants it.
+                    Step::Round(id, false) => {
+                        let how = DWMWCP_DEFAULT;
                         let _ = DwmSetWindowAttribute(hwnd(id), DWMWA_WINDOW_CORNER_PREFERENCE, (&raw const how).cast(), size_of_val(&how) as u32);
                     }
                     Step::Focus(id) => {

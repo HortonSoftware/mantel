@@ -165,7 +165,7 @@
       background: none !important; pointer-events: none !important; overflow: hidden !important; display: block !important; z-index: 2147483647 !important; }
     * { box-sizing: border-box; }
     .all { position: absolute; inset: 0; font: 600 12px 'Segoe UI Variable Text', 'Segoe UI', sans-serif; color: #fff; user-select: none; container-type: size; }
-    .ring { position: absolute; inset: 0; border-radius: 12px; box-shadow: inset 0 0 0 1px rgb(255 255 255 / .18); }
+    .ring { position: absolute; inset: 0; border-radius: calc(12px * var(--round)); box-shadow: inset 0 0 0 1px rgb(255 255 255 / .18); }
     .shown { position: absolute; inset: 0; opacity: 0; transition: opacity .16s; }
     .shade { position: absolute; inset: 0; background: linear-gradient(rgb(0 0 0 / .42), transparent 34%, transparent 52%, rgb(0 0 0 / .62)); }
     .awake .shown, .shown:focus-within { opacity: 1; }
@@ -188,7 +188,7 @@
     .row { display: flex; align-items: center; gap: 8px; height: 28px; font-variant-numeric: tabular-nums; }
     .row .time { flex: 1; text-shadow: 0 1px 3px rgb(0 0 0 / .6); }
     .row button { width: 28px; height: 28px; background: none; backdrop-filter: none; }
-    .bar { position: relative; height: 16px; cursor: default; touch-action: none; outline: none; border-radius: 6px; }
+    .bar { position: relative; height: 16px; cursor: default; touch-action: none; outline: none; border-radius: calc(6px * var(--round)); }
     .bar::before, .bar i { content: ''; position: absolute; left: 0; top: 6px; height: 4px; border-radius: 2px; }
     .bar::before { width: 100%; background: rgb(255 255 255 / .3); }
     .bar i { width: calc(var(--at) * 100%); min-width: 4px; background: var(--fill); }
@@ -279,23 +279,62 @@
       } else if (Number.isFinite(to)) v.currentTime = to;
       draw();
     }
+    // How loud the player of YouTube says it is. Its video alone is not asked or told: the player would soon put its own back.
+    let tone = null, want = null, again = false, busy = false;
+    // Shorts have a player of their own, which is not the one that is filled.
+    const voice = () => video()?.closest('.html5-video-player')?.id;
+    const loudness = v => (voice() && tone) || { volume: v.volume, muted: v.muted };
+    let level = 1;
+    /** `wish`: `volume`, `muted`, or both. Without one it only asks. While one is on its way, the newest waits. */
+    async function sound(wish) {
+      const v = video();
+      if (!v) return;
+      if (!voice()) { Object.assign(v, wish); return draw(); }
+      if (wish) { tone = { ...loudness(v), ...wish }; want = { ...want, ...wish }; draw(); }
+      again = true;
+      if (busy) return;
+      busy = true;
+      while (again) {
+        const w = want;
+        [want, again] = [null, false];
+        let r = null;
+        try { r = await chrome.runtime.sendMessage({ sound: w, of: voice() }); } catch { /* the extension is gone */ }
+        if (!r && w) Object.assign(v, w);
+        if (!want) tone = r;
+      }
+      busy = false;
+      draw();
+    }
+    const changed = e => { if (voice() && e.target === video()) sound(); };
     const jump = s => go({ by: s });
     const ad = () => !!player?.classList.contains('ad-showing');
     const ten = (name, icon, s) => { const b = press(name, icon, () => jump(s)); b.classList.add('jump'); b.append(make('span', 'ten', '10')); return b; };
     const play = press('Pause', 'pause', () => toggle(), 'play solid');
-    const loud = press('Mute', 'sound', () => { const v = video(); if (v) v.muted = !v.muted; draw(); });
+    const loud = press('Mute', 'sound', () => {
+      const v = video(), t = v && loudness(v);
+      if (!t) return;
+      // Pulled down to nothing, it goes back to where it was before.
+      if (t.muted || !t.volume) sound(t.volume ? { muted: false } : { volume: level, muted: false });
+      else sound({ muted: true });
+    });
     const time = make('span', 'time');
     const seek = slide('Position', 'seek', f => { const v = video(), s = v && span(v); if (s) go({ at: s.from + f * (s.to - s.from) }); });
     const air = make('button', 'air', 'Live');
     air.ariaLabel = 'Go to live'; air.tabIndex = 0; air.setAttribute('role', 'button');
     air.addEventListener('click', () => go({ head: true }));
-    const volume = slide('Volume', 'volume', f => { const v = video(); if (v) { v.volume = f; v.muted = f === 0; } draw(); });
+    const volume = slide('Volume', 'volume', f => sound({ volume: f, muted: f === 0 }));
+    volume.addEventListener('pointerdown', () => { const v = video(), t = v && loudness(v); if (t?.volume) level = t.volume; }, true);
     const shown = make('div', 'shown', make('div', 'shade'),
       make('div', 'middle', ten('Back 10 seconds', 'back', -10), play, ten('Forward 10 seconds', 'on', 10)),
       make('div', 'low', make('div', 'row', air, time, loud, volume), seek),
       make('div', 'top', press('Back to the tab', 'tab', () => say({ back: true })), press('Close', 'close', () => say({ close: true }))));
     const all = make('div', 'all', make('div', 'ring'), shown);
-    all.style.setProperty('--accent', /^#[0-9a-f]{6}$/i.test(look?.accent) ? look.accent : '#4cc2ff');
+    const dress = look => {
+      all.style.setProperty('--accent', /^#[0-9a-f]{6}$/i.test(look?.accent) ? look.accent : '#4cc2ff');
+      // From 0, which is square, to 1. The window is cut to the same shape from outside.
+      all.style.setProperty('--round', Number.isFinite(look?.corners) ? Math.min(100, Math.max(0, look.corners)) / 100 : 1);
+    };
+    dress(look);
     // Everything outside the picture is cut away, the edges of the window with it. So these are the edges.
     const E = 7, C = 16;
     for (const [way, css] of Object.entries({
@@ -318,7 +357,7 @@
     function draw() {
       const v = video();
       if (!v || icon && !all.classList.contains('awake') && !shown.matches(':focus-within')) return;
-      const silent = v.muted || v.volume === 0, now = `${v.paused}${silent}`;
+      const { volume: high, muted } = loudness(v), silent = muted || high === 0, now = `${v.paused}${silent}`;
       all.classList.toggle('ad', ad());
       const onAir = live(v), s = span(v);
       if (onAir && player && performance.now() - asked > 1000) ask();
@@ -327,7 +366,7 @@
       all.classList.toggle('fixed', onAir && !s.can);
       time.textContent = !onAir ? `${clock(s.at)} / ${clock(s.to)}` : s.head ? '' : `-${clock(s.to - s.at)}`;
       seek.at(s.head ? 1 : (s.at - s.from) / (s.to - s.from || 1));
-      volume.at(silent ? 0 : v.volume);
+      volume.at(silent ? 0 : high);
       if (now === icon) return;
       icon = now;
       play.replaceChildren(sign(v.paused ? 'play' : 'pause'));
@@ -348,9 +387,11 @@
     addEventListener('pointermove', wake, true);
     document.addEventListener('pointerout', leave, true);
     for (const n of news) document.addEventListener(n, draw, true);
+    document.addEventListener('volumechange', changed, true);
     draw();
+    sound();
     return {
-      host, draw,
+      host, draw, dress,
       raise() { if (host.matches(':popover-open')) host.hidePopover(); host.showPopover(); },
       end() {
         clearTimeout(sleep);
@@ -358,12 +399,16 @@
         removeEventListener('pointermove', wake, true);
         document.removeEventListener('pointerout', leave, true);
         for (const n of news) document.removeEventListener(n, draw, true);
+        document.removeEventListener('volumechange', changed, true);
         document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== quiet);
         host.remove();
       },
     };
   }
 
-  self.__mantel = { tell: () => { told = null; tell(); }, size: () => { const v = best(); return v ? area(v) + (v.paused ? 0 : 1e9) : 0; }, fill, empty };
+  /** Mantel looks different now. */
+  const dress = look => { colours = look; layer?.dress(look); };
+
+  self.__mantel = { tell: () => { told = null; tell(); }, size: () => { const v = best(); return v ? area(v) + (v.paused ? 0 : 1e9) : 0; }, fill, empty, dress };
   tell();
 })();

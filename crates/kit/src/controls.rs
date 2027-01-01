@@ -345,7 +345,7 @@ impl<A: Clone> Ui<'_, '_, A> {
             let select = f.select.filter(|(from, to)| focus && from != to);
             let contrast = self.t.contrast;
             let mark = contrast.map_or(self.t.fill(Fill::Accent).alpha(0.4), |c| c.highlight);
-            let style = self.t.style(Type::Body, ink);
+            let (style, round) = (self.t.style(Type::Body, ink), self.t.round(3.0));
             self.paint(|p| {
                 p.clip(a);
                 let whole = rect(a.x - shift, a.y, if focus { all + 4.0 } else { a.w }, a.h);
@@ -355,11 +355,11 @@ impl<A: Clone> Ui<'_, '_, A> {
                 });
                 // Under the letters, which are as easy to read on it as beside it.
                 if let Some(r) = marked.filter(|_| contrast.is_none()) {
-                    p.fill(r, 3.0, mark);
+                    p.fill(r, round, mark);
                 }
                 p.text(&shown, whole, style);
                 if let (Some(r), Some(c)) = (marked, contrast) {
-                    p.fill(r, 3.0, mark);
+                    p.fill(r, round, mark);
                     // The marked letters once more, in the colour that belongs on the mark.
                     p.clip(r);
                     p.text(&shown, whole, TextStyle { color: c.on_highlight, ..style });
@@ -402,7 +402,7 @@ impl<A: Clone> Ui<'_, '_, A> {
             let tile = rect(a.x, r.cy() - d / 2.0, d, d);
             a.cut_left(d + t.space(Space::Gap));
             match (row.picture, row.glyph) {
-                (Some(b), _) => self.paint(|p| p.image(b, tile, 9.0, 1.0)),
+                (Some(b), _) => self.paint(|p| p.image(b, tile, t.corner(Corner::Inner), 1.0)),
                 (_, Some(g)) => {
                     self.surface_as(tile, Corner::Inner, t.fill(Fill::Track), t.edge(Fill::Track).map(|_| ink(Ink::Text)));
                     self.draw_glyph(g, tile, t.glyph(), if contrast && row.chosen { t.ink(Ink::Text) } else { ink(Ink::Text) });
@@ -495,14 +495,14 @@ impl<A: Clone> Ui<'_, '_, A> {
             }
             // What is being drawn with the mouse lies over the cells.
             if let Some((_, r)) = ui.st.band().filter(|b| b.0 == id) {
-                let (t, col) = (ui.t, ui.t.fill(Fill::Accent));
+                let (t, col, round) = (ui.t, ui.t.fill(Fill::Accent), ui.t.round(3.0));
                 ui.paint(|p| match t.contrast {
                     None => {
-                        p.fill(r, 3.0, col.alpha(0.16));
-                        p.stroke(r, 3.0, 1.0, col.alpha(0.9));
+                        p.fill(r, round, col.alpha(0.16));
+                        p.stroke(r, round, 1.0, col.alpha(0.9));
                     }
                     // What is chosen has the other colour already.
-                    Some(c) => p.stroke(r, 3.0, 1.0, c.text),
+                    Some(c) => p.stroke(r, round, 1.0, c.text),
                 });
             }
             cells.total

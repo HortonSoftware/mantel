@@ -156,7 +156,7 @@ impl Stage {
             return Ok(());
         }
         let back = if live { Backdrop::Live } else { Backdrop::Solid };
-        let style = GlassStyle::new(&self.gfx, back, self.scale, (self.shade * if t.palette.dark { 0.9 } else { 0.5 }, 1.0), (0.0, 1.0))?;
+        let style = GlassStyle::new(&self.gfx, back, self.scale, (self.shade * if t.palette.dark { 0.9 } else { 0.5 }, t.round(1.0)), (0.0, 1.0))?;
         self.glass.style(&style, &t.palette)?;
         if let Some((_, g, _)) = &self.popup {
             g.style(&style, &t.palette)?;
