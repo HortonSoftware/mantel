@@ -279,17 +279,41 @@
       } else if (Number.isFinite(to)) v.currentTime = to;
       draw();
     }
+    // How loud the player of YouTube says it is. Its video alone is not asked or told: the player would soon put its own back.
+    let tone = null, want = null, again = false, busy = false;
+    const loudness = v => (player && tone) || { volume: v.volume, muted: v.muted };
+    /** `wish`: `volume`, `muted`, or both. Without one it only asks. While one is on its way, the newest waits. */
+    async function sound(wish) {
+      const v = video();
+      if (!v) return;
+      if (!player) { Object.assign(v, wish); return draw(); }
+      if (wish) { tone = { ...loudness(v), ...wish }; want = { ...want, ...wish }; draw(); }
+      again = true;
+      if (busy) return;
+      busy = true;
+      while (again) {
+        const w = want;
+        [want, again] = [null, false];
+        let r = null;
+        try { r = await chrome.runtime.sendMessage({ sound: w }); } catch { /* the extension is gone */ }
+        if (!r && w) Object.assign(v, w);
+        if (!want) tone = r;
+      }
+      busy = false;
+      draw();
+    }
+    const changed = e => { if (player && e.target === video()) sound(); };
     const jump = s => go({ by: s });
     const ad = () => !!player?.classList.contains('ad-showing');
     const ten = (name, icon, s) => { const b = press(name, icon, () => jump(s)); b.classList.add('jump'); b.append(make('span', 'ten', '10')); return b; };
     const play = press('Pause', 'pause', () => toggle(), 'play solid');
-    const loud = press('Mute', 'sound', () => { const v = video(); if (v) v.muted = !v.muted; draw(); });
+    const loud = press('Mute', 'sound', () => { const v = video(); if (v) sound({ muted: !loudness(v).muted }); });
     const time = make('span', 'time');
     const seek = slide('Position', 'seek', f => { const v = video(), s = v && span(v); if (s) go({ at: s.from + f * (s.to - s.from) }); });
     const air = make('button', 'air', 'Live');
     air.ariaLabel = 'Go to live'; air.tabIndex = 0; air.setAttribute('role', 'button');
     air.addEventListener('click', () => go({ head: true }));
-    const volume = slide('Volume', 'volume', f => { const v = video(); if (v) { v.volume = f; v.muted = f === 0; } draw(); });
+    const volume = slide('Volume', 'volume', f => sound({ volume: f, muted: f === 0 }));
     const shown = make('div', 'shown', make('div', 'shade'),
       make('div', 'middle', ten('Back 10 seconds', 'back', -10), play, ten('Forward 10 seconds', 'on', 10)),
       make('div', 'low', make('div', 'row', air, time, loud, volume), seek),
@@ -318,7 +342,7 @@
     function draw() {
       const v = video();
       if (!v || icon && !all.classList.contains('awake') && !shown.matches(':focus-within')) return;
-      const silent = v.muted || v.volume === 0, now = `${v.paused}${silent}`;
+      const { volume: level, muted } = loudness(v), silent = muted || level === 0, now = `${v.paused}${silent}`;
       all.classList.toggle('ad', ad());
       const onAir = live(v), s = span(v);
       if (onAir && player && performance.now() - asked > 1000) ask();
@@ -327,7 +351,7 @@
       all.classList.toggle('fixed', onAir && !s.can);
       time.textContent = !onAir ? `${clock(s.at)} / ${clock(s.to)}` : s.head ? '' : `-${clock(s.to - s.at)}`;
       seek.at(s.head ? 1 : (s.at - s.from) / (s.to - s.from || 1));
-      volume.at(silent ? 0 : v.volume);
+      volume.at(silent ? 0 : level);
       if (now === icon) return;
       icon = now;
       play.replaceChildren(sign(v.paused ? 'play' : 'pause'));
@@ -348,7 +372,9 @@
     addEventListener('pointermove', wake, true);
     document.addEventListener('pointerout', leave, true);
     for (const n of news) document.addEventListener(n, draw, true);
+    document.addEventListener('volumechange', changed, true);
     draw();
+    sound();
     return {
       host, draw,
       raise() { if (host.matches(':popover-open')) host.hidePopover(); host.showPopover(); },
@@ -358,6 +384,7 @@
         removeEventListener('pointermove', wake, true);
         document.removeEventListener('pointerout', leave, true);
         for (const n of news) document.removeEventListener(n, draw, true);
+        document.removeEventListener('volumechange', changed, true);
         document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== quiet);
         host.remove();
       },
