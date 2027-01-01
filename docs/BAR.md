@@ -84,13 +84,16 @@ To put a moving value somewhere *at once*, start an animation of a millisecond (
 and is wrong now and then: the compositor skips a value it believes to be there already, and does not know where an animation has left it.
 For the same reason a spring from a value to the same value is not started at all.
 
+A spring does not end by itself. Once it has come to rest, Windows wakes the thread that started it for every picture on the screen, until something takes
+its place. So all of them are started in `compose/springs.rs`, which puts each one where it ends when it has got there. Measured on Windows 10.
+
 If Windows is set to show no animations, or `look.animations` says so, values jump and only short fades remain.
 
 ## Volume of one app
 
 The wheel over an app on the bar changes the volume of that app only, 5 of 100 a notch, and for a moment the dot below its icon is a line that shows how loud it is. At 0 it is muted, and one notch up it can be heard again. An app that has no sound open does nothing. Elsewhere on the bar the wheel does what it did. *Scrolling over an app* in the settings (`bar.wheel`) can also let the wheel go through the windows of the app, or do nothing. `bar.wheel_volume` of before is still read.
 
-All sounds of an app move together, each by the same step from where it is: those of its windows, of its program under the same name, and of the helpers it has started, except helpers that have a window of their own or belong to such a one. Two apps that are the same program are told apart by the process of their windows. A page that a browser shows as an app has the sound of the browser, so the two move together (`platform/audio.rs`).
+All sounds of an app move together, on whatever output they are, each by the same step from where it is: those of its windows, of its program under the same name, of the other programs in its package from the Store, and of the helpers it has started, except helpers that have a window of their own or belong to such a one. Two apps that are the same program are told apart by the process of their windows. A page that a browser shows as an app has the sound of the browser, so the two move together (`platform/audio.rs`).
 
 ## Painting
 
@@ -174,12 +177,19 @@ lie on top without the keyboard. So whoever starts something says so (`App::expe
 not come forward, is brought to the front by us. If the keyboard has moved on in the meantime, nothing happens. If no window comes, the keyboard
 goes back to where it was before Start.
 
+A window that is chosen is looked at again after 40 ms (`wins::Activation`): if it has not come and nobody has pressed anything since, it is called once more, and if it has the
+keyboard but still lies behind another, it is raised. `insist` comes after that, for games that take no notice of the first call.
+
+What is started gets the rights of the desktop, not ours: if the bar runs as administrator, Explorer is asked to start it, and without Explorer nothing is started. *Run as
+administrator* is the exception. When Windows says that its variables have changed, ours are read anew (`util::renew_environment`), so that what is started later sees them.
+
 ## What was copied
 
 `core/stash.rs` keeps the list, `shell/clips.rs` does everything with it. Pictures are saved the way they were copied, each in a folder
 of its own, so that the file can have a name that says something wherever it is dragged to. The folder is named after the
 picture, so the same one is never there twice. There is room for 60 pictures and 150 other things, or for fewer or more if somebody
-wants that; what is kept for good does not count. What is to be forgotten after some days goes with the minute of the clock.
+wants that; what is kept for good does not count. The button that clears the list under Win+V goes by what the list shows, so after a search or with only the
+pictures it leaves the rest alone. What is to be forgotten after some days goes with the minute of the clock.
 
 The list and its pictures are sealed with the key Windows keeps for the user (`platform/vault.rs`), so another account, or a disk in another computer, shows
 nothing. It does not help against programs of the same user. If Windows does not seal something, or the disk is full, it stays in memory, is
@@ -219,6 +229,11 @@ goes, and a screenshot that nobody took flies back into the pill.
 
 Whoever asks Explorer for something waits for its answer. That is what the thread `taskbar` is for: the interface only ever leaves a
 request there and goes on, even if Explorer never answers. On the way out it waits two seconds, and leaves the rest to the guard.
+
+Programs that ask whether the taskbar hides itself hear that it does not (`answer_appbar` in `tray.rs`): it never comes back, and browsers would leave two
+lines of pixels free for it below a maximised window. We ask with a mark of our own and hear the truth; Smooth hears how the taskbar was before us. Explorer puts its own taskbar
+in front now and then, for up to two seconds, and then it answers itself. What is maximised does not ask again on its own, so it has to work out its frame
+anew once we are back (`look_again`).
 
 The bar reserves its strip as an ordinary app bar, so maximised windows end above it. A bar that hides by itself reserves nothing.
 Windows takes what is maximised along to the new room, but not every time. Whatever has not followed is moved by as much as each side of the room has
@@ -293,12 +308,18 @@ reaches it), whether the pointer called it back, whether something of it is open
 - Where another screen begins right behind that edge, the pointer does not stop at it, and a quick one jumps over the thread. While the bar is
   hidden there, a thread of its own therefore listens to the mouse (`platform/mouse.rs`, `core/brink.rs`): leaving the screen over the edge calls
   the bar too, which then stays for a second, so that one can turn round. Coming in from the other screen does not call it, nor does dragging.
+- A window that has the size of the screen but cannot be seen covers nothing: one that is wholly see-through, cut to a smaller shape, or behind the desktop.
+- The window of a screenshot tool lies over everything, the bar too. The bar stays where it is below it. Some tools show that window again without putting it above all
+  others, so the bar hears of it when it is shown (`Change::Capture`), goes right behind it, and is not raised until it is gone. Such a tool has a window for every
+  screen, and nothing of ours is raised on a screen where one lies over it (`wins::hidden`), or what is open would be there twice: in the picture and above it.
 - What is full screen has the edge to itself, without the thread. A video has buttons down there, and in many games the pointer wanders about
   unseen while the mouse turns the view.
 - The space between an island and the edge belongs to the island. The pointer that called the bar is right there, so it already points at something,
   and the edge is easy to hit.
 - To notice windows that come close, Mantel listens to the end of every move, and to changes of place only from the thread of the window in
   front: listened to globally, they are reported for everything that moves, the pointer included. A look every two seconds catches the rest.
+- Windows tells nobody when a window that is there already comes onto the taskbar. So one that is not on the bar when it is shown or comes to the front is looked at
+  again after a second (`Tick::Newcomer`).
 
 ## Moving windows
 
@@ -428,6 +449,7 @@ lie behind another, the way there, how long, swiping, opening the stack under th
   20 seconds at least, one with a call to join for 30.
 - While others see the screen, no card comes out (`alerts.quiet_shared`, `platform/privacy.rs`). Whether they do is only asked when there is something to tell. A recording that the person started
   with Mantel counts, background recording and instant replay do not. A reminder waits until nobody sees the screen any more.
+- An event is told once, also when the clock is put back or a calendar is read again. One that the bar hears of too late for that is told when it begins (`due_reminders` in `shell/app.rs`).
 - A finished download has one card: where the module for downloads or the phone tells of the file, that of the bar stays away or goes.
 - The pill keeps what is not a notification: a code, a call, music, a timer, activities.
 

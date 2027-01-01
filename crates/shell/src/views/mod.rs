@@ -222,7 +222,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
     let (shell, content) = match w {
         What::Island(I::Pill) => (
             match st.pill(monitor) {
-                Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
+                Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| if t.duration > 0.0 { t.title.as_str() } else { t.app.as_str() })),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Hint => st.hint.as_ref().map_or(String::new(), |h| format!("h{}{}", h.what, h.how)),
                 Pill::Idle => format!("{:?}", st.cfg.pill.at_rest),
@@ -468,6 +468,24 @@ mod tests {
         assert_eq!(lost, [""; 0]);
     }
 
+    #[test]
+    fn a_live_media_title_change_stays_on_the_same_page() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let mut call = crate::state::tests::track("chrome", true);
+        call.duration = 0.0;
+        st.track = Some(call);
+        let pill = |st: &State| key(st, &What::Island(smooth_core::config::Island::Pill), 0);
+        let first = pill(&st);
+        st.track.as_mut().unwrap().title = "Call 2".into();
+        assert_eq!(change(&first, &pill(&st)), Change::InPlace, "live metadata changes update the same surface");
+        st.track.as_mut().unwrap().app = "meet".into();
+        assert_eq!(change(&first, &pill(&st)), Change::Page, "another app is another source");
+        st.track = Some(crate::state::tests::track("player", true));
+        let song = pill(&st);
+        st.track.as_mut().unwrap().title = "Another song".into();
+        assert_eq!(change(&song, &pill(&st)), Change::Page, "a new finite track still cross-fades");
+    }
     #[test]
     fn only_the_list_changes_under_the_same_chrome() {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };

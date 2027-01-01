@@ -4,7 +4,8 @@ const UNFINISHED: [&str; 7] = [".crdownload", ".part", ".partial", ".opdownload"
 
 fn unfinished(name: &str) -> bool {
     let name = name.to_lowercase();
-    UNFINISHED.iter().any(|e| name.ends_with(e)) || name.ends_with(".tmp")
+    // Word saves into `~WRD0001.tmp` and then gives it the name of the document. That is no download.
+    UNFINISHED.iter().any(|e| name.ends_with(e)) || name.ends_with(".tmp") && !name.starts_with('~')
 }
 /// Whether opening the file starts something, which nobody should do by a click on what has just come up in the pill.
 pub fn starts_something(name: &str) -> bool {
@@ -40,5 +41,7 @@ mod tests {
         assert!(!complete("report.pdf", "report (old).pdf"), "somebody tidies up");
         assert!(!complete("~WRL0001.tmp", "~WRL0002.tmp"));
         assert!(complete(".mantel-0a1b2c3d.part", "photo.jpg") && ours(".mantel-0a1b2c3d.part") && !ours("setup.x7Kd.exe.part"));
+        assert!(!complete("~WRD0001.tmp", "letter.docx"), "Word saves a document like this");
+        assert!(complete("3f2a9c1e-7b40.tmp", "report.pdf"));
     }
 }

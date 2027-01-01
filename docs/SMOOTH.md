@@ -2,9 +2,9 @@
 
 The bar began as [fursonek/smooth](https://github.com/fursonek/smooth). We left it so that we can redesign the bar, and still look there for fixes.
 
-- Last checked: 2026-12-29
-- Last checked commit: 0b93af734ee2cc3ff02f89d10e24eb874bd22107
-- Release: 0.7.1
+- Last checked: 2027-01-01
+- Last checked commit: ab01cff09f4b0603bb0640538bc5282001fb2d7b
+- Release: 0.7.2
 
 `scripts/smooth-check.sh` reads these lines and says what is new since then.
 
@@ -35,5 +35,18 @@ Safety of the taskbar, the notification area, keys and crashes come first. New f
 | 0.7.0 | Its updater, installing from the settings, ARM64 builds, starting with Windows after a move | Left out | `mantel-setup` does that, with signatures |
 | 0.7.0 | `panic = "abort"` and building for size | Left out | A part that fails must not take the bar along |
 | 0.7.0 | Its workflows, list of changes, film, links to its pages | Left out | They are about Smooth |
+| 0.7.2 | Merged as a whole (169 commits, nearly all of them repairs) | Taken, but for the rows below | |
+| 0.7.2 | A chosen window is looked at again after 40 ms, and raised if it stayed behind | Joined with ours | `insist` stays and comes after it, for games that ignore the first call |
+| 0.7.2 | Reminders on time, and only once | Taken, changed | Ours know the calendars of modules, can tell several at once and wait while the screen is shared |
+| 0.7.2 | The volume of apps from the Store and on other outputs | Taken, changed | The wheel over an app finds the other programs of its package too. Our steps stay |
+| 0.7.2 | Programs are told that the taskbar does not hide itself | Joined with ours | Smooth beside us still hears how the taskbar was before |
+| 0.7.2 | Programs are started without the rights of an administrator, and with the variables of now | Taken, changed | They start in a neutral folder, as before |
+| 0.7.2 | A damaged file is kept if no copy of it can be made; settings saved as Unicode | Taken, changed | Nothing plain is written if Windows does not seal it |
+| 0.7.2 | Searching while Chinese, Japanese or Korean is typed | Taken, changed | Also for files, modules and our search in the settings |
+| 0.7.2 | A full-screen window that cannot be seen, or lies behind the desktop, covers nothing | Taken, changed | Also on a screen without a bar |
+| 0.7.2 | The bar knows its file after the program was moved | Taken | Only that. Nothing about starting with Windows is written again at the start |
+| 0.7.2 | Paired Bluetooth devices that Windows calls not present are not listed | Left out | Not known yet whether that also hides a headset that is only switched off |
+| 0.7.2 | A notification in the pill stays while the pointer is on it | Left out | It belongs to Smooth's own card. rust-toast does that for ours |
+| 0.7.2 | Repairs of its updater and its release notes, wording for them | Left out | `mantel-setup` waits for the old program and puts it back by itself |
 
 Open there and worth a look: #341, #237 and #116 (plugins), #645 (Google Calendar and Tasks), #473 (CalDAV).

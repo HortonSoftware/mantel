@@ -238,6 +238,16 @@ pub fn draw(ui: &mut Ui) {
             ui.button(list.cut_bottom(28.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
             list.cut_bottom(CLEAR - 28.0);
         }
+        if on == Tab::Stash && rows > 0 {
+            // The two buttons wait below the rows, and only the rows scroll: at the end of a long list
+            // they would be a scroll away.
+            let foot = list.cut_bottom(28.0);
+            if let [more, clear] = foot.center(foot.w.min(340.0), 28.0).columns(2, 8.0)[..] {
+                ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
+                ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
+            }
+            list.cut_bottom(6.0);
+        }
         if let Tab::Module(at) = &on {
             super::module::tab(ui, at, list);
         } else if rows == 0 {
@@ -254,8 +264,7 @@ pub fn draw(ui: &mut Ui) {
                 Tab::Lyrics => no_words(ui, list),
             }
         } else {
-            let extra = if on == Tab::Stash { 34.0 } else { 0.0 };
-            ui.out.body = Some((list, tall(st, ui.p.shared(), &on, list.w) + extra));
+            ui.out.body = Some((list, tall(st, ui.p.shared(), &on, list.w)));
         }
     }
     if h.calendar {
@@ -422,7 +431,8 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
         Act::MuteApp(s.exe.clone(), !s.muted),
     );
     icon.role = Role::Toggle(s.muted);
-    let line = rect(r.x + 4.0, r.y, r.w - 10.0, r.h);
+    // No higher than this, or `input` takes it for a thick slider and the handle runs ahead of the pointer.
+    let line = rect(r.x + 4.0, r.cy() - 13.0, r.w - 10.0, 26.0);
     let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
     ui.p.fill(bar, 2.0, c.track);
     ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, c.dim);
@@ -635,9 +645,6 @@ pub fn body(ui: &mut Ui) {
                     ui.text(&sub, rect(r.x, r.y + 24.0, r.w, 16.0), 11.5, 400, c.dim);
                 }
             }
-            let [more, clear] = a.center(a.w.min(340.0), 28.0).columns(2, 8.0)[..] else { return };
-            ui.button(more, None, tr("Show everything"), Kind::Quiet, Act::Open(What::Clips));
-            ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
         Tab::Todo => {
             for (i, t) in st.todos.iter().enumerate() {
@@ -973,6 +980,37 @@ mod tests {
     }
 
     #[test]
+    fn a_thin_slider_of_the_player_is_not_taken_for_a_thick_one() {
+        let easel = Easel::new();
+        let mut st = plain();
+        let now = std::time::Instant::now();
+        st.track = Some(smooth_platform::media::Track {
+            app: "player.exe".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            cover: None,
+            playing: false,
+            position: 30.0,
+            duration: 200.0,
+            at: now,
+            can_next: true,
+            can_prev: true,
+            can_seek: true,
+            source: None,
+            sources: 1,
+        });
+        st.sound.sessions = vec![smooth_platform::audio::Session { exe: "player.exe".into(), volume: 0.5, muted: false, playing: true }];
+        let ctx = screen(1080.0);
+        let out = easel.draw(&st, ctx, size(&st, ctx), draw);
+        let sliders: Vec<_> = out.spots.iter().filter(|s| matches!(s.act, Act::Slide(Slide::Seek | Slide::App(_)))).collect();
+        assert_eq!(sliders.len(), 2);
+        // Above this height the pointer is read as on a slider with round ends, which these do not have.
+        for s in sliders {
+            assert!(s.r.h <= 26.0, "{}: {} high, {} wide", s.label, s.r.h, s.r.w);
+        }
+    }
+
+    #[test]
     fn many_notifications_do_not_push_the_button_to_clear_them_out_of_sight() {
         let easel = Easel::new();
         let mut st = plain();
@@ -1053,7 +1091,7 @@ mod tests {
             assert!(out.spots.iter().any(|s| matches!(s.act, Act::Field(Field::Agenda)) && s.r.bottom() <= tall[0]));
         }
         // The list of the day is the only part of it that scrolls.
-        st.own = vec![OwnEvent { title: "Lunch".into(), start: st.day.at(720) }];
+        st.own = vec![OwnEvent { title: "Lunch".into(), start: st.day.at(720), all_day: None }];
         let ctx = screen(1080.0);
         let out = easel.draw(&st, ctx, month_size(&st, ctx), month);
         assert!(out.body.is_none() && out.panes.len() == 1);
@@ -1066,7 +1104,7 @@ mod tests {
         let mut st = state(0);
         // Six weeks, and more on that day than is ever shown.
         st.day = Date::new(2026, 8, 14);
-        st.own = (8..14).map(|h| OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();
+        st.own = (8..14).map(|h| OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60), all_day: None }).collect();
         // 1080 lines at 100, 125, 150, 175 and 200 %, and a small laptop.
         for h in [1080.0, 864.0, 768.0, 720.0, 617.0, 540.0] {
             for (month, floating, edge) in [false, true].into_iter().flat_map(|m| [(m, false, Edge::Bottom), (m, true, Edge::Bottom), (m, false, Edge::Left)]) {

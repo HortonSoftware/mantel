@@ -56,7 +56,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     nav.cut_top(6.0);
     ui.field(nav.cut_top(34.0), Field::Settings, tr("Search"), Some(g::SEARCH), 13.0);
     nav.cut_top(8.0);
-    let q = ui.st.draft(Field::Settings).trim().to_string();
+    let q = ui.st.query(Field::Settings).trim().to_string();
     let found = looking(ui.st);
     let each = (nav.h / Page::ALL.len() as f32).min(38.0);
     for x in Page::ALL {
@@ -101,7 +101,7 @@ pub fn body(ui: &mut Ui, p: Page) {
 
 /// Whether there is something to look for, instead of a page.
 pub fn looking(st: &State) -> bool {
-    !st.draft(Field::Settings).trim().is_empty()
+    !st.query(Field::Settings).trim().is_empty()
 }
 
 /// What people also call things, by the title in English.
@@ -221,7 +221,7 @@ impl List<'_, '_, '_> {
         if !looking(self.ui.st) {
             return rows(self, p);
         }
-        let words = self.ui.st.draft(Field::Settings).to_string();
+        let words = self.ui.st.query(Field::Settings).to_string();
         for by_place in [false, true] {
             for p in Page::ALL {
                 self.seek = Some(Seek { words: words.clone(), by_place, p, page: page(p).1, section: String::new(), named: false });
@@ -1123,7 +1123,18 @@ fn apps(l: &mut List) {
             Some(Aside::ClickThrough) => tr("Lets clicks through"),
             None => "",
         };
-        l.switch(&st.app_name(id), sub, on, Act::Set(Rc::new(move |c| if on { c.bar.always_show.retain(|x| *x != k) } else { c.bar.always_show.push(k.clone()) })));
+        l.switch(
+            &st.app_name(id),
+            sub,
+            on,
+            Act::Set(Rc::new(move |c| {
+                if on {
+                    c.bar.always_show.retain(|x| *x != k);
+                } else if !c.bar.always_show.contains(&k) {
+                    c.bar.always_show.push(k.clone());
+                }
+            })),
+        );
     }
 }
 

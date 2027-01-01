@@ -181,7 +181,7 @@ fn within(f: &index::Hit) -> Hit {
 /// For another text: what is known at once. That is also what has come for the letters before and still fits, so that nothing goes only
 /// to come back.
 pub fn typed(st: &mut State) {
-    let q = st.draft(Field::Search).trim().to_string();
+    let q = st.query(Field::Search).trim().to_string();
     let mut v = results(st, &q);
     if !v.is_empty() {
         v.extend(st.results.iter().filter(|h| !h.offer && matches!(h.act, Act::Ask(_)) && search::score(&q, &h.title).is_some()).cloned());
@@ -403,7 +403,7 @@ fn arrange(v: &mut [Hit], still: usize) {
 }
 /// The list of apps is another one. What arrived since stays, and so does the chosen row, if it is still there.
 pub fn refresh(st: &mut State) {
-    let mut v = results(st, st.draft(Field::Search));
+    let mut v = results(st, &st.query(Field::Search));
     let before = std::mem::take(&mut st.results);
     v.extend(before.iter().filter(|h| (is_file(h) || matches!(h.act, Act::Ask(_))) && !h.offer).cloned());
     let (mut out, mut at) = (vec![], None);
@@ -443,6 +443,7 @@ mod tests {
         let first = |q: &str| results(&st, q)[0].title.clone();
         assert_eq!(first("notep"), "Notepad");
         assert_eq!(first("2+2*3"), "8");
+        assert_eq!(first("100-10-20+5"), "75");
         assert_eq!(first("timer 10"), "Timer 10m");
         assert_eq!(first("таймер 10"), "Timer 10m");
         assert_eq!(first("таймер 1ч 30м"), "Timer 1h 30m");
