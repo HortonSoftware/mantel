@@ -3342,6 +3342,7 @@ pub mod tests {
         st.own = vec![OwnEvent { title: "Midnight deploy".into(), start: d.add(1).at(0), all_day: Some(false) }];
         assert_eq!(st.next_event(), Some((d.add(1).at(0), "Midnight deploy")));
         // Those of modules count too, also across midnight. All day is no time to come to.
+        st.own.clear();
         told(
             &mut st,
             "demo",
