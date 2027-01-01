@@ -2371,7 +2371,7 @@ impl App {
         }
         self.tray_pictures();
         self.cards.stale = true;
-        self.modules.look(look_of(&self.st.pal, self.motion.reduced, self.solid()));
+        self.modules.look(look_of(&self.st.pal, self.motion.reduced, self.solid(), self.st.cfg.look.corners));
     }
     /// Without transparency in Windows there is nothing to blur, and a contrast theme wants a plain background.
     fn solid(&self) -> bool {
@@ -4403,10 +4403,11 @@ impl App {
 }
 
 /// For the windows of the modules: what is really shown, whatever it comes from.
-fn look_of(pal: &Palette, reduced: bool, solid: bool) -> Look {
+fn look_of(pal: &Palette, reduced: bool, solid: bool, corners: f32) -> Look {
     let part = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let accent = Accent([part(pal.accent.r), part(pal.accent.g), part(pal.accent.b)]);
-    Look { theme: if pal.dark { look::Theme::Dark } else { look::Theme::Light }, accent, reduced_motion: reduced, transparency: !solid }
+    let corners = corners.clamp(0.0, 100.0).round() as u8;
+    Look { theme: if pal.dark { look::Theme::Dark } else { look::Theme::Light }, accent, reduced_motion: reduced, transparency: !solid, corners }
 }
 
 /// The longest the bar waits for a game to give the screen back.
@@ -4464,11 +4465,11 @@ mod tests {
     #[test]
     fn modules_hear_the_colours_that_are_really_painted() {
         let bright = Color::parse("#7aa2f7").unwrap();
-        let dark = look_of(&Palette::new(true, bright, 0.7), false, false);
-        assert_eq!(dark, Look { theme: look::Theme::Dark, accent: Accent([0x7a, 0xa2, 0xf7]), reduced_motion: false, transparency: true });
+        let dark = look_of(&Palette::new(true, bright, 0.7), false, false, 100.0);
+        assert_eq!(dark, Look { theme: look::Theme::Dark, accent: Accent([0x7a, 0xa2, 0xf7]), reduced_motion: false, transparency: true, corners: 100 });
         // On white it is painted darker, and that is what is said.
-        let light = look_of(&Palette::new(false, bright, 0.7), true, true);
-        assert!(light.theme == look::Theme::Light && light.accent != dark.accent && light.reduced_motion && !light.transparency);
+        let light = look_of(&Palette::new(false, bright, 0.7), true, true, 35.0);
+        assert!(light.theme == look::Theme::Light && light.accent != dark.accent && light.reduced_motion && !light.transparency && light.corners == 35);
     }
 
     #[test]

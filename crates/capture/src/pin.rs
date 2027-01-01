@@ -4,6 +4,7 @@ use crate::geom::{area, Area};
 use crate::shots::Picture;
 use mantel_kit::compose::glass::fade;
 use mantel_kit::compose::{Gfx, Layer};
+use mantel_kit::corners;
 use mantel_kit::shapes::color::Color;
 use mantel_kit::shapes::rect;
 use std::cell::RefCell;
@@ -42,6 +43,10 @@ pub fn any() -> bool {
 pub fn on_gone(f: Rc<dyn Fn()>) {
     GONE.replace(Some(f));
 }
+/// How round they all are, when that has changed.
+pub fn round(corners: u8) {
+    PINS.with_borrow(|p| p.iter().for_each(|p| corners::give(p.window, corners)));
+}
 pub fn close_all() {
     let all: Vec<HWND> = PINS.with_borrow(|p| p.iter().map(|p| p.window).collect());
     all.into_iter().for_each(close);
@@ -66,7 +71,7 @@ fn button(size: (i32, i32), scale: f32) -> Area {
     area(size.0 - d - gap, gap, d, d)
 }
 
-pub fn show(gfx: &Rc<Gfx>, p: &Picture, at: Area, scale: f32) -> Result<()> {
+pub fn show(gfx: &Rc<Gfx>, p: &Picture, at: Area, scale: f32, corners: u8) -> Result<()> {
     unsafe {
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
@@ -108,7 +113,7 @@ pub fn show(gfx: &Rc<Gfx>, p: &Picture, at: Area, scale: f32) -> Result<()> {
             None,
         )?;
         let made: Result<DesktopWindowTarget> = (|| {
-            let _ = DwmSetWindowAttribute(w, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND.0 as *const i32 as _, 4);
+            corners::give(w, corners);
             let _ = DwmExtendFrameIntoClientArea(w, &MARGINS { cyTopHeight: 1, ..Default::default() });
             let target = c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(w, false)?;
             target.SetRoot(&root)?;

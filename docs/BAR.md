@@ -461,7 +461,7 @@ screen count for them too. `core/notices.rs` decides what is listed, what comes 
   draft like that of other fields (`Field::Typed`), under a number made from the module, the notice and what the module says the field is for. It stays
   while the panel is closed and until the call has ended with `ok`. If the module takes the notice away meanwhile, its line stays for as long as there is text. While a call is under way Enter does nothing, so nothing is sent twice.
 
-**How it looks.** The bar tells Core its theme, accent, movement and transparency as they are painted, when it connects and when one of them changes.
+**How it looks.** The bar tells Core its theme, accent, movement, transparency and how round corners are, as they are painted, when it connects and when one of them changes.
 
 Pictures are read only from drives: a path into the network would make Windows sign in at whatever computer the module names.
 

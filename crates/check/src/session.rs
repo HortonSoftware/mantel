@@ -364,7 +364,7 @@ impl<'a> Session<'a> {
                 self.say(&Message::Snapshot { topic, revision: 1, data });
             }
             Message::Subscribe { topic } if topic == names::LOOK => {
-                let data = json!({ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true });
+                let data = json!({ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true, "corners": 100 });
                 self.say(&Message::Snapshot { topic, revision: 1, data });
             }
             Message::Subscribe { topic } => self.say(&Message::Closed { topic, code: code::UNKNOWN_TOPIC.into(), message: "There is no such topic in this check.".into() }),

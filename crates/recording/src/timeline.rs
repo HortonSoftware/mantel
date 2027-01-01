@@ -663,14 +663,14 @@ impl Page {
                         }
                     };
                     if block.w > 8.0 {
-                        p.rounded(block, 7.0, inside);
+                        p.rounded(block, t.round(7.0), inside);
                     } else {
                         p.clip(block);
                         inside(p);
                         p.unclip();
                     }
                     if let Some(e) = border {
-                        p.stroke(block, 7.0, 1.0, e);
+                        p.stroke(block, t.round(7.0), 1.0, e);
                     }
                 }
                 if let Some((a, b)) = part {
@@ -682,7 +682,7 @@ impl Page {
             if let Some((a, b)) = part {
                 p.clip(over);
                 for g in [strip.x + a - GRIP, strip.x + b] {
-                    p.fill(rect(g, strip.y, GRIP, strip.h), GRIP / 2.0, accent);
+                    p.fill(rect(g, strip.y, GRIP, strip.h), t.round(GRIP / 2.0), accent);
                     p.fill(rect(g + GRIP / 2.0 - 1.0, strip.cy() - 9.0, 2.0, 18.0), 1.0, line);
                 }
                 p.unclip();

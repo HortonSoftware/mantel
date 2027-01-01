@@ -106,11 +106,11 @@ impl Front {
         }
         let size = said.size(&shared, t);
         if b.said.as_ref() != Some(&said) || b.place.scale != to.scale {
-            let corner = match which {
+            let corner = t.round(match which {
                 Which::Size | Which::Tip => 9.0,
                 Which::Options => 16.0,
                 _ => 18.0,
-            };
+            });
             b.stage.resize(size, to.scale, corner)?;
             b.rec = b.stage.paint(t, self.glass, &mut b.state, 0, &mut |ui| said.view(ui, size))?;
         } else {

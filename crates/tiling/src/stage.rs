@@ -8,7 +8,7 @@ use mantel_kit::compose::{Align, Bitmap, Gfx, Layer, Painter, TextStyle};
 use mantel_kit::motion::Spring;
 use mantel_kit::shapes::color::Color;
 use mantel_kit::shapes::{rect as frect, Rect as FRect};
-use mantel_kit::{Corner, Move, Tokens};
+use mantel_kit::{corners, Move, Tokens};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::core::*;
@@ -44,6 +44,8 @@ pub struct Skin {
     word: (f32, u16),
     shadow: bool,
     corner: f32,
+    /// Of its side.
+    plate_corner: f32,
     glide: Option<Spring>,
     /// Without a swing, which would reach into the windows beside it.
     arrive: Option<Spring>,
@@ -65,7 +67,8 @@ impl Skin {
             word: t.font(mantel_kit::Type::Heading),
             shadow: true,
             // As round as the windows that will lie there.
-            corner: t.corner(Corner::Inner),
+            corner: corners::shape(t.corners).1,
+            plate_corner: t.round(0.25),
             glide: t.spring(Move::Glide),
             arrive: t.spring(Move::Glide).map(|s| Spring::new(s.omega * 1.15, 1.0)),
             time: t.time(Move::Popup),
@@ -218,7 +221,7 @@ impl Piece {
         }
         self.plate = side;
         self.badge.paint(side, side, 1.0, |p| {
-            cover(p, p.area(), side * 0.25, &s.plate, k);
+            cover(p, p.area(), side * s.plate_corner, &s.plate, k);
             let r = drawn(b, side * icon / plate).round();
             p.image_fit(b, frect(((side - r) / 2.0).round(), ((side - r) / 2.0).round(), r, r), 1.0);
         })?;
@@ -423,6 +426,11 @@ mod tests {
     use mantel_kit::shapes::color::rgb;
     use mantel_kit::system::prepare_thread;
 
+    #[test]
+    fn the_preview_is_as_round_as_the_windows_will_be() {
+        let skin = |corners| Skin::new(&Tokens { corners, ..Tokens::new(true, rgb(0x4c8dff)) }, true);
+        assert_eq!([100, 40, 0].map(|c| skin(c).corner), [8.0, 4.0, 0.0]);
+    }
     #[test]
     fn stage_keeps_the_shape_of_a_window_through_a_drag() {
         let _drawing = prepare_thread().unwrap();

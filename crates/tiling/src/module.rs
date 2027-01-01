@@ -320,7 +320,7 @@ impl Handler for Side {
     fn changed(&self, _: &Connection, topic: &str, _: u64, data: &Arc<Value>) {
         if topic == names::LOOK {
             let look = Look::read(data);
-            self.door.ask(move |d| d.look = look);
+            self.door.ask(move |d| d.dress(look));
         }
         if topic == names::settings_topic(&self.module) {
             let (wants, floats) = settings(data);
@@ -400,8 +400,11 @@ mod tests {
     use crate::engine::{Before, Hand, Screen, Seen, Shape, Step, View};
     use crate::geom::{rect, Rect};
     use crate::kind::Kind;
+    use mantel_protocol::look::{Accent, Theme};
     use mantel_protocol::manifest::Keys;
+    use std::cell::RefCell;
     use std::collections::HashSet;
+    use std::rc::Rc;
 
     fn desk() -> Desk {
         let folder = std::env::temp_dir().join(format!("mantel-tiling-module-{}-{:?}", std::process::id(), std::thread::current().id()));
@@ -456,7 +459,12 @@ mod tests {
         assert_eq!(settings(&json!({ "gap": "-4", "layout": "" })).0, Wants::default());
     }
     /// Four windows with room for no more, and one that floats.
-    struct Crowd;
+    #[derive(Default)]
+    struct Crowd {
+        corners: u8,
+        /// Which windows were made round, and how much. None: given back.
+        round: Rc<RefCell<Vec<(Id, Option<u8>)>>>,
+    }
     impl World for Crowd {
         fn view(&mut self, floats: &[String], _: &HashSet<Id>) -> View {
             let one = |id: Id| {
@@ -470,7 +478,13 @@ mod tests {
         fn screens(&self) -> Vec<Screen> {
             Dry.screens()
         }
-        fn run(&mut self, _: &[Step]) {}
+        fn run(&mut self, steps: &[Step]) {
+            let round = steps.iter().filter_map(|s| if let Step::Round(id, on) = s { Some((*id, on.then_some(self.corners))) } else { None });
+            self.round.borrow_mut().extend(round);
+        }
+        fn corners(&mut self, corners: u8) {
+            self.corners = corners;
+        }
         fn place(&self, _: Id) -> Option<Rect> {
             None
         }
@@ -500,10 +514,39 @@ mod tests {
         }
     }
     #[test]
+    fn arranged_windows_follow_the_corners_of_the_bar_at_once() {
+        let (mut d, crowd) = (desk(), Crowd::default());
+        let round = crowd.round.clone();
+        d.world = Box::new(crowd);
+        let look = |corners| Some(Look { theme: Theme::Dark, accent: Accent([1, 2, 3]), reduced_motion: false, transparency: true, corners });
+        d.dress(look(100));
+        d.settle();
+        assert!(round.take().is_empty(), "nothing is arranged");
+        d.change(|e| e.set_on("made-up-1", true));
+        let ids = d.engine.arranged();
+        let all = |corners| ids.iter().map(|id| (*id, corners)).collect::<Vec<_>>();
+        let asked = || {
+            let mut r = round.take();
+            r.sort_unstable();
+            r
+        };
+        assert!(!ids.is_empty());
+        let first = asked();
+        assert!(all(Some(100)).iter().all(|r| first.contains(r)), "{first:?}");
+        for (corners, want) in [(0, all(Some(0))), (0, vec![]), (30, all(Some(30))), (50, vec![]), (90, all(Some(90)))] {
+            d.dress(look(corners));
+            assert_eq!(asked(), want, "{corners}");
+        }
+        d.change(|e| e.set_on("made-up-1", false));
+        assert_eq!(asked(), all(None), "given back");
+        d.dress(look(0));
+        assert!(asked().is_empty());
+    }
+    #[test]
     fn who_asks_for_a_window_without_room_is_told() {
         for listed in [false, true] {
             let mut d = desk();
-            (d.world, d.floats) = (Box::new(Crowd), if listed { vec!["notes".into()] } else { vec![] });
+            (d.world, d.floats) = (Box::<Crowd>::default(), if listed { vec!["notes".into()] } else { vec![] });
             d.engine.wants.layout = Layout::Columns;
             d.settle();
             d.change(|e| e.set_on("made-up-1", true));
@@ -518,7 +561,7 @@ mod tests {
     #[test]
     fn the_key_and_the_panel_teach_and_another_module_does_not() {
         let mut d = desk();
-        d.world = Box::new(Crowd);
+        d.world = Box::<Crowd>::default();
         d.settle();
         d.change(|e| e.set_on("made-up-1", true));
         let habits = |d: &Desk| {
@@ -563,7 +606,7 @@ mod tests {
     #[test]
     fn what_was_made_by_hand_can_be_read_set_and_chosen() {
         let mut d = desk();
-        d.world = Box::new(Crowd);
+        d.world = Box::<Crowd>::default();
         d.settle();
         let tree = json!({ "across": true, "parts": [[1.0, 1], [2.0, { "across": false, "parts": [[1.0, 2], [3.0, 3]] }]] });
         let set = json!({ "screen": "DISPLAY1", "on": true, "layout": "hand", "windows": [1, 2, 3], "sizes": {}, "tree": tree, "floats": [4, 5] });

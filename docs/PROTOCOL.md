@@ -188,10 +188,11 @@ did not go well.
 A module with windows listens to `core/look`, so that they match the bar:
 
 ```json look
-{ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true }
+{ "theme": "dark", "accent": "#4cc2ff", "reduced_motion": false, "transparency": true, "corners": 100 }
 ```
 
 - `theme`: `light` or `dark`. It is what the bar really shows, also if it follows Windows, and `accent` is the colour as it paints it.
+- `corners`: how round corners are, a whole number from 0, which is square, to 100. Without it they are as round as at 100, and a number beyond either end counts as that end.
 - With `{}`, or something it cannot read, a module goes by the settings of Windows. Text size and contrast themes always come from there.
 
 ## Items

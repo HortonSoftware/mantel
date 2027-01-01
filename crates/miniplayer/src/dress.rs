@@ -12,7 +12,7 @@ use windows::Win32::UI::Controls::SetWindowTheme;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// The same as the ring that the page draws.
+/// The same as the ring that the page draws, where corners are as round as they can be.
 const ROUND: f32 = 12.0;
 
 /// A window that we have dressed carries this, with the backdrop that it had. So the next one of us can undress it if we have died.
@@ -131,7 +131,8 @@ impl Small {
         }
     }
     /// So that the page is exactly there, and nothing else of the window can be seen or clicked.
-    pub fn place(self, page: &Rect, e: &Edges, scale: f32, new_size: bool) {
+    /// `corners`: how round, from 0 to 100. `new_shape`: its size or its corners are others than before.
+    pub fn place(self, page: &Rect, e: &Edges, scale: f32, corners: u8, new_shape: bool) {
         if self.full() {
             return;
         }
@@ -139,16 +140,18 @@ impl Small {
         let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         // SAFETY: the region belongs to Windows once it was taken.
         unsafe {
-            if new_size {
+            if new_shape {
                 self.bare();
-                let d = (2.0 * ROUND * scale).round() as i32;
-                let cut = CreateRoundRectRgn(e.left, e.top, e.left + page.w + 1, e.top + page.h + 1, d, d);
+                let d = (2.0 * ROUND * scale * corners as f32 / 100.0).round() as i32;
+                let (right, bottom) = (e.left + page.w, e.top + page.h);
+                // A round one leaves out its last column and row.
+                let cut = if d < 2 { CreateRectRgn(e.left, e.top, right, bottom) } else { CreateRoundRectRgn(e.left, e.top, right + 1, bottom + 1, d, d) };
                 if SetWindowRgn(self.hwnd(), Some(cut), true) == 0 {
                     let _ = DeleteObject(cut.into());
                 }
             }
             // A browser that hangs must not take us with it.
-            let _ = SetWindowPos(self.hwnd(), None, w.x, w.y, w.w, w.h, flags | SWP_ASYNCWINDOWPOS | if new_size { Default::default() } else { SWP_NOSIZE });
+            let _ = SetWindowPos(self.hwnd(), None, w.x, w.y, w.w, w.h, flags | SWP_ASYNCWINDOWPOS | if new_shape { Default::default() } else { SWP_NOSIZE });
         }
     }
     /// Minimised or maximised by keys: neither suits it.

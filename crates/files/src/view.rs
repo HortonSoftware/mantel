@@ -906,9 +906,9 @@ fn face(ui: &mut Ui<Do>, faces: &mut Faces, w: &Want, item: &Item, r: Rect, on: 
             let k = (r.w / b.w as f32).min(r.h / b.h as f32).min(1.0 / p.scale);
             let at = r.center(b.w as f32 * k, b.h as f32 * k);
             if *thumb {
-                p.image(b, at, 5.0, faded);
+                p.image(b, at, t.round(5.0), faded);
                 // Or a white page would have no end on a white window.
-                p.stroke(at, 5.0, 1.0, t.palette.line);
+                p.stroke(at, t.round(5.0), 1.0, t.palette.line);
             } else {
                 p.image_fit(b, at, faded);
             }

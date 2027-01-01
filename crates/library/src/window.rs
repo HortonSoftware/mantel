@@ -549,7 +549,7 @@ fn tile(ui: &mut Ui<Do>, loader: &Loader, e: &Entry, r: Rect, radius: f32, chose
                 let (kw, kh) = (r.w / b.w as f32, r.h / b.h as f32);
                 if kw.max(kh) > kw.min(kh) * 1.9 {
                     let k = kw.min(kh).min(1.0 / p.scale * 1.5);
-                    p.image(b, r.center(b.w as f32 * k, b.h as f32 * k), 2.0, 1.0);
+                    p.image(b, r.center(b.w as f32 * k, b.h as f32 * k), t.round(2.0), 1.0);
                 } else {
                     p.image(b, r, radius, 1.0);
                 }

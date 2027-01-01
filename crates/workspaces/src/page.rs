@@ -123,6 +123,7 @@ pub fn draw_map(ui: &mut Ui<Do>, id: Id, r: Rect, m: &Map, name: &str, chosen: &
     let r = m.fit(r);
     let small = r.w < 200.0;
     let (gap, radius) = if small { (1.0, 3.0) } else { (2.0, 6.0) };
+    let radius = ui.t.round(radius);
     let (screen, edge) = (ui.t.fill(Fill::Track), ui.t.ink(Ink::Faint));
     let (accent, solid) = (ui.t.fill(Fill::Accent), ui.t.palette.solid);
     ui.paint(|p| {

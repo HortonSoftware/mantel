@@ -176,6 +176,7 @@ pub enum Step {
     /// So that one sees it just there. One that is maximised or snapped is not any more.
     Place(Id, Rect),
     Back(Id, Before),
+    /// As round as the person wants windows to be, or as it was by itself.
     Round(Id, bool),
     Focus(Id),
     Large(Id),

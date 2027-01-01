@@ -14,6 +14,7 @@
 //! [`window::Window`] is an ordinary window around all this, [`window::Window::take_files`] or [`dropped::Files`] lets it take files, and with [`out`] they leave it. [`offscreen::picture`] gives the same as pixels, for tests.
 mod cells;
 mod controls;
+pub mod corners;
 pub mod dropped;
 pub mod glyph;
 mod line;

@@ -1,12 +1,13 @@
 //! The one thread that watches the desktop and changes it. It sleeps until Windows tells it something, somebody knocks on its [`Door`], or
 //! a window that was asked to go somewhere has had its time. While nothing is arranged it does not listen to Windows at all.
 use crate::bubble::Bubble;
-use crate::engine::{Engine, Id, Saved, View};
+use crate::engine::{Engine, Id, Saved, Step, View};
 use crate::geom::Way;
 use crate::keys::{self, Keys};
 use crate::scene::Scene;
 use crate::store::Store;
 use crate::world::World;
+use mantel_kit::corners::shape;
 use mantel_protocol::look::Look;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -130,7 +131,7 @@ pub struct Desk {
     bubble_at: u64,
     keys: Option<Keys>,
     /// How the bar looks.
-    pub look: Option<Look>,
+    look: Option<Look>,
     /// The person has the panel of the bar open.
     pub open: bool,
 }
@@ -191,7 +192,7 @@ impl Desk {
         self.told = f;
     }
 
-    /// Until somebody asks it to quit. The windows stay where they are.
+    /// Until somebody asks it to quit. The windows stay where they are, with the corners that Windows gives them.
     pub fn run(mut self) {
         // SAFETY: the message lives through every call.
         unsafe {
@@ -218,6 +219,9 @@ impl Desk {
                     self.hear(w);
                 }
             }
+            // Nobody is left to change their corners, so these are as Windows has them again.
+            let round: Vec<Step> = self.engine.arranged().into_iter().map(|id| Step::Round(id, false)).collect();
+            self.world.run(&round);
             self.deaf();
             WINDOW.set(0);
             let _ = DestroyWindow(self.window);
@@ -385,6 +389,20 @@ impl Desk {
         let t = f(&mut self.engine);
         self.finish();
         t
+    }
+    /// The bar looks like this now. The windows that are arranged become as round as it is, without a look at the desktop.
+    pub fn dress(&mut self, look: Option<Look>) {
+        let of = |l: Option<Look>| l.map_or(100, |l| l.corners);
+        let (was, now) = (of(self.look), of(look));
+        self.look = look;
+        self.world.corners(now);
+        // There are only three shapes, and a slider has many more steps.
+        if shape(was) != shape(now) {
+            let steps: Vec<Step> = self.engine.arranged().into_iter().map(|id| Step::Round(id, true)).collect();
+            if !steps.is_empty() {
+                self.world.run(&steps);
+            }
+        }
     }
     /// The settings are there, or have changed.
     pub fn settle(&mut self) {

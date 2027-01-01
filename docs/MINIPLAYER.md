@@ -30,7 +30,7 @@ Core ── module ══ pipe ══ the same program, started by Chrome ──
 ```
 
 - **The extension** (`crates/browser/extension`) moves the tab into a popup window and back: `back.js`. `page.js` lifts the player into the top layer of its page, where it fills the window without being moved in the page, and draws the controls.
-- **The module** dresses that window: on top, no place in the taskbar or Alt+Tab, and a region that leaves only the page, with round corners. It also moves and resizes it while the person pulls, because with the frame Chrome's own edges are cut away. While no video is out it sleeps.
+- **The module** dresses that window: on top, no place in the taskbar or Alt+Tab, and a region that leaves only the page, with corners as round as *Round corners* in the settings of the bar says. The page draws its ring with the same radius, and both follow while a video is out. It also moves and resizes it while the person pulls, because with the frame Chrome's own edges are cut away. While no video is out it sleeps.
 - The region alone is not enough: it cuts what Chrome paints, but Windows draws a title bar, a thin frame and a backdrop around it all the same. So the module also switches off the frame (`DWMWA_NCRENDERING_POLICY`), the backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`) and the theme of that window. Without the last, the theme puts the whole window back at every new size.
 - That something has happened to the window is heard (`EVENT_OBJECT_LOCATIONCHANGE`), and it is cut again at once. Once a second, while a video is out, it is also looked at whether it is still on top, which nobody says.
 - A dressed window carries a mark with what it had before. A module that starts gives every marked window its frame back.

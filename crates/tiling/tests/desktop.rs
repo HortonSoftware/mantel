@@ -124,7 +124,7 @@ fn hidden_new_windows_join_and_float_once_they_are_let_go_of_for_that() {
     }
     let mut p = Program::start();
     let l = Lab::today("join");
-    l.ask(|d| d.look = Some(look(true)));
+    l.ask(|d| d.dress(Some(look(true))));
     let (work, gap) = (l.screen.work, (8.0 * l.screen.scale).round() as i32);
     // Large enough on every screen not to be one of the small ones, which float.
     let mut open = |x: i32| p.window("plain", x, 100, 1000, 760);

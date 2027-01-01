@@ -319,7 +319,7 @@ impl Page {
             p.fill(rect(b, way.y, way.right() - b, way.h), 0.0, dim);
             p.unclip();
             // A frame around what is kept, thick where it is pulled.
-            p.stroke(rect(a - GRIP, strip.y, b - a + 2.0 * GRIP, strip.h).inset(1.5, 1.5), radius - 1.0, 3.0, accent);
+            p.stroke(rect(a - GRIP, strip.y, b - a + 2.0 * GRIP, strip.h).inset(1.5, 1.5), (radius - 1.0).max(0.0), 3.0, accent);
             for g in [a - GRIP, b] {
                 p.fill(rect(g, strip.y, GRIP, strip.h), radius.min(GRIP / 2.0), accent);
                 p.fill(rect(g + GRIP / 2.0 - 1.0, strip.cy() - 9.0, 2.0, 18.0), 1.0, line);
